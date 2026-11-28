@@ -268,18 +268,19 @@ public final class ModelDump {
             final double wpp = 0.03465;
             int shown = 0;
             for (final com.ovo.sablestopnow.sketch.Features.Face f : fs) {
-                if (!f.planar() || f.area() < 0.5 || shown >= 10) {
+                if (f.area() < 3.0 || shown >= 14) {
                     continue;
                 }
                 final com.ovo.sablestopnow.sketch.FaceQuality.Metrics m =
                         com.ovo.sablestopnow.sketch.FaceQuality.of(f, wpp, 19.0, 25.0);
                 System.out.println(String.format(Locale.ROOT,
-                        "[face-q] solid=%s area=%.2f segs=%d loops=%d open=%d"
+                        "[face-q] solid=%s kind=%s tris=%d area=%.2f segs=%d loops=%d open=%d"
                                 + " p50px=%.1f p90px=%.1f maxpx=%.1f max/p50=%.2f"
                                 + " cv=%.2f long=%.2f outBand=%.2f"
                                 + " sharp=%.2f right=%.2f smooth=%.2f minAng=%.1f entropy=%.2f"
                                 + " gapCv=%.2f P=%.2f outerP=%.2f holeP=%.2f P/H=%.2f",
-                        solidId.toString().substring(0, 8), f.area(),
+                        solidId.toString().substring(0, 8), f.kind(),
+                        f.triangles().size(), f.area(),
                         m.edgeCount(), m.loops(), m.openChains(),
                         m.edgeP50() / wpp, m.edgeP90() / wpp, m.edgeMax() / wpp,
                         m.maxOverP50(), m.edgeCv(), m.longRatio(), m.outOfBandRatio(),

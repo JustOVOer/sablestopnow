@@ -155,7 +155,12 @@ public final class Features {
             //   共面合并与曲面合并分开：前者不受"窄条/面积比/主导平面"限制，
             //   但仍然要求共享顶点（不能把两块隔空的共面面糊在一起）。
             if (coplanar(faces.get(a), faces.get(b), ref)) {
-                union(parent, a, b);
+                // ★ 共面也必须**共享一条边**才并；只碰一个顶点的两块并起来
+                //   会得到“一个面多个外环/内部有缝”的假面，悬停描边会连到
+                //   不该连的碎片上（7a 拉伸本体实测）。
+                if (e.getValue()[0] >= 2) {
+                    union(parent, a, b);
+                }
                 continue;
             }
             if (e.getValue()[0] < 2) {
@@ -988,7 +993,7 @@ public final class Features {
         //   现在先让它们参与平滑合并（合成一整块曲面），合并后再按面积过滤。
         final List<Face> raw = new ArrayList<>();
         for (final List<Integer> bucket : buckets.values()) {
-            for (final List<Integer> component : components(bucket, tris, vertTris)) {
+            for (final List<Integer> component : components(bucket, tris, edgeTris)) {
                 if (component.isEmpty()) {
                     continue;
                 }
@@ -1076,7 +1081,7 @@ public final class Features {
 
     /** 同一平面桶内按共享边做连通分量 ✓。 */
     private static List<List<Integer>> components(final List<Integer> bucket, final List<int[]> tris,
-                                                  final Map<Integer, List<Integer>> vertTris) {
+                                                  final Map<Long, List<Integer>> edgeTris) {
         final java.util.Set<Integer> remain = new java.util.HashSet<>(bucket);
         final List<List<Integer>> out = new ArrayList<>();
         for (final int seed : bucket) {
@@ -1091,7 +1096,7 @@ public final class Features {
                 final int t = queue.poll();
                 final int[] tri = tris.get(t);
                 for (int k = 0; k < 3; k++) {
-                    final List<Integer> around = vertTris.get(tri[k]);
+                    final List<Integer> around = edgeTris.get(edgeKey(tri[k], tri[(k + 1) % 3]));
                     if (around == null) {
                         continue;
                     }

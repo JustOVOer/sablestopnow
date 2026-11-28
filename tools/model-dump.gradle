@@ -6,7 +6,8 @@ allprojects { p ->
                 dependsOn p.tasks.named('classes')
                 classpath = p.sourceSets.main.runtimeClasspath
                 mainClass = 'ModelDump'
-                args = ['run/saves/New World (1)', '7a3d91b1']
+                args = ['run/saves/New World (1)',
+                        System.getenv('MODEL_DUMP_BODY') ?: '7a3d91b1']
                 standardInput = System.in
             }
         }

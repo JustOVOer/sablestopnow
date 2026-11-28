@@ -37,6 +37,11 @@ public final class ModelDump {
             System.setProperty("sablestopnow.disablePlanarMerge", "true");
             System.out.println("[dump] planar merge DISABLED for this run");
         }
+        final String faceEps = System.getenv("MODEL_DUMP_FACE_EPS");
+        if (faceEps != null && !faceEps.isBlank()) {
+            System.setProperty("sablestopnow.faceSimplifyEps", faceEps);
+            System.out.println("[dump] face simplify eps=" + faceEps);
+        }
         final Path save = Path.of(args.length > 0 ? args[0] : "run/saves/New World (1)");
         final String bodyPrefix = args.length > 1 ? args[1] : "7a3d91b1";
         final Path solidsFile = save.resolve("data/sablestopnow_solids.dat");
@@ -273,14 +278,15 @@ public final class ModelDump {
                                 + " p50px=%.1f p90px=%.1f maxpx=%.1f max/p50=%.2f"
                                 + " cv=%.2f long=%.2f outBand=%.2f"
                                 + " sharp=%.2f right=%.2f smooth=%.2f minAng=%.1f entropy=%.2f"
-                                + " gapCv=%.2f P=%.2f P/H=%.2f",
+                                + " gapCv=%.2f P=%.2f outerP=%.2f holeP=%.2f P/H=%.2f",
                         solidId.toString().substring(0, 8), f.area(),
                         m.edgeCount(), m.loops(), m.openChains(),
                         m.edgeP50() / wpp, m.edgeP90() / wpp, m.edgeMax() / wpp,
                         m.maxOverP50(), m.edgeCv(), m.longRatio(), m.outOfBandRatio(),
                         m.sharpRatio(), m.rightRatio(), m.smoothRatio(),
                         m.minAngleDeg(), m.angleEntropy(), m.cornerGapCv(),
-                        m.perimeter(), m.perimeterOverHull()));
+                        m.perimeter(), m.outerPerimeter(), m.holePerimeter(),
+                        m.perimeterOverHull()));
                 shown++;
             }
         } catch (final Throwable t) {

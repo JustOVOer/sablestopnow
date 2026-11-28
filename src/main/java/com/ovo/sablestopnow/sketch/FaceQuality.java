@@ -47,6 +47,8 @@ public final class FaceQuality {
             double minAngleDeg,
             double angleEntropy,
             double cornerGapCv,
+            double outerPerimeter,
+            double holePerimeter,
             double perimeter,
             double hullPerimeter,
             double perimeterOverHull,
@@ -209,6 +211,44 @@ public final class FaceQuality {
 
         final double hull = hullPerimeter(face, segs);
         final double area = Math.abs(face.area());
+        final Vector3d fn = face.normal() == null
+                ? new Vector3d(0, 1, 0) : new Vector3d(face.normal()).normalize();
+        final Vector3d fref = Math.abs(fn.y) > 0.9
+                ? new Vector3d(1, 0, 0) : new Vector3d(0, 1, 0);
+        final Vector3d fu = new Vector3d(fref).cross(fn).normalize();
+        final Vector3d fv = new Vector3d(fn).cross(fu).normalize();
+        double outerPerimeter = 0.0;
+        double holePerimeter = 0.0;
+        double outerArea = -1.0;
+        int outerIdx = -1;
+        final double[] loopPerimeters = new double[scan.closed.size()];
+        for (int li = 0; li < scan.closed.size(); li++) {
+            final List<Vector3d> loop = scan.closed.get(li);
+            double p = 0.0;
+            double a2 = 0.0;
+            for (int i = 0; i < loop.size(); i++) {
+                final Vector3d q = loop.get(i);
+                final Vector3d r = loop.get((i + 1) % loop.size());
+                p += q.distance(r);
+                final double x1 = q.dot(fu);
+                final double y1 = q.dot(fv);
+                final double x2 = r.dot(fu);
+                final double y2 = r.dot(fv);
+                a2 += x1 * y2 - x2 * y1;
+            }
+            loopPerimeters[li] = p;
+            final double aa = Math.abs(a2) * 0.5;
+            if (aa > outerArea) {
+                outerArea = aa;
+                outerPerimeter = p;
+                outerIdx = li;
+            }
+        }
+        for (int li = 0; li < loopPerimeters.length; li++) {
+            if (li != outerIdx) {
+                holePerimeter += loopPerimeters[li];
+            }
+        }
         return new Metrics(segs.size(), scan.closed.size(), scan.openChains,
                 min, p50, p90, max, cv,
                 p50 > 1e-12 ? max / p50 : 0.0,
@@ -216,12 +256,13 @@ public final class FaceQuality {
                 haveBand ? (double) outBand / lengths.size() : 0.0,
                 sharpRatio, rightRatio, smoothRatio,
                 nAng == 0 ? 0.0 : minAngle, entropy, cornerGapCv,
-                perimeter, hull, hull > 1e-12 ? perimeter / hull : 0.0, area);
+                outerPerimeter, holePerimeter, perimeter, hull,
+                hull > 1e-12 ? perimeter / hull : 0.0, area);
     }
 
     private static Metrics empty() {
         return new Metrics(0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0,
-                0, 0, 0, 0, 0, 0, 0, 0, 0, 0);
+                0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0);
     }
 
     // ------------------------------------------------------------------

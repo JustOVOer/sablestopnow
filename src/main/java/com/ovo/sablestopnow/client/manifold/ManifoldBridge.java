@@ -298,6 +298,127 @@ public final class ManifoldBridge {
         return out.isEmpty() ? null : out;
     }
 
+    /**
+     * 只做 2D 并集，返回**轮廓环**（不三角化）。
+     *
+     * <p>用途：从一堆共面三角形里恢复真正的外轮廓/孔轮廓。三角形内部的
+     * T-junction/重叠边会被 CrossSection 合并掉，得到的面边界不会再出现
+     * “一个平面有 839 段”的内部假边。
+     *
+     * <p>输入每条 contour 是 x0,y0,...；这里会先把负面积环翻成正面积，
+     * 再按 POSITIVE 规则求并集。
+     */
+    public static List<List<double[]>> unionContours(final List<double[]> contours) {
+        final Api c = api();
+        if (c == null || contours == null || contours.isEmpty()) {
+            return null;
+        }
+        final List<Memory> keep = new ArrayList<>();
+        final List<Pointer> simples = new ArrayList<>();
+        final List<Pointer> polygons = new ArrayList<>();
+        final List<Pointer> crossSections = new ArrayList<>();
+        try {
+            final long simpleSize = c.manifold_simple_polygon_size();
+            final long polygonsSize = c.manifold_polygons_size();
+            final long crossSize = c.manifold_cross_section_size();
+            final List<Pointer> ptrs = new ArrayList<>();
+            for (final double[] contour : contours) {
+                if (contour == null || contour.length < 6) {
+                    continue;
+                }
+                double[] src = contour;
+                if (signedArea2(contour) < 0.0) {
+                    final int n = contour.length / 2;
+                    src = new double[contour.length];
+                    for (int i = 0; i < n; i++) {
+                        src[i * 2] = contour[(n - 1 - i) * 2];
+                        src[i * 2 + 1] = contour[(n - 1 - i) * 2 + 1];
+                    }
+                }
+                final int n = src.length / 2;
+                final Memory vec = mem(keep, (long) n * 16);
+                vec.write(0, src, 0, n * 2);
+                final Pointer sp = c.manifold_simple_polygon(
+                        mem(keep, simpleSize), vec, n);
+                if (sp == null) {
+                    return null;
+                }
+                simples.add(sp);
+                ptrs.add(sp);
+            }
+            if (ptrs.isEmpty()) {
+                return null;
+            }
+            final Pointer[] arr = ptrs.toArray(new Pointer[0]);
+            final Memory ptrArray = mem(keep, (long) arr.length * Native.POINTER_SIZE);
+            for (int i = 0; i < arr.length; i++) {
+                ptrArray.setPointer((long) i * Native.POINTER_SIZE, arr[i]);
+            }
+            final Pointer ps = c.manifold_polygons(
+                    mem(keep, polygonsSize), arr, arr.length);
+            if (ps == null) {
+                return null;
+            }
+            polygons.add(ps);
+            final Pointer cs = c.manifold_cross_section_of_polygons(
+                    mem(keep, crossSize), ps, 2);
+            if (cs == null) {
+                return null;
+            }
+            crossSections.add(cs);
+            final Pointer out = c.manifold_cross_section_to_polygons(
+                    mem(keep, polygonsSize), cs);
+            if (out == null) {
+                return null;
+            }
+            polygons.add(out);
+            final int nContour = (int) c.manifold_polygons_length(out);
+            if (nContour <= 0) {
+                return null;
+            }
+            final List<List<double[]>> loops = new ArrayList<>(nContour);
+            for (int i = 0; i < nContour; i++) {
+                final long n = c.manifold_polygons_simple_length(out, i);
+                if (n < 2) {
+                    continue;
+                }
+                final List<double[]> loop = new ArrayList<>((int) n);
+                for (int k = 0; k < n; k++) {
+                    final Vec2.ByValue q = c.manifold_polygons_get_point(out, i, k);
+                    if (q == null) {
+                        return null;
+                    }
+                    loop.add(new double[] {q.x, q.y});
+                }
+                loops.add(loop);
+            }
+            return loops.isEmpty() ? null : loops;
+        } catch (final Throwable x) {
+            System.out.println("[manifold] face union failed: " + x);
+            return null;
+        } finally {
+            for (final Pointer p : crossSections) {
+                try { c.manifold_destruct_cross_section(p); } catch (final Throwable ignored) { }
+            }
+            for (final Pointer p : polygons) {
+                try { c.manifold_destruct_polygons(p); } catch (final Throwable ignored) { }
+            }
+            for (final Pointer p : simples) {
+                try { c.manifold_destruct_simple_polygon(p); } catch (final Throwable ignored) { }
+            }
+        }
+    }
+
+    private static double signedArea2(final double[] p) {
+        double a = 0.0;
+        final int n = p.length / 2;
+        for (int i = 0; i < n; i++) {
+            final int j = (i + 1) % n;
+            a += p[i * 2] * p[j * 2 + 1] - p[j * 2] * p[i * 2 + 1];
+        }
+        return a * 0.5;
+    }
+
     private static Triangulated2D crossSectionTriangulate(final List<double[]> contours,
                                                           final int fillRule,
                                                           final int minContours) {

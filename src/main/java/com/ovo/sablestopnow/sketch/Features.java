@@ -638,8 +638,282 @@ public final class Features {
         return buildMesh(placed.solid().id(), mesh);
     }
 
-    private static Graph buildMesh(final java.util.UUID solidId, final SolidMesh.Mesh mesh) {
-        // ★ 只给**特征图/CTM 边框**用修好的拓扑；渲染网格保持原样。
+    // ------------------------------------------------------------------
+    // 平面面边界：用三角形 2D 并集恢复真实外环/孔环
+    // ------------------------------------------------------------------
+
+    private static volatile java.lang.reflect.Method FACE_UNION;
+    private static volatile boolean FACE_UNION_MISSING;
+
+    /**
+     * 用面内三角形的 2D 并集重算边界。
+     *
+     * <p>原始边界的判定是“在同面内只出现一次的边”（edge count=1）。平面
+     * 合并/CSG 留下 T-junction 时，内部边也会 count=1，于是高亮和 CTM 边框
+     * 把内部裂缝当轮廓 —— 一个面能出现 839 段。并集后内部边消失，只剩外环
+     * 和孔环。
+     */
+    private static Face rebuildPlanarBoundary(final Face face) {
+        if (face == null || face.kind() != Kind.PLANAR
+                || face.triangles() == null || face.triangles().size() < 1
+                || face.normal() == null || face.origin() == null) {
+            return face;
+        }
+        final Vector3d n = new Vector3d(face.normal());
+        if (n.lengthSquared() < 1.0e-12) {
+            return face;
+        }
+        n.normalize();
+        final Vector3d ref = Math.abs(n.y) > 0.9
+                ? new Vector3d(1, 0, 0) : new Vector3d(0, 1, 0);
+        final Vector3d u = new Vector3d(ref).cross(n);
+        if (u.lengthSquared() < 1.0e-12) {
+            return face;
+        }
+        u.normalize();
+        final Vector3d v = new Vector3d(n).cross(u).normalize();
+        final Vector3d o = new Vector3d(face.origin());
+        final List<double[]> contours = new ArrayList<>(face.triangles().size());
+        for (final Vector3d[] tri : face.triangles()) {
+            if (tri == null || tri.length < 3) {
+                continue;
+            }
+            final double[] a = project2(tri[0], o, u, v);
+            final double[] b = project2(tri[1], o, u, v);
+            final double[] c = project2(tri[2], o, u, v);
+            final double area2 = (b[0] - a[0]) * (c[1] - a[1])
+                    - (c[0] - a[0]) * (b[1] - a[1]);
+            if (Math.abs(area2) < 1.0e-14) {
+                continue;
+            }
+            if (area2 < 0.0) {
+                contours.add(new double[] {a[0], a[1], c[0], c[1], b[0], b[1]});
+            } else {
+                contours.add(new double[] {a[0], a[1], b[0], b[1], c[0], c[1]});
+            }
+        }
+        if (contours.isEmpty()) {
+            return face;
+        }
+        final List<List<double[]>> loops = unionContours(contours);
+        if (loops == null || loops.isEmpty()) {
+            return face;
+        }
+        final List<double[]> segs = new ArrayList<>();
+        for (final List<double[]> loop : loops) {
+            if (loop == null || loop.size() < 3) {
+                continue;
+            }
+            final double area2 = signedArea2(loop);
+            final double loopArea = Math.abs(area2) * 0.5;
+            // 并集之后还剩大量面积 ~1e-4 的“针孔/孤岛”，它们是布尔/平面合并
+            // 留下的裂缝，不是真实孔。保留它们会让一个面的边界重新膨胀到
+            // 几百段。真实孔面积远大于这个阈值。
+            if (loopArea < 1.0e-3) {
+                continue;
+            }
+            final List<double[]> simple = simplifyLoop(loop, boundarySimplifyEps());
+            if (simple.size() < 3) {
+                continue;
+            }
+            for (int i = 0; i < simple.size(); i++) {
+                final double[] p = simple.get(i);
+                final double[] q = simple.get((i + 1) % simple.size());
+                if (Math.hypot(p[0] - q[0], p[1] - q[1]) < 1.0e-9) {
+                    continue;
+                }
+                final Vector3d a = unproject(p, o, u, v);
+                final Vector3d b = unproject(q, o, u, v);
+                segs.add(new double[] {a.x, a.y, a.z, b.x, b.y, b.z});
+            }
+        }
+        if (segs.isEmpty()) {
+            return face;
+        }
+        return new Face(face.id(), face.kind(), face.origin(), face.normal(),
+                face.triangles(), List.copyOf(segs), face.area());
+    }
+
+    private static List<List<double[]>> unionContours(final List<double[]> contours) {
+        if (FACE_UNION_MISSING) {
+            return null;
+        }
+        try {
+            java.lang.reflect.Method m = FACE_UNION;
+            if (m == null) {
+                final Class<?> c = Class.forName(
+                        "com.ovo.sablestopnow.client.manifold.ManifoldBridge");
+                m = c.getMethod("unionContours", List.class);
+                FACE_UNION = m;
+            }
+            final Object r = m.invoke(null, (Object) contours);
+            if (!(r instanceof List<?> raw) || raw.isEmpty()) {
+                return null;
+            }
+            final List<List<double[]>> out = new ArrayList<>(raw.size());
+            for (final Object lone : raw) {
+                if (!(lone instanceof List<?> lraw) || lraw.size() < 2) {
+                    continue;
+                }
+                final List<double[]> loop = new ArrayList<>(lraw.size());
+                for (final Object p : lraw) {
+                    if (p instanceof double[] xy && xy.length >= 2) {
+                        loop.add(xy);
+                    }
+                }
+                if (loop.size() >= 2) {
+                    out.add(loop);
+                }
+            }
+            return out.isEmpty() ? null : out;
+        } catch (final Throwable t) {
+            FACE_UNION_MISSING = true;
+            return null;
+        }
+    }
+
+    private static double[] project2(final Vector3d p, final Vector3d o,
+                                     final Vector3d u, final Vector3d v) {
+        final Vector3d d = new Vector3d(p).sub(o);
+        return new double[] {d.dot(u), d.dot(v)};
+    }
+
+    private static double signedArea2(final List<double[]> loop) {
+        double a = 0.0;
+        for (int i = 0; i < loop.size(); i++) {
+            final double[] p = loop.get(i);
+            final double[] q = loop.get((i + 1) % loop.size());
+            a += p[0] * q[1] - q[0] * p[1];
+        }
+        return a * 0.5;
+    }
+
+    /** 边界折线简化容差（模型格）。0 表示关闭。2cm 能清掉布尔接缝抖动，
+     *  又不会改变真实圆角/孔的轮廓。 */
+    private static double boundarySimplifyEps() {
+        final String raw = System.getProperty("sablestopnow.faceSimplifyEps", "0.02");
+        try {
+            return Math.max(0.0, Double.parseDouble(raw));
+        } catch (final NumberFormatException e) {
+            return 0.02;
+        }
+    }
+
+    /**
+     * 闭合环的 RDP 简化。并集轮廓上常有大量几乎共线的微小边；
+     * 不简化时一个真实孔环能膨胀到几百段，perimeter 也会被噪声撑大。
+     */
+    private static List<double[]> simplifyLoop(final List<double[]> loop, final double eps) {
+        if (loop == null || loop.size() <= 4 || eps <= 0.0) {
+            return loop;
+        }
+        // 找环上距离最远的一对点，切成两条开链分别 RDP，再拼回闭合环。
+        int ai = 0;
+        int bi = 0;
+        double best = -1.0;
+        for (int i = 0; i < loop.size(); i++) {
+            final double[] a = loop.get(i);
+            for (int j = i + 1; j < loop.size(); j++) {
+                final double[] b = loop.get(j);
+                final double d = sq(a[0] - b[0]) + sq(a[1] - b[1]);
+                if (d > best) {
+                    best = d;
+                    ai = i;
+                    bi = j;
+                }
+            }
+        }
+        if (ai == bi) {
+            return loop;
+        }
+        final List<double[]> c1 = new ArrayList<>();
+        for (int i = ai; ; i = (i + 1) % loop.size()) {
+            c1.add(loop.get(i));
+            if (i == bi) {
+                break;
+            }
+        }
+        final List<double[]> c2 = new ArrayList<>();
+        for (int i = bi; ; i = (i + 1) % loop.size()) {
+            c2.add(loop.get(i));
+            if (i == ai) {
+                break;
+            }
+        }
+        final List<double[]> s1 = rdp(c1, eps);
+        final List<double[]> s2 = rdp(c2, eps);
+        final List<double[]> out = new ArrayList<>(s1.size() + s2.size());
+        out.addAll(s1);
+        // s2 首尾已经由 s1 覆盖；去掉两端重复点
+        for (int i = 1; i + 1 < s2.size(); i++) {
+            out.add(s2.get(i));
+        }
+        return out.size() >= 3 ? out : loop;
+    }
+
+    private static List<double[]> rdp(final List<double[]> pts, final double eps) {
+        if (pts.size() <= 2) {
+            return pts;
+        }
+        final boolean[] keep = new boolean[pts.size()];
+        keep[0] = true;
+        keep[pts.size() - 1] = true;
+        rdpRec(pts, 0, pts.size() - 1, eps * eps, keep);
+        final List<double[]> out = new ArrayList<>();
+        for (int i = 0; i < pts.size(); i++) {
+            if (keep[i]) {
+                out.add(pts.get(i));
+            }
+        }
+        return out;
+    }
+
+    private static void rdpRec(final List<double[]> pts, final int a, final int b,
+                               final double eps2, final boolean[] keep) {
+        if (b <= a + 1) {
+            return;
+        }
+        final double[] pa = pts.get(a);
+        final double[] pb = pts.get(b);
+        double max = -1.0;
+        int idx = -1;
+        for (int i = a + 1; i < b; i++) {
+            final double d = pointSegDist2(pts.get(i), pa, pb);
+            if (d > max) {
+                max = d;
+                idx = i;
+            }
+        }
+        if (idx >= 0 && max > eps2) {
+            keep[idx] = true;
+            rdpRec(pts, a, idx, eps2, keep);
+            rdpRec(pts, idx, b, eps2, keep);
+        }
+    }
+
+    private static double pointSegDist2(final double[] p, final double[] a,
+                                        final double[] b) {
+        final double dx = b[0] - a[0];
+        final double dy = b[1] - a[1];
+        final double len2 = dx * dx + dy * dy;
+        if (len2 < 1.0e-18) {
+            return sq(p[0] - a[0]) + sq(p[1] - a[1]);
+        }
+        double t = ((p[0] - a[0]) * dx + (p[1] - a[1]) * dy) / len2;
+        t = Math.max(0.0, Math.min(1.0, t));
+        return sq(p[0] - (a[0] + t * dx)) + sq(p[1] - (a[1] + t * dy));
+    }
+
+    private static double sq(final double x) {
+        return x * x;
+    }
+
+    private static Vector3d unproject(final double[] p, final Vector3d o,
+                                      final Vector3d u, final Vector3d v) {
+        return new Vector3d(o).fma(p[0], u).fma(p[1], v);
+    }
+
+    private static Graph buildMesh(final java.util.UUID solidId, final SolidMesh.Mesh mesh) {        // ★ 只给**特征图/CTM 边框**用修好的拓扑；渲染网格保持原样。
         //   平面合并/布尔会留下 T-junction：长边对面是两条短边时，按“边只出现
         //   一次”提取边界就会把内部裂缝当成外轮廓，CTM 边框沿假边画出尖刺。
         final MeshRepair.Result rep = MeshRepair.repair(mesh, 1.0e-5, 1.0e-4);
@@ -724,9 +998,14 @@ public final class Features {
 
         // ★ 修实测"一个曲面被识别成多个平面"✗：把**相邻且法线渐变**的窄条/小面合并成曲面 ✓
         final List<Face> merged = mergeSmooth(raw, ref);
+        // 平面面：用三角形 2D 并集恢复真实外环/孔环（去掉内部 T-junction 假边）。
+        final List<Face> bounded = new ArrayList<>(merged.size());
+        for (final Face f : merged) {
+            bounded.add(rebuildPlanarBoundary(f));
+        }
         final List<Face> faces = new ArrayList<>();
         final List<Vector3d[]> allEdges = new ArrayList<>();
-        for (final Face f : merged) {
+        for (final Face f : bounded) {
             // 合并后的**平面**微面当噪声丢掉；**曲面**即使面积小也保留
             //（小半径圆角/小圆柱的曲面本来就窄，但它是玩家看得见、点得到的真实表面）
             if (f.area() < MIN_FACE_AREA && f.kind() == Kind.PLANAR) {

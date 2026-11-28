@@ -232,34 +232,30 @@ public final class CtmBorder {
             return out;
         }
 
-        final Map<String, Integer> count = new HashMap<>();
-        final Map<String, Vector3d[]> dir = new HashMap<>();
-        final Map<String, Vector3d> pts = new HashMap<>();
-        for (final Vector3d[] tri : face.triangles()) {
-            for (int k = 0; k < 3; k++) {
-                final Vector3d a = tri[k];
-                final Vector3d b = tri[(k + 1) % 3];
-                final String ka = key(a);
-                final String kb = key(b);
-                final String edge = ka.compareTo(kb) <= 0 ? ka + "|" + kb : kb + "|" + ka;
-                final int c = count.merge(edge, 1, Integer::sum);
-                if (c == 1) {
-                    dir.put(edge, new Vector3d[] {a, b});
-                }
-                pts.put(ka, a);
-                pts.put(kb, b);
-            }
+        // ★ 直接用 Features 已恢复的**真实面边界**；不要再从三角形重建
+        //   edge count。后者会把平面内部的 T-junction 假边当成外轮廓
+        //   （一个面 839 段、CTM 边框沿假边画尖刺）。
+        List<double[]> boundary = face.segments();
+        if (boundary == null || boundary.isEmpty()) {
+            // 兼容手工构造的 Face（测试/旧路径）：没有 segments 时退回三角形边界。
+            boundary = rawBoundary(face);
         }
-        final Map<String, String> next = new HashMap<>();
-        for (final Map.Entry<String, Integer> e : count.entrySet()) {
-            if (e.getValue() != 1) {
+        final Map<String, Vector3d> next = new HashMap<>();
+        final Map<String, Vector3d> pts = new HashMap<>();
+        for (final double[] s : boundary) {
+            if (s == null || s.length < 6) {
                 continue;
             }
-            final Vector3d[] ab = dir.get(e.getKey());
-            if (ab == null) {
+            final Vector3d a = new Vector3d(s[0], s[1], s[2]);
+            final Vector3d b = new Vector3d(s[3], s[4], s[5]);
+            final String ka = key(a);
+            final String kb = key(b);
+            if (ka.equals(kb)) {
                 continue;
             }
-            next.putIfAbsent(key(ab[0]), key(ab[1]));
+            pts.put(ka, a);
+            pts.put(kb, b);
+            next.putIfAbsent(ka, b);
         }
 
         final Set<String> used = new HashSet<>();
@@ -276,21 +272,56 @@ public final class CtmBorder {
                     break;
                 }
                 loop.add(p);
-                final String nxt = next.get(cur);
+                final Vector3d nxt = next.get(cur);
                 if (nxt == null) {
                     break;
                 }
-                if (nxt.equals(start)) {
+                final String nk = key(nxt);
+                if (nk.equals(start)) {
                     closed = true;
                     break;
                 }
-                cur = nxt;
+                cur = nk;
             }
             // ★ 只给**真正闭合**的环画边框。T-junction/开边会让 next 链断开；
             //   旧代码仍把断链首尾强行连起来 addLoop ⇒ 面上出现一条跨越整个
             //   面的假边，CTM 边框就表现成三角尖刺（7a 结构实测）。
             if (loop.size() >= 3 && closed) {
                 addLoop(out, loop, n, width);
+            }
+        }
+        return out;
+    }
+
+    private static List<double[]> rawBoundary(final Features.Face face) {
+        final List<double[]> out = new ArrayList<>();
+        if (face == null || face.triangles() == null) {
+            return out;
+        }
+        final Map<String, Integer> count = new HashMap<>();
+        final Map<String, double[]> dir = new HashMap<>();
+        for (final Vector3d[] tri : face.triangles()) {
+            if (tri == null || tri.length < 3) {
+                continue;
+            }
+            for (int k = 0; k < 3; k++) {
+                final Vector3d a = tri[k];
+                final Vector3d b = tri[(k + 1) % 3];
+                final String ka = key(a);
+                final String kb = key(b);
+                final String edge = ka.compareTo(kb) <= 0 ? ka + "|" + kb : kb + "|" + ka;
+                final int c = count.merge(edge, 1, Integer::sum);
+                if (c == 1) {
+                    dir.put(edge, new double[] {a.x, a.y, a.z, b.x, b.y, b.z});
+                }
+            }
+        }
+        for (final Map.Entry<String, Integer> e : count.entrySet()) {
+            if (e.getValue() == 1) {
+                final double[] s = dir.get(e.getKey());
+                if (s != null) {
+                    out.add(s);
+                }
             }
         }
         return out;

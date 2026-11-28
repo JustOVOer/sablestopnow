@@ -62,6 +62,52 @@ public final class SketchProfiles {
     private SketchProfiles() {
     }
 
+    /** Skinny/微小盖面三角化的原生兜底（Manifold 2D）；不可用时完全退回纯 Java。 */
+    private static volatile java.lang.reflect.Method NATIVE_TRI;
+    private static volatile boolean NATIVE_MISSING;
+
+    @Nullable
+    private static List<double[][]> nativeTriangulate(final List<double[]> contours,
+                                                       final double expectedArea) {
+        if (NATIVE_MISSING || contours == null || contours.isEmpty()) {
+            return null;
+        }
+        try {
+            java.lang.reflect.Method m = NATIVE_TRI;
+            if (m == null) {
+                final Class<?> c = Class.forName(
+                        "com.ovo.sablestopnow.client.manifold.ManifoldBridge");
+                m = c.getMethod("triangulateContours", List.class);
+                NATIVE_TRI = m;
+            }
+            final Object result = m.invoke(null, (Object) contours);
+            if (!(result instanceof List<?> raw) || raw.isEmpty()) {
+                return null;
+            }
+            final List<double[][]> out = new ArrayList<>(raw.size());
+            double area = 0.0;
+            for (final Object o : raw) {
+                if (!(o instanceof double[][] tri) || tri.length != 3) {
+                    return null;
+                }
+                out.add(tri);
+                area += Math.abs(triArea(tri[0], tri[1], tri[2]));
+            }
+            // 填充规则/绕序错误时面积会明显不符；宁可退回旧实现，也不输出坏盖面。
+            if (Math.abs(area - expectedArea) > Math.max(1.0e-6, expectedArea * 0.01)) {
+                return null;
+            }
+            return out;
+        } catch (final Throwable t) {
+            NATIVE_MISSING = true;
+            return null;
+        }
+    }
+
+    private static double triArea(final double[] a, final double[] b, final double[] c) {
+        return (b[0] - a[0]) * (c[1] - a[1]) - (c[0] - a[0]) * (b[1] - a[1]);
+    }
+
     /**
      * 采样精度：圆与弧各用多少段折线近似。
      *
@@ -808,6 +854,18 @@ public final class SketchProfiles {
         }
         holes.sort(java.util.Comparator.comparingDouble(SketchProfiles::maxU).reversed());
 
+        // 贝塞尔孔 + 小圆角会产生很多短边；旧耳切在桥接重复点上容易退化。
+        // 客户端有原生 2D 三角化时优先用它，纯 Java/离线环境仍走下面的旧路径。
+        final List<double[]> contours = new ArrayList<>(outer.size() + 8);
+        contours.addAll(outer);
+        for (final List<double[]> hole : holes) {
+            contours.addAll(hole);
+        }
+        final List<double[][]> fast = nativeTriangulate(contours, netArea(region));
+        if (fast != null) {
+            return fast;
+        }
+
         List<double[]> poly = new ArrayList<>(outer);
         for (final List<double[]> hole : holes) {
             poly = bridgeHole(poly, hole);
@@ -922,7 +980,8 @@ public final class SketchProfiles {
                 }
                 boolean clear = true;
                 for (int j = 0; j < v.size(); j++) {
-                    if (j == i || v.get(j) == prev || v.get(j) == cur || v.get(j) == next) {
+                    if (j == i || same(v.get(j), prev) || same(v.get(j), cur)
+                            || same(v.get(j), next)) {
                         continue;
                     }
                     if (inTriangle(v.get(j), prev, cur, next)) {

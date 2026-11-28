@@ -1945,9 +1945,9 @@ public record Solid(UUID id, UUID body, UUID sketchId, int index, Solid.Shape sh
                     }
                 }
                 if (!acc.isEmpty()) {
-                    // 低 eps 已由 Manifold 完成；这里按 5e-4 平面容差合并，
-                    // T-junction / 孔 / 凹边界都由 CrossSection 处理。
-                    acc = mergePlanarFaces(acc, 5.0e-4,
+                    // 1e-5 只并真正共面、法线同向的三角形；圆角/贝塞尔孔的切向条带
+                    // 不再混进平面组（否则会在孔边形成细长尖刺）。
+                    acc = mergePlanarFaces(acc, 1.0e-5,
                             "solid=" + solid.index() + " id=" + shortId(solid.id()));
                     mesh = CsgMesh.toMesh(acc);
                     // 线框也从结果提（旧轮廓已经不成立 ⇒ 画出来会"线框完整、实体有洞"✗）
@@ -1962,7 +1962,7 @@ public record Solid(UUID id, UUID body, UUID sketchId, int index, Solid.Shape sh
             if (!cut && mesh != null && !mesh.isEmpty()) {
                 final List<Csg.Polygon> plain = CsgMesh.fromMesh(mesh, null);
                 if (!plain.isEmpty()) {
-                    mesh = CsgMesh.toMesh(mergePlanarFaces(plain, 5.0e-4,
+                    mesh = CsgMesh.toMesh(mergePlanarFaces(plain, 1.0e-5,
                             "solid=" + solid.index() + " id=" + shortId(solid.id())));
                 }
             }

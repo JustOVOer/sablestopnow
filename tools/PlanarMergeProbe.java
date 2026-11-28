@@ -177,7 +177,7 @@ public final class PlanarMergeProbe {
     private static void noisyNormal() {
         final List<Csg.Polygon> in = new ArrayList<>();
         in.add(tri(0, 0, 0, 2, 0, 0, 2, 2, 0));
-        final Csg.V3 n = new Csg.V3(0.02, 0, 1);
+        final Csg.V3 n = new Csg.V3(1.0e-7, 0, 1);
         final double len = Math.sqrt(n.x() * n.x() + n.z() * n.z());
         in.add(new Csg.Polygon(List.of(
                 vert(2, 0, 0), vert(2, 0.2, 0), vert(1.8, 0.2, 0)),

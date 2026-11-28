@@ -266,8 +266,43 @@ public final class ManifoldBridge {
      * 都由 CrossSection 的 POSITIVE 填充规则处理。
      */
     public static Triangulated2D unionAndTriangulate(final List<double[]> contours) {
+        return crossSectionTriangulate(contours, 2, 2);
+    }
+
+    /**
+     * 给草图/拉伸盖面做一次**带孔**的稳健三角化。
+     *
+     * <p>和 {@link #unionAndTriangulate} 的区别是使用 EVEN_ODD（0）填充规则：
+     * 外圈 CCW、孔 CW 组成的草图区域可以直接送入，不要求所有轮廓同向。
+     * 返回的三角形保持 CCW，便于 {@code SolidMesh.capTriangle} 直接用。
+     */
+    public static List<double[][]> triangulateContours(final List<double[]> contours) {
+        final Triangulated2D tri = crossSectionTriangulate(contours, 0, 1);
+        if (tri == null || tri.triangles() == null || tri.triangles().length < 3) {
+            return null;
+        }
+        final List<double[][]> out = new ArrayList<>(tri.triangles().length / 3);
+        for (int i = 0; i + 2 < tri.triangles().length; i += 3) {
+            final double[] a = tri.points()[tri.triangles()[i]];
+            final double[] b = tri.points()[tri.triangles()[i + 1]];
+            final double[] c = tri.points()[tri.triangles()[i + 2]];
+            final double cross = (b[0] - a[0]) * (c[1] - a[1])
+                    - (c[0] - a[0]) * (b[1] - a[1]);
+            if (Math.abs(cross) < 1.0e-14) {
+                continue;
+            }
+            out.add(cross > 0.0
+                    ? new double[][] {a, b, c}
+                    : new double[][] {a, c, b});
+        }
+        return out.isEmpty() ? null : out;
+    }
+
+    private static Triangulated2D crossSectionTriangulate(final List<double[]> contours,
+                                                          final int fillRule,
+                                                          final int minContours) {
         final Api c = api();
-        if (c == null || contours == null || contours.size() < 2) {
+        if (c == null || contours == null || contours.size() < minContours) {
             return null;
         }
         final List<Memory> keep = new ArrayList<>();
@@ -307,9 +342,10 @@ public final class ManifoldBridge {
                 return null;
             }
             polygons.add(ps);
-            // POSITIVE = 2：所有轮廓同向 ⇒ 重叠/相邻区域取并集。
+            // POSITIVE=2：所有轮廓同向 ⇒ 重叠/相邻区域取并集。
+            // EVEN_ODD=0：草图的“外圈 + 孔”按奇偶规则挖孔。
             final Pointer cs = c.manifold_cross_section_of_polygons(
-                    mem(keep, crossSize), ps, 2);
+                    mem(keep, crossSize), ps, fillRule);
             if (cs == null) {
                 return null;
             }

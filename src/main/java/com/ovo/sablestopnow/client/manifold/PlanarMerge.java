@@ -34,10 +34,16 @@ public final class PlanarMerge {
 
     /** 小于这个面积（3D 或 2D 的绝对值）当退化片。 */
     private static final double MIN_AREA = 1.0e-12;
+    /** 渲染用微面：面积小于此值的残片肉眼不可见，合并后直接丢掉。
+     *  典型值 1e-8 格² 对应 0.0001 × 0.0001 格，远低于像素尺寸。 */
+    private static final double MIN_OUTPUT_AREA = 1.0e-8;
     /** 输出点吸附回原顶点的容差（平面内 2D 距离）。 */
     private static final double SNAP = 1.0e-6;
-    /** 平面拟合的最大允许偏差；不能超过 Features 的 PLANAR 阈值 1e-3。 */
-    private static final double PLANE_TOL_MAX = 9.0e-4;
+    /** 法线同向要求：圆角切向三角形不能混进平面组（约 2.5°）。 */
+    private static final double NORMAL_DOT = 0.999;
+    /** 平面拟合的最大允许偏差；只并**真正共面**的三角形。
+     *  圆角/贝塞尔孔边缘的切向条带即使看起来贴着面，也会偏出 >1e-5。 */
+    private static final double PLANE_TOL_MAX = 1.0e-5;
 
     private PlanarMerge() {
     }
@@ -132,8 +138,8 @@ public final class PlanarMerge {
             final Vector3d c = centroid(p);
             Group best = null;
             for (final Group g : groups) {
-                if (g.repN.dot(n) <= 0.0) {
-                    continue; // 反面不并
+                if (g.repN.dot(n) < NORMAL_DOT) {
+                    continue; // 反面/圆角切向三角形不并
                 }
                 if (!withinPlane(p, g.repN, g.repW, planeTol, ref)) {
                     continue;
@@ -205,6 +211,13 @@ public final class PlanarMerge {
                 + " merged=" + mergedGroups + " fallback=" + fallbackGroups
                 + " out=" + out.size()
                 + " ms=" + ((System.nanoTime() - t0) / 1_000_000L));
+        final int beforeDrop = out.size();
+        out.removeIf(p -> area(p) < MIN_OUTPUT_AREA);
+        final int dropped = beforeDrop - out.size();
+        if (dropped > 0) {
+            Solid.trace("[pmerge] droppedMicro=" + dropped
+                    + " (area<" + MIN_OUTPUT_AREA + ")");
+        }
         return out;
     }
 

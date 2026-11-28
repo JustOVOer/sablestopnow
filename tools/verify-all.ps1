@@ -342,6 +342,7 @@ if (-not (Test-Path $solverSrc) -or -not (Test-Path $harnessSrc)) {
             ($sketchDir + '\csg\Csg.java'),
             ($sketchDir + '\csg\CsgMesh.java'),
             ($sketchDir + '\Features.java'),
+            ($sketchDir + '\FaceQuality.java'),
             ($sketchDir + '\FeatureDeps.java'),
             ($sketchDir + '\FilletGeom.java'),
             ($sketchDir + '\FilletCutter.java')

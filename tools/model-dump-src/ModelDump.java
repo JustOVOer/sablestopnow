@@ -159,6 +159,7 @@ public final class ModelDump {
             if (st.micro6 > 0 || st.sliver > 0) {
                 writeSliverObj(outDir.resolve(name + "_slivers.obj"), mesh);
             }
+            printFaceQuality(p.solid().id(), mesh, outDir);
         }
         summary.append("\n");
         Files.writeString(outDir.resolve("summary.txt"), summary.toString(),
@@ -249,6 +250,42 @@ public final class ModelDump {
     }
 
     private record QuadStats(int quads, int bad, double maxDev) {
+    }
+
+    private static void printFaceQuality(final UUID solidId, final SolidMesh.Mesh mesh,
+                                         final Path outDir) {
+        try {
+            final com.ovo.sablestopnow.sketch.Features.Graph g =
+                    com.ovo.sablestopnow.sketch.Features.ofMesh(solidId, mesh);
+            final List<com.ovo.sablestopnow.sketch.Features.Face> fs =
+                    new ArrayList<>(g.faces());
+            fs.sort((a, b) -> Double.compare(b.area(), a.area()));
+            final double wpp = 0.03465;
+            int shown = 0;
+            for (final com.ovo.sablestopnow.sketch.Features.Face f : fs) {
+                if (!f.planar() || f.area() < 0.5 || shown >= 10) {
+                    continue;
+                }
+                final com.ovo.sablestopnow.sketch.FaceQuality.Metrics m =
+                        com.ovo.sablestopnow.sketch.FaceQuality.of(f, wpp, 19.0, 25.0);
+                System.out.println(String.format(Locale.ROOT,
+                        "[face-q] solid=%s area=%.2f segs=%d loops=%d open=%d"
+                                + " p50px=%.1f p90px=%.1f maxpx=%.1f max/p50=%.2f"
+                                + " cv=%.2f long=%.2f outBand=%.2f"
+                                + " sharp=%.2f right=%.2f smooth=%.2f minAng=%.1f entropy=%.2f"
+                                + " gapCv=%.2f P=%.2f P/H=%.2f",
+                        solidId.toString().substring(0, 8), f.area(),
+                        m.edgeCount(), m.loops(), m.openChains(),
+                        m.edgeP50() / wpp, m.edgeP90() / wpp, m.edgeMax() / wpp,
+                        m.maxOverP50(), m.edgeCv(), m.longRatio(), m.outOfBandRatio(),
+                        m.sharpRatio(), m.rightRatio(), m.smoothRatio(),
+                        m.minAngleDeg(), m.angleEntropy(), m.cornerGapCv(),
+                        m.perimeter(), m.perimeterOverHull()));
+                shown++;
+            }
+        } catch (final Throwable t) {
+            System.out.println("[face-q] failed: " + t);
+        }
     }
 
     private static Stats analyze(final SolidMesh.Mesh mesh) {        final List<SolidMesh.Vertex> vs = mesh.vertices();

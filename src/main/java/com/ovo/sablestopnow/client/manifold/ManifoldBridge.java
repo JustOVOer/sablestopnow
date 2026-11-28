@@ -4,6 +4,7 @@ import com.sun.jna.Library;
 import com.sun.jna.Memory;
 import com.sun.jna.Native;
 import com.sun.jna.Pointer;
+import com.sun.jna.Structure;
 import com.ovo.sablestopnow.sketch.SolidMesh;
 import org.joml.Vector3d;
 
@@ -28,14 +29,22 @@ public final class ManifoldBridge {
         long manifold_simple_polygon_size();
         long manifold_polygons_size();
         long manifold_cross_section_size();
+        long manifold_triangulation_size();
         Pointer manifold_simple_polygon(Pointer mem, Pointer points, long length);
         Pointer manifold_polygons(Pointer mem, Pointer[] polys, long length);
         Pointer manifold_cross_section_of_polygons(Pointer mem, Pointer polys, int fillRule);
         Pointer manifold_cross_section_to_polygons(Pointer mem, Pointer cs);
+        long manifold_polygons_length(Pointer ps);
+        long manifold_polygons_simple_length(Pointer ps, long idx);
+        Vec2.ByValue manifold_polygons_get_point(Pointer ps, long simpleIdx, long ptIdx);
+        Pointer manifold_triangulate(Pointer mem, Pointer ps, double epsilon);
+        long manifold_triangulation_num_tri(Pointer tri);
+        Pointer manifold_triangulation_tri_verts(Pointer mem, Pointer tri);
         Pointer manifold_revolve(Pointer mem, Pointer polygons, int segments, double degrees);
         void manifold_destruct_simple_polygon(Pointer p);
         void manifold_destruct_polygons(Pointer p);
         void manifold_destruct_cross_section(Pointer cs);
+        void manifold_destruct_triangulation(Pointer tri);
         Pointer manifold_meshgl64(Pointer mem, double[] v, long nv, long np,
                                   long[] t, long nt);
         Pointer manifold_meshgl64_merge(Pointer mem, Pointer mesh);
@@ -51,6 +60,25 @@ public final class ManifoldBridge {
         Pointer manifold_meshgl64_tri_verts(Pointer dest, Pointer m);
         void manifold_destruct_manifold(Pointer m);
         void manifold_destruct_meshgl64(Pointer m);
+    }
+
+    /** C API 的 ManifoldVec2（两个 double，按值返回）。 */
+    public static class Vec2 extends Structure {
+        public double x;
+        public double y;
+
+        @Override
+        protected List<String> getFieldOrder() {
+            return List.of("x", "y");
+        }
+
+        /** JNA 的按值返回标记；get_point 的 C 返回值是 16 字节结构体。 */
+        public static final class ByValue extends Vec2 implements Structure.ByValue {
+        }
+    }
+
+    /** 一次 2D 平面并集 + 三角化的结果（坐标仍是平面内 2D）。 */
+    public record Triangulated2D(double[][] points, int[] triangles, int contours) {
     }
 
     private static synchronized Api api() {
@@ -225,6 +253,124 @@ public final class ManifoldBridge {
             }
             for (Pointer p : simple) {
                 try { c.manifold_destruct_simple_polygon(p); } catch (Throwable ignored) { }
+            }
+        }
+    }
+
+    /**
+     * 把一组共面多边形（每条 contour 是 x0,y0,x1,y1,...）投影后求并集，
+     * 再做带孔三角化。返回的 points 是**并集轮廓**的扁平顶点，triangles
+     * 是这些顶点的索引（Manifold 的 Triangulate 只返回索引）。
+     *
+     * <p>输入必须已经是正面积（CCW）轮廓；T-junction、重叠、重复三角形
+     * 都由 CrossSection 的 POSITIVE 填充规则处理。
+     */
+    public static Triangulated2D unionAndTriangulate(final List<double[]> contours) {
+        final Api c = api();
+        if (c == null || contours == null || contours.size() < 2) {
+            return null;
+        }
+        final List<Memory> keep = new ArrayList<>();
+        final List<Pointer> simples = new ArrayList<>();
+        final List<Pointer> polygons = new ArrayList<>();
+        final List<Pointer> crossSections = new ArrayList<>();
+        final List<Pointer> triangulations = new ArrayList<>();
+        try {
+            final long simpleSize = c.manifold_simple_polygon_size();
+            final long polygonsSize = c.manifold_polygons_size();
+            final long crossSize = c.manifold_cross_section_size();
+            final long triSize = c.manifold_triangulation_size();
+            final List<Pointer> simplePtrs = new ArrayList<>();
+            for (final double[] contour : contours) {
+                if (contour == null || contour.length < 6) {
+                    return null;
+                }
+                final int n = contour.length / 2;
+                final Memory vec = mem(keep, (long) n * 16);
+                vec.write(0, contour, 0, n * 2);
+                final Pointer sp = c.manifold_simple_polygon(
+                        mem(keep, simpleSize), vec, n);
+                if (sp == null) {
+                    return null;
+                }
+                simples.add(sp);
+                simplePtrs.add(sp);
+            }
+            final Pointer[] ptrs = simplePtrs.toArray(new Pointer[0]);
+            final Memory ptrArray = mem(keep, (long) ptrs.length * Native.POINTER_SIZE);
+            for (int i = 0; i < ptrs.length; i++) {
+                ptrArray.setPointer((long) i * Native.POINTER_SIZE, ptrs[i]);
+            }
+            final Pointer ps = c.manifold_polygons(
+                    mem(keep, polygonsSize), ptrs, ptrs.length);
+            if (ps == null) {
+                return null;
+            }
+            polygons.add(ps);
+            // POSITIVE = 2：所有轮廓同向 ⇒ 重叠/相邻区域取并集。
+            final Pointer cs = c.manifold_cross_section_of_polygons(
+                    mem(keep, crossSize), ps, 2);
+            if (cs == null) {
+                return null;
+            }
+            crossSections.add(cs);
+            final Pointer out = c.manifold_cross_section_to_polygons(
+                    mem(keep, polygonsSize), cs);
+            if (out == null) {
+                return null;
+            }
+            polygons.add(out);
+            final int nContour = (int) c.manifold_polygons_length(out);
+            if (nContour <= 0) {
+                return null;
+            }
+            final List<double[]> points = new ArrayList<>();
+            for (int i = 0; i < nContour; i++) {
+                final long n = c.manifold_polygons_simple_length(out, i);
+                for (int k = 0; k < n; k++) {
+                    final Vec2.ByValue q = c.manifold_polygons_get_point(out, i, k);
+                    if (q == null) {
+                        return null;
+                    }
+                    points.add(new double[] {q.x, q.y});
+                }
+            }
+            if (points.size() < 3) {
+                return null;
+            }
+            final Pointer tri = c.manifold_triangulate(
+                    mem(keep, triSize), out, -1.0);
+            if (tri == null) {
+                return null;
+            }
+            triangulations.add(tri);
+            final int nTri = (int) c.manifold_triangulation_num_tri(tri);
+            if (nTri <= 0) {
+                return null;
+            }
+            // 注意：tri_verts 会在自己的 mem 里拷一份，不能和 tri 共用 mem。
+            final Pointer triVerts = c.manifold_triangulation_tri_verts(
+                    mem(keep, (long) nTri * 3 * 4), tri);
+            if (triVerts == null) {
+                return null;
+            }
+            final int[] indices = triVerts.getIntArray(0, nTri * 3);
+            return new Triangulated2D(points.toArray(new double[0][]), indices, nContour);
+        } catch (final Throwable x) {
+            System.out.println("[manifold] planar merge failed: " + x);
+            return null;
+        } finally {
+            for (final Pointer p : triangulations) {
+                try { c.manifold_destruct_triangulation(p); } catch (final Throwable ignored) { }
+            }
+            for (final Pointer p : crossSections) {
+                try { c.manifold_destruct_cross_section(p); } catch (final Throwable ignored) { }
+            }
+            for (final Pointer p : polygons) {
+                try { c.manifold_destruct_polygons(p); } catch (final Throwable ignored) { }
+            }
+            for (final Pointer p : simples) {
+                try { c.manifold_destruct_simple_polygon(p); } catch (final Throwable ignored) { }
             }
         }
     }

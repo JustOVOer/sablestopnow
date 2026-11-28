@@ -1938,8 +1938,9 @@ public record Solid(UUID id, UUID body, UUID sketchId, int index, Solid.Shape sh
                     }
                 }
                 if (!acc.isEmpty()) {
-                    // 低 eps 已由 Manifold 完成；这里只对共面连通区域做高 eps 合并。
-                    acc = mergePlanarFaces(acc, 1.0e-2);
+                    // 低 eps 已由 Manifold 完成；这里按 5e-4 平面容差合并，
+                    // T-junction / 孔 / 凹边界都由 CrossSection 处理。
+                    acc = mergePlanarFaces(acc, 5.0e-4);
                     mesh = CsgMesh.toMesh(acc);
                     // 线框也从结果提（旧轮廓已经不成立 ⇒ 画出来会"线框完整、实体有洞"✗）
                     final List<Vector3d[]> sharp = CsgMesh.sharpEdges(acc, 25.0);
@@ -1948,12 +1949,12 @@ public record Solid(UUID id, UUID body, UUID sketchId, int index, Solid.Shape sh
                     }
                 }
             }
-            // 没有切割的实体也走同一层“平面高 eps 合并”；否则纯拉伸的平面
+            // 没有切割的实体也走同一层平面合并；否则纯拉伸的平面
             // 仍会保留原始扇形三角化。
             if (!cut && mesh != null && !mesh.isEmpty()) {
                 final List<Csg.Polygon> plain = CsgMesh.fromMesh(mesh, null);
                 if (!plain.isEmpty()) {
-                    mesh = CsgMesh.toMesh(mergePlanarFaces(plain, 1.0e-2));
+                    mesh = CsgMesh.toMesh(mergePlanarFaces(plain, 5.0e-4));
                 }
             }
             final long csgMs = (System.nanoTime() - tCsg0) / 1_000_000L;
@@ -3940,13 +3941,50 @@ public record Solid(UUID id, UUID body, UUID sketchId, int index, Solid.Shape sh
                 | ((long) z & 0x1FFFFF);
     }
 
-    /** 让旋转切割体沿轴伸出目标两端 margin，避免端面差 0.008 留薄皮。 */
+    private static volatile java.lang.reflect.Method MANIFOLD_MERGE;
+    private static final java.util.concurrent.atomic.AtomicBoolean MERGE_FALLBACK_LOGGED =
+            new java.util.concurrent.atomic.AtomicBoolean();
+
     /**
-     * 第二轮高 eps：只合并**共面且连通成单一边界线**的三角形。
-     * 曲面三角形法线不同，不会进同一组；带孔的平面有两条边界环，直接跳过。
+     * 平面合并：优先走 Manifold 的 2D CrossSection + Triangulate。
+     *
+     * <p>共面三角形投影到 2D 后求并集，T-junction / 孔 / 凹边界都交给
+     * Clipper2 + ear-clipping；原生库不可用时回退到旧的边抵消实现。
      */
     private static List<Csg.Polygon> mergePlanarFaces(final List<Csg.Polygon> in,
                                                       final double eps) {
+        if (in == null || in.size() < 2) {
+            return in;
+        }
+        try {
+            java.lang.reflect.Method m = MANIFOLD_MERGE;
+            if (m == null) {
+                final Class<?> c = Class.forName(
+                        "com.ovo.sablestopnow.client.manifold.PlanarMerge");
+                m = c.getMethod("merge", List.class, double.class);
+                MANIFOLD_MERGE = m;
+            }
+            final Object r = m.invoke(null, in, eps);
+            if (r instanceof final List<?> list && !list.isEmpty()) {
+                @SuppressWarnings("unchecked")
+                final List<Csg.Polygon> out = (List<Csg.Polygon>) list;
+                return out;
+            }
+        } catch (final Throwable t) {
+            if (MERGE_FALLBACK_LOGGED.compareAndSet(false, true)) {
+                System.out.println("[merge] manifold planar merge unavailable, fallback: " + t);
+            }
+        }
+        return mergePlanarFacesLegacy(in, eps);
+    }
+
+    /**
+     * 旧的边抵消实现（无原生库时 fallback）：
+     * 只合并**共面且连通成单一边界线**的三角形。
+     * 曲面三角形法线不同，不会进同一组；带孔的平面有两条边界环，直接跳过。
+     */
+    private static List<Csg.Polygon> mergePlanarFacesLegacy(final List<Csg.Polygon> in,
+                                                            final double eps) {
         if (in == null || in.size() < 2) {
             return in;
         }

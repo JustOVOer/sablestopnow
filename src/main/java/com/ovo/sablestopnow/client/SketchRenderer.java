@@ -235,6 +235,9 @@ public final class SketchRenderer {
     @SubscribeEvent
     public static void onRenderLevel(final RenderLevelStageEvent event) {
         closeFrameBuffers(); // 兜底：万一上一帧异常没关 ✓
+        // 资源重载监听不一定在启动时覆盖到已加载的材质包；首帧懒加载一次，
+        // 这样日志里立刻能看到 OptiFine/Continuity CTM 规则数量。
+        com.ovo.sablestopnow.client.OptifineCtm.preload();
         // ★ 全链路追踪：sketch 包不能直接用 LOGGER，统一在这里打出来 ✓
         synchronized (com.ovo.sablestopnow.sketch.Solid.TRACE) {
             if (!com.ovo.sablestopnow.sketch.Solid.TRACE.isEmpty()) {
@@ -384,6 +387,11 @@ public final class SketchRenderer {
                                 ? com.ovo.sablestopnow.client.RepeatTextureCache.connected(
                                         look.blockId())
                                 : null;
+                // ★ Create 的 _connected.png 优先；没有 Create 资源时再走
+                //   OptiFine/Continuity CTM 材质包格式（格式兼容，不依赖 CTM mod）。
+                final com.ovo.sablestopnow.client.OptifineCtm.Border packCtm =
+                        ctm == null ? com.ovo.sablestopnow.client.OptifineCtm.border(
+                                look.blockId()) : null;
                 // 阶段一：有 _connected 连接的材质自动用无边框底图填充；
                 // 显式勾选“连接纹理”也走同一条路。边框仍然不画。
                 final SolidTextureCache.Faces renderFaces = faces;
@@ -393,7 +401,9 @@ public final class SketchRenderer {
                 //   （此处曾导致客户端崩在 `BufferBuilder.ensureBuilding: Not building!`）。
                 final net.minecraft.resources.ResourceLocation repeatTex = ctm != null
                         ? ctm.base()
-                        : com.ovo.sablestopnow.client.RepeatTextureCache.of(look.blockId());
+                        : packCtm != null
+                                ? packCtm.base()
+                                : com.ovo.sablestopnow.client.RepeatTextureCache.of(look.blockId());
                 if (repeatTex != null) {
                     final MultiBufferSource.BufferSource own =
                             immediate(1 << 16);
@@ -403,7 +413,8 @@ public final class SketchRenderer {
                                     : net.minecraft.client.renderer.RenderType.entityCutoutNoCull(repeatTex));
                     textured += drawTexturedSolid(vcRepeat, pose, cameraPos, sPose, placed, renderFaces,
                             look.blocksPerTile(), repeatTex);
-                    if (CTM_BORDERS_ENABLED && (ctm != null || look.connected())) {
+                    if (CTM_BORDERS_ENABLED
+                            && (ctm != null || packCtm != null || look.connected())) {
                         if (ctm != null) {
                             final MultiBufferSource.BufferSource borderBuf = immediate(1 << 16);
                             final VertexConsumer vcBorder = borderBuf.getBuffer(
@@ -412,6 +423,15 @@ public final class SketchRenderer {
                             drawTextureBorder(vcBorder, pose, cameraPos, sPose, placed,
                                     faces, ctm.border(), look.blocksPerTile(),
                                     ctm.borderU(), ctm.borderV());
+                            borderBuf.endBatch();
+                        } else if (packCtm != null) {
+                            final MultiBufferSource.BufferSource borderBuf = immediate(1 << 16);
+                            final VertexConsumer vcBorder = borderBuf.getBuffer(
+                                    net.minecraft.client.renderer.RenderType.entityCutoutNoCull(
+                                            packCtm.border()));
+                            drawTextureBorder(vcBorder, pose, cameraPos, sPose, placed,
+                                    faces, packCtm.border(), look.blocksPerTile(),
+                                    packCtm.borderU(), packCtm.borderV());
                             borderBuf.endBatch();
                         } else {
                             drawTextureBorder(vcRepeat, pose, cameraPos, sPose, placed,
@@ -422,7 +442,8 @@ public final class SketchRenderer {
                 } else {
                     textured += drawTexturedSolid(vcTex, pose, cameraPos, sPose, placed, renderFaces,
                             look.blocksPerTile(), null);
-                    if (CTM_BORDERS_ENABLED && (ctm != null || look.connected())) {
+                    if (CTM_BORDERS_ENABLED
+                            && (ctm != null || packCtm != null || look.connected())) {
                         drawTextureBorder(vcTex, pose, cameraPos, sPose, placed, faces,
                                 null, look.blocksPerTile(), 0.0625f, 0.0625f);
                     }

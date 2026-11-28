@@ -55,6 +55,8 @@ public final class StaffEnhanceClientEvents {
                     final net.minecraft.server.packs.resources.ResourceManager manager) {
                 SolidTextureCache.invalidate();
                 RepeatTextureCache.clear();
+                OptifineCtm.clear();
+                OptifineCtm.preload();
             }
         });
     }

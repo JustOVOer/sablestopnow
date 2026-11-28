@@ -422,8 +422,8 @@ public final class RepeatTextureCache {
         return bestI < 0 ? null : new int[] {bestI, bestJ};
     }
 
-    private static ResourceLocation registerRepeat(final Minecraft mc, final String name,
-                                                   final NativeImage image) {
+    static ResourceLocation registerRepeat(final Minecraft mc, final String name,
+                                           final NativeImage image) {
         final DynamicTexture tex = new DynamicTexture(image);
         tex.upload();
         final ResourceLocation loc = mc.getTextureManager().register(name, tex);

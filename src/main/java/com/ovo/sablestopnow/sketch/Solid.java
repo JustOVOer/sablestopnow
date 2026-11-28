@@ -2770,8 +2770,8 @@ public record Solid(UUID id, UUID body, UUID sketchId, int index, Solid.Shape sh
             //   （不插点的话直线棱只有 2 个点 ⇒ 整条棱都变成锥体，用户实测"整个圆角都是斜的"）
             final FilletCutter.Runout runout = FilletCutter.runoutProfile(pts0, r,
                     taperStart[it], taperEnd[it]);
-            final List<Vector3d> pts = runout.points;
-            final double[] radii = runout.radii;
+            List<Vector3d> pts = runout.points;
+            double[] radii = runout.radii;
             if (cc) {
                 double rMin = r;
                 for (final double rr : radii) {
@@ -2783,11 +2783,11 @@ public record Solid(UUID id, UUID body, UUID sketchId, int index, Solid.Shape sh
                         + " start=" + taperStart[it] + " end=" + taperEnd[it]
                         + " rMin=" + fmt(rMin));
             }
-            final double lenPts = polylineLength(pts);
-            final double theory = FilletCutter.sweptVolume(pts, radii);
             // ★ 折痕指标：2·r·sin(θ/2)/最短相邻段 ⇒ >1 说明"局部曲率半径 < r"，
-            //   扫掠体必然自交（SolidWorks 这时会判"半径过大"）。只记日志，最后一道
-            //   体积门会把它拦下来 ✓
+            //   扫掠体必然自交（SolidWorks 这时会判"半径过大"）。
+            //   ⚠ 不能只记日志：闭合贝塞尔孔曲线实测 fold=2.54，自交楔块做减料
+            //   会在孔边生成大量开边/尖刺。这里把该 item 的**局部圆角半径**压到
+            //   曲率允许的范围内；压到太小就跳过（宁可直角，也不出破面）。
             double fold = 0.0;
             for (int i2 = 1; i2 + 1 < pts.size(); i2++) {
                 final Vector3d d0 = new Vector3d(pts.get(i2)).sub(pts.get(i2 - 1));
@@ -2801,6 +2801,27 @@ public record Solid(UUID id, UUID body, UUID sketchId, int index, Solid.Shape sh
                 fold = Math.max(fold, 2.0 * r * Math.sqrt(Math.max(0.0, (1.0 - c2) * 0.5))
                         / Math.min(l0, l1));
             }
+            if (fold > 0.95) {
+                final double rUse = r * 0.95 / fold;
+                if (rUse < 0.02) {
+                    log.append(" [f").append(index).append(":fold-skip ")
+                            .append(fmt(fold)).append(']');
+                    trace("fillet:  fold-skip idx=" + index + " fold=" + fmt(fold)
+                            + " r=" + fmt(r) + " rUse=" + fmt(rUse));
+                    continue;
+                }
+                final FilletCutter.Runout safeRunout = FilletCutter.runoutProfile(pts0, rUse,
+                        taperStart[it], taperEnd[it]);
+                pts = safeRunout.points;
+                radii = safeRunout.radii;
+                log.append(" [f").append(index).append(":fold-clamp ")
+                        .append(fmt(fold)).append("->r=").append(fmt(rUse)).append(']');
+                trace("fillet:  fold-clamp idx=" + index + " fold=" + fmt(fold)
+                        + " r=" + fmt(r) + " rUse=" + fmt(rUse)
+                        + " pts=" + pts.size());
+            }
+            final double lenPts = polylineLength(pts);
+            final double theory = FilletCutter.sweptVolume(pts, radii);
             trace("fillet:  item=" + it + " segs=" + (rg[1] - rg[0]) + " pts=" + pts.size()
                     + " curve=" + curve + " cc=" + cc + " len=" + fmt(lenPts)
                     + " fold=" + fmt(fold)
@@ -3970,6 +3991,10 @@ public record Solid(UUID id, UUID body, UUID sketchId, int index, Solid.Shape sh
                                                       final double eps,
                                                       final String tag) {
         if (in == null || in.size() < 2) {
+            return in;
+        }
+        // 离线诊断开关：验证 CSG 输出本身是否闭合、开边是否由平面合并引入。
+        if (Boolean.getBoolean("sablestopnow.disablePlanarMerge")) {
             return in;
         }
         final long t0 = System.nanoTime();

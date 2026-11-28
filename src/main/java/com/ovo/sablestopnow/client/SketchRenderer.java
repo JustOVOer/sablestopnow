@@ -3027,7 +3027,7 @@ public final class SketchRenderer {
         final Vec3 a1 = a.add(side);
         final Vec3 b0 = b.subtract(side);
         final Vec3 b1 = b.add(side);
-        quadOf(vc, pose, a0, a1, b1, b0, colour);
+        quadOfNormal(vc, pose, a0, a1, b1, b0, colour);
         quadsWritten++;
     }
 
@@ -3039,6 +3039,27 @@ public final class SketchRenderer {
         colourVertex(vc, pose, p1, colour);
         colourVertex(vc, pose, p2, colour);
         colourVertex(vc, pose, p3, colour);
+    }
+
+    /**
+     * 线段粗条专用：LINES_NO_DEPTH / LINES 的顶点格式是
+     * POSITION_COLOR_NORMAL，必须补 normal，否则 F3 碰撞盒一画就抛
+     * "Missing elements in vertex: Normal"。
+     */
+    private static void quadOfNormal(final VertexConsumer vc, final PoseStack.Pose pose,
+                                     final Vec3 p0, final Vec3 p1, final Vec3 p2, final Vec3 p3,
+                                     final float[] colour) {
+        colourVertexNormal(vc, pose, p0, colour);
+        colourVertexNormal(vc, pose, p1, colour);
+        colourVertexNormal(vc, pose, p2, colour);
+        colourVertexNormal(vc, pose, p3, colour);
+    }
+
+    private static void colourVertexNormal(final VertexConsumer vc, final PoseStack.Pose pose,
+                                           final Vec3 p, final float[] c) {
+        vc.addVertex(pose, (float) p.x, (float) p.y, (float) p.z)
+                .setColor(c[0], c[1], c[2], c.length > 3 ? c[3] : 1.0f)
+                .setNormal(pose, 0.0f, 1.0f, 0.0f);
     }
 
     private static void quad(final VertexConsumer vc, final PoseStack.Pose pose,

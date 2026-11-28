@@ -1,0 +1,14 @@
+allprojects { p ->
+    p.afterEvaluate {
+        if (p == p.rootProject) {
+            p.sourceSets.main.java.srcDir 'tools/model-dump-src'
+            p.tasks.register('modelDump', JavaExec) {
+                dependsOn p.tasks.named('classes')
+                classpath = p.sourceSets.main.runtimeClasspath
+                mainClass = 'ModelDump'
+                args = ['run/saves/New World (1)', '7a3d91b1']
+                standardInput = System.in
+            }
+        }
+    }
+}

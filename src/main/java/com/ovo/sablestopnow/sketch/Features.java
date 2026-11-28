@@ -81,7 +81,7 @@ public final class Features {
      * 圆角/圆柱的条带会合成一整块曲面，边界由**并集的只出现一次的边**重算（不画内部
      * 细分线），悬停与描边都正常 ✓
      */
-    private static List<Face> mergeSmooth(final List<Face> faces) {
+    private static List<Face> mergeSmooth(final List<Face> faces, final Vector3d ref) {
         final int n = faces.size();
         if (n < 2) {
             return faces;
@@ -154,7 +154,7 @@ public final class Features {
             //   否则悬停会只亮一个三角形/多边形（用户实测"普通平面碎掉了"✗）。
             //   共面合并与曲面合并分开：前者不受"窄条/面积比/主导平面"限制，
             //   但仍然要求共享顶点（不能把两块隔空的共面面糊在一起）。
-            if (coplanar(faces.get(a), faces.get(b))) {
+            if (coplanar(faces.get(a), faces.get(b), ref)) {
                 union(parent, a, b);
                 continue;
             }
@@ -192,10 +192,11 @@ public final class Features {
             final Vector3d normal = area > 0 ? nSum.normalize(new Vector3d())
                     : new Vector3d(faces.get(g.get(0)).normal());
             final Vector3d origin = area > 0 ? centroid.div(area, new Vector3d()) : new Vector3d();
-            final double w0 = normal.dot(origin);
+            final double w0 = normal.dot(new Vector3d(origin).sub(ref));
             for (final Vector3d[] tri : tris) {
                 for (final Vector3d p : tri) {
-                    maxDev = Math.max(maxDev, Math.abs(normal.dot(p) - w0));
+                    maxDev = Math.max(maxDev, Math.abs(normal.dot(
+                            new Vector3d(p).sub(ref)) - w0));
                 }
             }
             final Kind kind = maxDev < 1.0e-3 ? Kind.PLANAR : Kind.CURVED;
@@ -207,16 +208,18 @@ public final class Features {
         return out;
     }
 
-    /** 两个平面面**严格共面**（同一朝法线 + 同一平面偏移）✓。 */
-    private static boolean coplanar(final Face a, final Face b) {
+    /** 两个平面面**严格共面**（同一朝法线 + 同一局部平面偏移）✓。 */
+    private static boolean coplanar(final Face a, final Face b, final Vector3d ref) {
         if (!a.planar() || !b.planar()) {
             return false;
         }
         if (a.normal().dot(b.normal()) < DOMINANT_DOT) {
             return false;
         }
-        final double da = a.normal().dot(a.origin());
-        final double db = b.normal().dot(b.origin());
+        // ★ 必须在**局部参考点**下比较偏移；模型在 2e7 世界坐标时，
+        //   微小法线误差 × 世界坐标会把同一平面放大成几十格的偏移。
+        final double da = a.normal().dot(new Vector3d(a.origin()).sub(ref));
+        final double db = a.normal().dot(new Vector3d(b.origin()).sub(ref));
         return Math.abs(da - db) < 1.0e-3;
     }
 
@@ -685,13 +688,16 @@ public final class Features {
         }
 
         // ③ 共面：先按"法线+偏移"分桶，再在桶内做连通分量
+        // ★ 偏移必须在**局部参考点**下算：模型在 2e7 世界坐标量级时，
+        //   微小法线误差 × 世界坐标会把同一平面分到不同桶。
+        final Vector3d ref = verts.isEmpty() ? new Vector3d() : new Vector3d(verts.get(0));
         final Map<String, List<Integer>> buckets = new HashMap<>();
         final List<Vector3d> triNormal = new ArrayList<>();
         final List<Double> triW = new ArrayList<>();
         for (int t = 0; t < tris.size(); t++) {
             final int[] tri = tris.get(t);
             final Vector3d n = normal(verts.get(tri[0]), verts.get(tri[1]), verts.get(tri[2]));
-            final double w = n.dot(verts.get(tri[0]));
+            final double w = n.dot(new Vector3d(verts.get(tri[0])).sub(ref));
             triNormal.add(n);
             triW.add(w);
             buckets.computeIfAbsent(quant(n) + "|" + Math.round(w * 1000.0), x -> new ArrayList<>())
@@ -707,12 +713,12 @@ public final class Features {
                 if (component.isEmpty()) {
                     continue;
                 }
-                raw.add(makeFace(raw.size(), component, tris, verts, triNormal, triW));
+                raw.add(makeFace(raw.size(), component, tris, verts, triNormal, triW, ref));
             }
         }
 
         // ★ 修实测"一个曲面被识别成多个平面"✗：把**相邻且法线渐变**的窄条/小面合并成曲面 ✓
-        final List<Face> merged = mergeSmooth(raw);
+        final List<Face> merged = mergeSmooth(raw, ref);
         final List<Face> faces = new ArrayList<>();
         final List<Vector3d[]> allEdges = new ArrayList<>();
         for (final Face f : merged) {
@@ -750,6 +756,37 @@ public final class Features {
                 uniqueEdges.add(e);
             }
         }
+        int planar = 0;
+        int curved = 0;
+        int singlePlanar = 0;
+        for (final Face f : faces) {
+            if (f.planar()) {
+                planar++;
+                if (f.triangles().size() == 1 && f.area() > 0.10) {
+                    singlePlanar++;
+                    if (singlePlanar <= 8) {
+                        final Vector3d n = f.normal();
+                        Solid.trace("[feat] single-tri solid=" + shortId(solidId)
+                                + " area=" + String.format(java.util.Locale.ROOT, "%.3f", f.area())
+                                + " segs=" + f.segments().size()
+                                + " n=(" + String.format(java.util.Locale.ROOT, "%.4f", n.x)
+                                + "," + String.format(java.util.Locale.ROOT, "%.4f", n.y)
+                                + "," + String.format(java.util.Locale.ROOT, "%.4f", n.z)
+                                + ") wLocal=" + String.format(java.util.Locale.ROOT, "%.5f",
+                                        n.dot(new Vector3d(f.origin()).sub(ref)))
+                                + " o=(" + String.format(java.util.Locale.ROOT, "%.3f", f.origin().x)
+                                + "," + String.format(java.util.Locale.ROOT, "%.3f", f.origin().y)
+                                + "," + String.format(java.util.Locale.ROOT, "%.3f", f.origin().z)
+                                + ")");
+                    }
+                }
+            } else {
+                curved++;
+            }
+        }
+        Solid.trace("[feat] solid=" + shortId(solidId) + " tris=" + tris.size()
+                + " faces=" + faces.size() + " planar=" + planar + " curved=" + curved
+                + " singlePlanar=" + singlePlanar);
         return new Graph(solidId, faces, uniqueEdges, usedVerts);
     }
 
@@ -790,7 +827,7 @@ public final class Features {
     /** 把一个连通分量做成面（含边界环 ⇒ 直线边）✓。 */
     private static Face makeFace(final int id, final List<Integer> comp, final List<int[]> tris,
                                  final List<Vector3d> verts, final List<Vector3d> triNormal,
-                                 final List<Double> triW) {
+                                 final List<Double> triW, final Vector3d ref) {
         // 面积加权法线 / 质心
         final Vector3d nSum = new Vector3d();
         final Vector3d centroid = new Vector3d();
@@ -813,10 +850,11 @@ public final class Features {
         }
         final Vector3d normal = areaSum > 0 ? nSum.normalize(new Vector3d()) : new Vector3d(0, 0, 1);
         final Vector3d origin = areaSum > 0 ? centroid.div(areaSum, new Vector3d()) : new Vector3d();
-        final double w = normal.dot(origin);
+        final double w = normal.dot(new Vector3d(origin).sub(ref));
         for (final Vector3d[] tri : triangles) {
             for (final Vector3d p : tri) {
-                maxDev = Math.max(maxDev, Math.abs(normal.dot(p) - w));
+                maxDev = Math.max(maxDev, Math.abs(normal.dot(
+                        new Vector3d(p).sub(ref)) - w));
             }
         }
         final Kind kind = maxDev < 1.0e-3 ? Kind.PLANAR : Kind.CURVED;

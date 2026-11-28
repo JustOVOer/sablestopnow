@@ -415,6 +415,19 @@ public final class ModelMode {
         final String state = hit == null
                 ? "MISS"
                 : "HIT " + shortId(hit.body().getUniqueId()) + "@" + hit.baseBlock() + "/" + hit.baseFace();
+        final FeatureHover.Hit fh = FeatureHover.get();
+        final String face = fh == null
+                ? "none"
+                : "kind=" + fh.kind()
+                        + ",solid=" + shortId(fh.solidId())
+                        + ",tris=" + fh.face().triangles().size()
+                        + ",segs=" + fh.face().segments().size()
+                        + ",area=" + fmt(fh.face().area())
+                        + ",planar=" + fh.face().planar()
+                        + ",n=(" + fmt(fh.face().normal().x) + "," + fmt(fh.face().normal().y)
+                        + "," + fmt(fh.face().normal().z) + ")"
+                        + ",o=(" + fmt(fh.face().origin().x) + "," + fmt(fh.face().origin().y)
+                        + "," + fmt(fh.face().origin().z) + ")";
         if (state.equals(lastHoverState)) {
             return;
         }
@@ -426,7 +439,7 @@ public final class ModelMode {
         lastHoverState = state;
         SablestopNow.LOGGER.info(
                 "[model-diag] hover={} cam=({},{},{}) yaw={} pitch={} dist={} ray=({},{},{}) "
-                        + "mouse=({},{}) gui={}x{} overPanel={} tree[{}]",
+                        + "mouse=({},{}) gui={}x{} overPanel={} tree[{}] hover-face[{}]",
                 state,
                 fmt(from.x), fmt(from.y), fmt(from.z),
                 fmt(ModelCamera.yaw()), fmt(ModelCamera.pitch()), fmt(ModelCamera.distance()),
@@ -435,7 +448,8 @@ public final class ModelMode {
                 com.ovo.sablestopnow.client.gui.lib.Ui.mouseY(),
                 mc.getWindow().getGuiScaledWidth(), mc.getWindow().getGuiScaledHeight(),
                 ModelUi.pointerOverPanel(),
-                ModelUi.treeStats());
+                ModelUi.treeStats(),
+                face);
     }
 
     /** 左键点击的结果（由 {@link ModelInput} 调用）。 */

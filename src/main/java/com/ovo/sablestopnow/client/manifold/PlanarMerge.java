@@ -1,5 +1,6 @@
 package com.ovo.sablestopnow.client.manifold;
 
+import com.ovo.sablestopnow.sketch.Solid;
 import com.ovo.sablestopnow.sketch.csg.Csg;
 import org.joml.Vector3d;
 
@@ -31,16 +32,12 @@ import java.util.Set;
  */
 public final class PlanarMerge {
 
-    /** 两个法线算“同一平面”的点积阈值（约 0.08°）。 */
-    private static final double NORMAL_DOT = 1.0 - 1.0e-6;
     /** 小于这个面积（3D 或 2D 的绝对值）当退化片。 */
     private static final double MIN_AREA = 1.0e-12;
     /** 输出点吸附回原顶点的容差（平面内 2D 距离）。 */
     private static final double SNAP = 1.0e-6;
     /** 平面拟合的最大允许偏差；不能超过 Features 的 PLANAR 阈值 1e-3。 */
     private static final double PLANE_TOL_MAX = 9.0e-4;
-    /** 调试日志开关：-Dsablestop.mergeDebug=true。 */
-    private static final boolean DEBUG = Boolean.getBoolean("sablestop.mergeDebug");
 
     private PlanarMerge() {
     }
@@ -49,6 +46,17 @@ public final class PlanarMerge {
         final List<Csg.Polygon> polys = new ArrayList<>();
         final Vector3d repN = new Vector3d();
         double repW;
+    }
+
+    /** 一次 merge 调用的日志预算，避免 6000+ 个碎组刷爆 trace。 */
+    private static final class Diag {
+        int budget = 24;
+
+        void log(final String s) {
+            if (budget-- > 0) {
+                Solid.trace(s);
+            }
+        }
     }
 
     private static Vector3d normalOf(final Csg.Polygon p) {
@@ -101,21 +109,33 @@ public final class PlanarMerge {
         }
         final double planeTol = Math.max(1.0e-7, Math.min(
                 eps > 0 ? eps : 5.0e-4, PLANE_TOL_MAX));
+        final long t0 = System.nanoTime();
+        // ★ 所有平面距离都在**局部参考点**下算。模型在 2e7 世界坐标量级时，
+        //   dot(n, p) 与 w 都是 2e7，微小法线误差 × 世界坐标会被放大到几十格；
+        //   先减去 ref，距离就回到模型尺寸，5e-4 的容差才有意义。
+        final Vector3d ref = referenceOrigin(in);
 
         final List<Group> groups = new ArrayList<>();
         final Map<Csg.Polygon, Group> groupOf = new IdentityHashMap<>();
+        // ★ 按面积从大到小建立参考平面：CSG/Manifold 的细长三角形法线可能被
+        //   浮点噪声带偏；如果先拿小碎片当参考平面，会把整块大平面判成“不共面”。
+        //   先让大面定平面，再用**顶点到平面的距离**判断加入，法线只用来分正反面。
+        final List<Csg.Polygon> ordered = new ArrayList<>();
         for (final Csg.Polygon p : in) {
-            if (!usable(p)) {
-                continue;
+            if (usable(p)) {
+                ordered.add(p);
             }
+        }
+        ordered.sort((a, b) -> Double.compare(area(b), area(a)));
+        for (final Csg.Polygon p : ordered) {
             final Vector3d n = normalOf(p);
             final Vector3d c = centroid(p);
             Group best = null;
             for (final Group g : groups) {
-                if (g.repN.dot(n) < NORMAL_DOT) {
-                    continue;
+                if (g.repN.dot(n) <= 0.0) {
+                    continue; // 反面不并
                 }
-                if (Math.abs(n.dot(c) - g.repW) > planeTol) {
+                if (!withinPlane(p, g.repN, g.repW, planeTol, ref)) {
                     continue;
                 }
                 best = g;
@@ -124,7 +144,7 @@ public final class PlanarMerge {
             if (best == null) {
                 best = new Group();
                 best.repN.set(n);
-                best.repW = n.dot(c);
+                best.repW = n.dot(new Vector3d(c).sub(ref));
                 groups.add(best);
             }
             best.polys.add(p);
@@ -133,9 +153,24 @@ public final class PlanarMerge {
         if (groups.isEmpty()) {
             return null;
         }
+        final Diag diag = new Diag();
+        // 关键诊断：坐标为 2e7 时，平直面上孤立成组的三角形最可疑。
+        // 它们要么是真正断开的岛，要么是平面判定把它踢出了大组。
+        for (final Group g : groups) {
+            if (g.polys.size() == 1) {
+                final double a = groupArea(g);
+                if (a > 0.05 && axisFlat(g.repN)) {
+                    diag.log("[pmerge-single] area=" + fmt(a)
+                            + " n=(" + fmt(g.repN.x) + "," + fmt(g.repN.y) + ","
+                            + fmt(g.repN.z) + ") wLocal=" + fmt(g.repW));
+                }
+            }
+        }
 
         final List<Csg.Polygon> out = new ArrayList<>(in.size());
         final Set<Group> done = Collections.newSetFromMap(new IdentityHashMap<>());
+        int mergedGroups = 0;
+        int fallbackGroups = 0;
         for (final Csg.Polygon p : in) {
             final Group g = groupOf.get(p);
             if (g == null) {
@@ -148,17 +183,28 @@ public final class PlanarMerge {
             List<Csg.Polygon> merged = null;
             if (g.polys.size() >= 2) {
                 try {
-                    merged = mergeGroup(g, planeTol);
+                    merged = mergeGroup(g, planeTol, diag, ref);
                 } catch (final Throwable t) {
-                    System.out.println("[merge] planar group failed: " + t);
+                    diag.log("[pmerge] group polys=" + g.polys.size()
+                            + " reason=exception " + t);
                 }
             }
             if (merged != null && !merged.isEmpty()) {
                 out.addAll(merged);
+                if (g.polys.size() >= 2) {
+                    mergedGroups++;
+                }
             } else {
                 out.addAll(g.polys);
+                if (g.polys.size() >= 2) {
+                    fallbackGroups++;
+                }
             }
         }
+        Solid.trace("[pmerge] in=" + in.size() + " groups=" + groups.size()
+                + " merged=" + mergedGroups + " fallback=" + fallbackGroups
+                + " out=" + out.size()
+                + " ms=" + ((System.nanoTime() - t0) / 1_000_000L));
         return out;
     }
 
@@ -167,13 +213,66 @@ public final class PlanarMerge {
                 && p.vertices.size() >= 3 && area(p) > MIN_AREA;
     }
 
-    private static List<Csg.Polygon> mergeGroup(final Group g, final double planeTol) {
-        final PlaneFit fit = fit(g, planeTol);
-        if (fit == null) {
-            if (DEBUG) {
-                System.out.println("[merge] skip group=" + g.polys.size()
-                        + " reason=not-planar");
+    /** 面积加权的局部参考点；所有平面距离都相对它计算。 */
+    private static Vector3d referenceOrigin(final List<Csg.Polygon> in) {
+        double x = 0.0;
+        double y = 0.0;
+        double z = 0.0;
+        double total = 0.0;
+        for (final Csg.Polygon p : in) {
+            if (!usable(p)) {
+                continue;
             }
+            final double a = area(p);
+            final Vector3d c = centroid(p);
+            x += a * c.x;
+            y += a * c.y;
+            z += a * c.z;
+            total += a;
+        }
+        return total > MIN_AREA
+                ? new Vector3d(x / total, y / total, z / total) : new Vector3d();
+    }
+
+    /** 多边形的**所有顶点**都落在这个平面容差内 ⇒ 可以并进该组。 */
+    private static boolean withinPlane(final Csg.Polygon p, final Vector3d n,
+                                       final double w, final double tol,
+                                       final Vector3d ref) {
+        for (final Csg.Vertex v : p.vertices) {
+            final Csg.V3 q = v.pos();
+            final double d = Math.abs(n.x * (q.x() - ref.x)
+                    + n.y * (q.y() - ref.y) + n.z * (q.z() - ref.z) - w);
+            if (d > tol) {
+                return false;
+            }
+        }
+        return true;
+    }
+
+    private static double groupArea(final Group g) {
+        double s = 0.0;
+        for (final Csg.Polygon p : g.polys) {
+            s += area(p);
+        }
+        return s;
+    }
+
+    /** 轴对齐的平面（立方体面/切割平面）——诊断重点。 */
+    private static boolean axisFlat(final Vector3d n) {
+        return Math.abs(n.x) > 0.9999 || Math.abs(n.y) > 0.9999
+                || Math.abs(n.z) > 0.9999;
+    }
+
+    private static List<Csg.Polygon> mergeGroup(final Group g, final double planeTol,
+                                                final Diag diag, final Vector3d ref) {
+        final double groupArea = groupArea(g);
+        final PlaneFit fit = fit(g, planeTol, ref);
+        if (fit == null) {
+            diag.log("[pmerge] group polys=" + g.polys.size()
+                    + " area=" + fmt(groupArea)
+                    + " reason=fit maxDev=" + fmt(maxDev(g, g.repN, g.repW, ref))
+                    + " n=(" + fmt(g.repN.x) + "," + fmt(g.repN.y) + ","
+                    + fmt(g.repN.z) + ") wLocal=" + fmt(g.repW));
             return null;
         }
         final Basis b = Basis.of(fit.normal);
@@ -188,20 +287,38 @@ public final class PlanarMerge {
             contourVerts.add(pj.verts);
         }
         if (contours.size() < 2) {
+            diag.log("[pmerge] group polys=" + g.polys.size()
+                    + " area=" + fmt(groupArea)
+                    + " reason=project contours=" + contours.size());
             return null;
         }
         final ManifoldBridge.Triangulated2D tri =
                 ManifoldBridge.unionAndTriangulate(contours);
         if (tri == null || tri.triangles().length < 3) {
+            diag.log("[pmerge] group polys=" + g.polys.size()
+                    + " area=" + fmt(groupArea)
+                    + " contours=" + contours.size() + " reason=native-or-empty");
             return null;
         }
-        final List<Csg.Polygon> out = build(tri, b, fit, contours, contourVerts);
-        if (DEBUG) {
-            System.out.println("[merge] group in=" + g.polys.size()
-                    + " contours=" + tri.contours()
-                    + " outTris=" + (out == null ? 0 : out.size()));
+        final BuildResult br = build(tri, b, fit, contours, contourVerts);
+        if (br == null || br.polys == null || br.polys.isEmpty()) {
+            diag.log("[pmerge] group polys=" + g.polys.size()
+                    + " area=" + fmt(groupArea)
+                    + " contours=" + tri.contours() + " reason=build");
+            return null;
         }
-        return out;
+        if (g.polys.size() >= 8 || br.uvFallback || groupArea >= 0.25
+                || axisFlat(fit.normal)) {
+            diag.log("[pmerge] group polys=" + g.polys.size()
+                    + " area=" + fmt(groupArea)
+                    + " contours=" + tri.contours() + " points=" + tri.points().length
+                    + " tris=" + (tri.triangles().length / 3)
+                    + " out=" + br.polys.size() + " uvFallback=" + br.uvFallback
+                    + " n=(" + fmt(fit.normal.x) + "," + fmt(fit.normal.y) + ","
+                    + fmt(fit.normal.z) + ") w=" + fmt(fit.w)
+                    + " ref=(" + fmt(ref.x) + "," + fmt(ref.y) + "," + fmt(ref.z) + ")");
+        }
+        return br.polys;
     }
 
     // ------------------------------------------------------------------
@@ -209,6 +326,9 @@ public final class PlanarMerge {
     // ------------------------------------------------------------------
 
     private record PlaneFit(Vector3d normal, double w, Vector3d origin) {
+    }
+
+    private record BuildResult(List<Csg.Polygon> polys, boolean uvFallback) {
     }
 
     private record Basis(Vector3d u, Vector3d v) {
@@ -225,7 +345,7 @@ public final class PlanarMerge {
     private record Proj(double[] xy, List<Csg.Vertex> verts) {
     }
 
-    private static PlaneFit fit(final Group g, final double tol) {
+    private static PlaneFit fit(final Group g, final double tol, final Vector3d ref) {
         double total = 0.0;
         final Vector3d n = new Vector3d();
         for (final Csg.Polygon p : g.polys) {
@@ -250,25 +370,43 @@ public final class PlanarMerge {
             cx += a * c.x;
             cy += a * c.y;
             cz += a * c.z;
-            wSum += a * n.dot(c);
+            wSum += a * (n.x * (c.x - ref.x)
+                    + n.y * (c.y - ref.y) + n.z * (c.z - ref.z));
         }
         final Vector3d c = new Vector3d(cx / total, cy / total, cz / total);
-        final double w = wSum / total;
+        final double wLocal = wSum / total;
 
         // 组内任何一个顶点离开拟合平面超过 tol ⇒ 不是同一个平面。
         for (final Csg.Polygon p : g.polys) {
             for (final Csg.Vertex v : p.vertices) {
                 final Csg.V3 q = v.pos();
-                final double d = Math.abs(n.x * q.x() + n.y * q.y() + n.z * q.z() - w);
+                final double d = Math.abs(n.x * (q.x() - ref.x)
+                        + n.y * (q.y() - ref.y) + n.z * (q.z() - ref.z) - wLocal);
                 if (d > tol) {
                     return null;
                 }
             }
         }
-        final double d = n.dot(c) - w;
+        final double dLocal = n.x * (c.x - ref.x) + n.y * (c.y - ref.y)
+                + n.z * (c.z - ref.z) - wLocal;
         final Vector3d origin = new Vector3d(
-                c.x - n.x * d, c.y - n.y * d, c.z - n.z * d);
-        return new PlaneFit(n, w, origin);
+                c.x - n.x * dLocal, c.y - n.y * dLocal, c.z - n.z * dLocal);
+        final double wWorld = n.dot(origin);
+        return new PlaneFit(n, wWorld, origin);
+    }
+
+    /** 组内顶点到指定平面的最大距离（诊断用，局部参考点）。 */
+    private static double maxDev(final Group g, final Vector3d n, final double wLocal,
+                                 final Vector3d ref) {
+        double max = 0.0;
+        for (final Csg.Polygon p : g.polys) {
+            for (final Csg.Vertex v : p.vertices) {
+                final Csg.V3 q = v.pos();
+                max = Math.max(max, Math.abs(n.x * (q.x() - ref.x)
+                        + n.y * (q.y() - ref.y) + n.z * (q.z() - ref.z) - wLocal));
+            }
+        }
+        return max;
     }
 
     private static Proj project(final Csg.Polygon p, final Basis b,
@@ -359,10 +497,10 @@ public final class PlanarMerge {
     // 2D -> 3D / UV
     // ------------------------------------------------------------------
 
-    private static List<Csg.Polygon> build(final ManifoldBridge.Triangulated2D tri,
-                                           final Basis b, final PlaneFit fit,
-                                           final List<double[]> contours,
-                                           final List<List<Csg.Vertex>> contourVerts) {
+    private static BuildResult build(final ManifoldBridge.Triangulated2D tri,
+                                     final Basis b, final PlaneFit fit,
+                                     final List<double[]> contours,
+                                     final List<List<Csg.Vertex>> contourVerts) {
         final double[][] p2 = tri.points();
         final int np = p2.length;
         final Vector3d[] p3 = new Vector3d[np];
@@ -439,7 +577,7 @@ public final class PlanarMerge {
                     vertex(p3[ic], fit.normal, zeroUv ? 0.0 : uv[ic][0],
                             zeroUv ? 0.0 : uv[ic][1])), plane));
         }
-        return out.isEmpty() ? null : out;
+        return new BuildResult(out.isEmpty() ? null : out, hasUv && !uvOk);
     }
 
     private static Csg.Vertex vertex(final Vector3d p, final Vector3d n,
@@ -638,5 +776,9 @@ public final class PlanarMerge {
         private static long key(final int x, final int y) {
             return ((long) x << 32) ^ (y & 0xFFFFFFFFL);
         }
+    }
+
+    private static String fmt(final double v) {
+        return String.format(java.util.Locale.ROOT, "%.6f", v);
     }
 }

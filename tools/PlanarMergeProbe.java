@@ -31,6 +31,8 @@ public final class PlanarMergeProbe {
         overlapUv();
         largeOffset();
         reversedWinding();
+        noisyNormal();
+        noisyNormalFar();
         nearCoplanar();
         uvTransfer();
         benchGrid();
@@ -168,6 +170,36 @@ public final class PlanarMergeProbe {
         check("reversed", in, 1.0, 4);
     }
 
+    /**
+     * 小三角形顶点都在大平面上，但 Csg.Plane 的法线被浮点噪声带偏。
+     * 旧分组会因法线点积不够而把它拆成独立面；新分组按顶点到平面距离判定。
+     */
+    private static void noisyNormal() {
+        final List<Csg.Polygon> in = new ArrayList<>();
+        in.add(tri(0, 0, 0, 2, 0, 0, 2, 2, 0));
+        final Csg.V3 n = new Csg.V3(0.02, 0, 1);
+        final double len = Math.sqrt(n.x() * n.x() + n.z() * n.z());
+        in.add(new Csg.Polygon(List.of(
+                vert(2, 0, 0), vert(2, 0.2, 0), vert(1.8, 0.2, 0)),
+                new Csg.Plane(new Csg.V3(n.x() / len, 0, n.z() / len), 0)));
+        check("noisy-normal", in, 2.0, 4);
+    }
+
+    /** 2e7 世界坐标下的共面四边形，其中一个三角形的 Plane 法线带 1e-7 噪声。
+     *  世界坐标下 dot(n,p) 会把这个噪声放大到 ~2 格；局部参考点下应正常合并。 */
+    private static void noisyNormalFar() {
+        final double o = 2.0e7;
+        final List<Csg.Polygon> in = new ArrayList<>();
+        in.add(tri(o, o, o, o + 1, o, o, o + 1, o + 1, o));
+        final Csg.V3 n = new Csg.V3(1.0e-7, 0, 1);
+        final double len = Math.sqrt(n.x() * n.x() + n.z() * n.z());
+        final Csg.V3 nn = new Csg.V3(n.x() / len, 0, n.z() / len);
+        in.add(new Csg.Polygon(List.of(
+                vert(o, o, o), vert(o + 1, o + 1, o), vert(o, o + 1, o)),
+                new Csg.Plane(nn, nn.x() * o + nn.z() * o)));
+        check("noisy-normal-far", in, 1.0, 4);
+    }
+
     private static void nearCoplanar() {
         final List<Csg.Polygon> in = new ArrayList<>();
         in.add(tri(0, 0, 0, 1, 0, 0, 1, 1, 0));
@@ -238,13 +270,13 @@ public final class PlanarMergeProbe {
         try {
             final Class<?> c = Class.forName("com.ovo.sablestopnow.sketch.Solid");
             final java.lang.reflect.Method m = c.getDeclaredMethod(
-                    "mergePlanarFaces", List.class, double.class);
+                    "mergePlanarFaces", List.class, double.class, String.class);
             m.setAccessible(true);
             final List<Csg.Polygon> in = new ArrayList<>();
             in.add(tri(0, 0, 0, 2, 0, 0, 1, 2, 0));
             in.add(tri(0, 0, 0, 1, -1, 0, 1, 0, 0));
             in.add(tri(1, 0, 0, 1, -1, 0, 2, 0, 0));
-            final Object r = m.invoke(null, in, 5.0e-4);
+            final Object r = m.invoke(null, in, 5.0e-4, "probe");
             final int out = r instanceof List<?> list ? list.size() : -1;
             log("reflection: out=" + out);
             if (out != 2) {

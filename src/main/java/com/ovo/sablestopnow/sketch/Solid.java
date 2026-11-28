@@ -1034,10 +1034,17 @@ public record Solid(UUID id, UUID body, UUID sketchId, int index, Solid.Shape sh
 
     /** 追加一条追踪（有上限，避免刷爆）✓ */
     public static void trace(final String line) {
-        if (line == null || TRACE.size() > 400) {
+        if (line == null) {
             return;
         }
-        TRACE.add(line);
+        // Features.prepareAll 会在后台线程建图；ArrayList 必须同步，
+        // 否则诊断行会丢/交错，反而更难定位。
+        synchronized (TRACE) {
+            if (TRACE.size() > 400) {
+                return;
+            }
+            TRACE.add(line);
+        }
     }
 
     /** 最近一次圆角 CSG 的诊断（不含 idx 以外信息，供 dump 拼装）✓ */
@@ -1940,7 +1947,8 @@ public record Solid(UUID id, UUID body, UUID sketchId, int index, Solid.Shape sh
                 if (!acc.isEmpty()) {
                     // 低 eps 已由 Manifold 完成；这里按 5e-4 平面容差合并，
                     // T-junction / 孔 / 凹边界都由 CrossSection 处理。
-                    acc = mergePlanarFaces(acc, 5.0e-4);
+                    acc = mergePlanarFaces(acc, 5.0e-4,
+                            "solid=" + solid.index() + " id=" + shortId(solid.id()));
                     mesh = CsgMesh.toMesh(acc);
                     // 线框也从结果提（旧轮廓已经不成立 ⇒ 画出来会"线框完整、实体有洞"✗）
                     final List<Vector3d[]> sharp = CsgMesh.sharpEdges(acc, 25.0);
@@ -1954,7 +1962,8 @@ public record Solid(UUID id, UUID body, UUID sketchId, int index, Solid.Shape sh
             if (!cut && mesh != null && !mesh.isEmpty()) {
                 final List<Csg.Polygon> plain = CsgMesh.fromMesh(mesh, null);
                 if (!plain.isEmpty()) {
-                    mesh = CsgMesh.toMesh(mergePlanarFaces(plain, 5.0e-4));
+                    mesh = CsgMesh.toMesh(mergePlanarFaces(plain, 5.0e-4,
+                            "solid=" + solid.index() + " id=" + shortId(solid.id())));
                 }
             }
             final long csgMs = (System.nanoTime() - tCsg0) / 1_000_000L;
@@ -1967,6 +1976,12 @@ public record Solid(UUID id, UUID body, UUID sketchId, int index, Solid.Shape sh
                     + " cut=" + cut + " tris=" + (mesh == null ? 0 : mesh.indices().length / 3)
                     + " boxes=" + boxes.size() + " csgMs=" + csgMs
                     + " ms=" + ((System.nanoTime() - tSolid) / 1_000_000L));
+            trace("[load] solid=" + solid.index() + " id=" + shortId(solid.id())
+                    + " body=" + shortId(solid.body()) + " shape="
+                    + solid.shape().getClass().getSimpleName() + " cut=" + cut
+                    + " tris=" + (mesh == null ? 0 : mesh.indices().length / 3)
+                    + " boxes=" + boxes.size() + " edges=" + drawnEdges.size()
+                    + " csgMs=" + csgMs);
         }
         // ★ item 9：**镜像特征**的产物（反射源特征的盒子/线框/网格）
         //   它们作为**该镜像特征自己的 Placed** 输出 ⇒ 树里只有"镜像N"一行 ✓（与 SolidWorks 一致）
@@ -3952,10 +3967,12 @@ public record Solid(UUID id, UUID body, UUID sketchId, int index, Solid.Shape sh
      * Clipper2 + ear-clipping；原生库不可用时回退到旧的边抵消实现。
      */
     private static List<Csg.Polygon> mergePlanarFaces(final List<Csg.Polygon> in,
-                                                      final double eps) {
+                                                      final double eps,
+                                                      final String tag) {
         if (in == null || in.size() < 2) {
             return in;
         }
+        final long t0 = System.nanoTime();
         try {
             java.lang.reflect.Method m = MANIFOLD_MERGE;
             if (m == null) {
@@ -3968,6 +3985,8 @@ public record Solid(UUID id, UUID body, UUID sketchId, int index, Solid.Shape sh
             if (r instanceof final List<?> list && !list.isEmpty()) {
                 @SuppressWarnings("unchecked")
                 final List<Csg.Polygon> out = (List<Csg.Polygon>) list;
+                trace("[merge] " + tag + " native in=" + in.size() + " out=" + out.size()
+                        + " ms=" + ((System.nanoTime() - t0) / 1_000_000L));
                 return out;
             }
         } catch (final Throwable t) {
@@ -3975,7 +3994,10 @@ public record Solid(UUID id, UUID body, UUID sketchId, int index, Solid.Shape sh
                 System.out.println("[merge] manifold planar merge unavailable, fallback: " + t);
             }
         }
-        return mergePlanarFacesLegacy(in, eps);
+        final List<Csg.Polygon> legacy = mergePlanarFacesLegacy(in, eps);
+        trace("[merge] " + tag + " legacy in=" + in.size() + " out=" + legacy.size()
+                + " ms=" + ((System.nanoTime() - t0) / 1_000_000L));
+        return legacy;
     }
 
     /**

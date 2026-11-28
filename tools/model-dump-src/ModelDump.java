@@ -137,14 +137,24 @@ public final class ModelDump {
                     + p.solid().id().toString().substring(0, 8);
             final Stats st = analyze(mesh);
             final QuadStats qs = quadStats(mesh);
+            final com.ovo.sablestopnow.sketch.MeshRepair.Result rep =
+                    com.ovo.sablestopnow.sketch.MeshRepair.repair(mesh, 1.0e-5, 1.0e-4);
+            final Stats rst = analyze(rep.mesh());
+            final int seg0 = featureSegments(p.solid().id(), mesh);
+            final int seg1 = featureSegments(p.solid().id(), rep.mesh());
             summary.append(String.format(Locale.ROOT,
                     "idx=%d id=%s verts=%d tris=%d area=%.6f boundary=%d nonManifold=%d"
                             + " micro1e-8=%d micro1e-6=%d sliver=%d"
-                            + " quads=%d quadBad=%d quadMaxDev=%.6g%n",
+                            + " quads=%d quadBad=%d quadMaxDev=%.6g"
+                            + " | repaired welded=%d splitTris=%d tris=%d boundary=%d nonManifold=%d"
+                            + " featSeg=%d->%d%n",
                     p.solid().index(), p.solid().id().toString().substring(0, 8),
                     mesh.vertices().size(), mesh.indices().length / 3,
                     st.area, st.boundary, st.nonManifold, st.micro8, st.micro6,
-                    st.sliver, qs.quads, qs.bad, qs.maxDev));
+                    st.sliver, qs.quads, qs.bad, qs.maxDev,
+                    rep.welded(), rep.splitTris(), rep.mesh().indices().length / 3,
+                    rst.boundary, rst.nonManifold, seg0, seg1));
+            writeObj(outDir.resolve(name + "_repaired.obj"), rep.mesh());
             writeObj(outDir.resolve(name + ".obj"), mesh);
             if (st.micro6 > 0 || st.sliver > 0) {
                 writeSliverObj(outDir.resolve(name + "_slivers.obj"), mesh);
@@ -181,6 +191,21 @@ public final class ModelDump {
             }
         } catch (final Throwable t) {
             System.out.println("[dump] " + tag + " FAILED: " + t);
+        }
+    }
+
+    private static int featureSegments(final UUID solidId, final SolidMesh.Mesh mesh) {
+        try {
+            final com.ovo.sablestopnow.sketch.Features.Graph g =
+                    com.ovo.sablestopnow.sketch.Features.ofMesh(solidId, mesh);
+            int n = 0;
+            for (final com.ovo.sablestopnow.sketch.Features.Face f : g.faces()) {
+                n += f.segments().size();
+            }
+            return n;
+        } catch (final Throwable t) {
+            System.out.println("[dump] features failed: " + t);
+            return -1;
         }
     }
 

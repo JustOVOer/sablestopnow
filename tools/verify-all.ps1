@@ -310,6 +310,7 @@ if (-not (Test-Path $solverSrc) -or -not (Test-Path $harnessSrc)) {
             'SketchPlane.java', 'Sketch.java', 'SketchSession.java', 'SketchDatumPlanes.java', 'ReferenceOutline.java', 'EdgeChains.java', 'TopoRef.java', 'TopoRefs.java', 'TopoStore.java', 'TopoRebuild.java',
             'SketchMode.java', 'SketchProfiles.java', 'Extrude.java', 'Revolve.java',
             'Solid.java', 'SolidMesh.java', 'SolidUv.java', 'SolidAppearance.java',
+            'MeshRepair.java',
             'SolidCollision.java', 'SketchDof.java', 'SketchMeasure.java',
             'ConvexDecomposition.java'
         ) | ForEach-Object { Join-Path $sketchDir $_ }

@@ -639,8 +639,13 @@ public final class Features {
     }
 
     private static Graph buildMesh(final java.util.UUID solidId, final SolidMesh.Mesh mesh) {
-        final List<SolidMesh.Vertex> vs = mesh.vertices();
-        final int[] idx = mesh.indices();
+        // ★ 只给**特征图/CTM 边框**用修好的拓扑；渲染网格保持原样。
+        //   平面合并/布尔会留下 T-junction：长边对面是两条短边时，按“边只出现
+        //   一次”提取边界就会把内部裂缝当成外轮廓，CTM 边框沿假边画出尖刺。
+        final MeshRepair.Result rep = MeshRepair.repair(mesh, 1.0e-5, 1.0e-4);
+        final SolidMesh.Mesh featureMesh = rep.mesh();
+        final List<SolidMesh.Vertex> vs = featureMesh.vertices();
+        final int[] idx = featureMesh.indices();
         if (vs.isEmpty() || idx.length < 3) {
             return new Graph(solidId, List.of(), List.of(), List.of());
         }

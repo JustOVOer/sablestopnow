@@ -268,6 +268,7 @@ public final class CtmBorder {
                 continue;
             }
             final List<Vector3d> loop = new ArrayList<>();
+            boolean closed = false;
             String cur = start;
             while (cur != null && used.add(cur)) {
                 final Vector3d p = pts.get(cur);
@@ -276,12 +277,19 @@ public final class CtmBorder {
                 }
                 loop.add(p);
                 final String nxt = next.get(cur);
-                if (nxt == null || nxt.equals(start)) {
+                if (nxt == null) {
+                    break;
+                }
+                if (nxt.equals(start)) {
+                    closed = true;
                     break;
                 }
                 cur = nxt;
             }
-            if (loop.size() >= 3) {
+            // ★ 只给**真正闭合**的环画边框。T-junction/开边会让 next 链断开；
+            //   旧代码仍把断链首尾强行连起来 addLoop ⇒ 面上出现一条跨越整个
+            //   面的假边，CTM 边框就表现成三角尖刺（7a 结构实测）。
+            if (loop.size() >= 3 && closed) {
                 addLoop(out, loop, n, width);
             }
         }

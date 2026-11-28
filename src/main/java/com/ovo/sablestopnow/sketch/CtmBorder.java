@@ -3,7 +3,11 @@ package com.ovo.sablestopnow.sketch;
 import org.joml.Vector3d;
 
 import java.util.ArrayList;
+import java.util.HashMap;
+import java.util.HashSet;
 import java.util.List;
+import java.util.Map;
+import java.util.Set;
 
 /**
  * **连接纹理的"边框"计算** ✓（item 11）。
@@ -111,7 +115,7 @@ public final class CtmBorder {
     /** 一条**带宽度**的边框四边形：outer → inner，四角按外/内顺序 ✓ */
     public record Strip(Vector3d outer0, Vector3d outer1,
                         Vector3d inner1, Vector3d inner0, Vector3d normal,
-                        int side) {
+                        int side, double along0, double along1) {
     }
 
     /**
@@ -204,14 +208,154 @@ public final class CtmBorder {
             out.add(new Strip(new Vector3d(o0[0], o0[1], o0[2]),
                     new Vector3d(o1[0], o1[1], o1[2]),
                     new Vector3d(i1[0], i1[1], i1[2]),
-                    new Vector3d(i0[0], i0[1], i0[2]), n, side));
+                    new Vector3d(i0[0], i0[1], i0[2]), n, side, 0.0, 0.0));
         }
         return out;
     }
 
+    /**
+     * **真实边界**的边框条带：从 {@link Features.Face#triangles()} 提取只出现一次的边，
+     * 串成有向外环/孔环，再沿每个顶点做 miter 内偏移。
+     *
+     * <p>旧版按包围盒四条边画，三角形/凹面/带孔面都会错；这里直接用网格边界。
+     *
+     * @param width 边框往面内缩的宽度（模型局部单位）
+     */
+    public static List<Strip> stripsOf(final Features.Face face, final double width) {
+        final List<Strip> out = new ArrayList<>();
+        if (face == null || face.triangles() == null || face.triangles().isEmpty()
+                || face.normal() == null || width <= 0.0) {
+            return out;
+        }
+        final Vector3d n = new Vector3d(face.normal()).normalize();
+        if (n.lengthSquared() < 1.0e-12) {
+            return out;
+        }
+
+        final Map<String, Integer> count = new HashMap<>();
+        final Map<String, Vector3d[]> dir = new HashMap<>();
+        final Map<String, Vector3d> pts = new HashMap<>();
+        for (final Vector3d[] tri : face.triangles()) {
+            for (int k = 0; k < 3; k++) {
+                final Vector3d a = tri[k];
+                final Vector3d b = tri[(k + 1) % 3];
+                final String ka = key(a);
+                final String kb = key(b);
+                final String edge = ka.compareTo(kb) <= 0 ? ka + "|" + kb : kb + "|" + ka;
+                final int c = count.merge(edge, 1, Integer::sum);
+                if (c == 1) {
+                    dir.put(edge, new Vector3d[] {a, b});
+                }
+                pts.put(ka, a);
+                pts.put(kb, b);
+            }
+        }
+        final Map<String, String> next = new HashMap<>();
+        for (final Map.Entry<String, Integer> e : count.entrySet()) {
+            if (e.getValue() != 1) {
+                continue;
+            }
+            final Vector3d[] ab = dir.get(e.getKey());
+            if (ab == null) {
+                continue;
+            }
+            next.putIfAbsent(key(ab[0]), key(ab[1]));
+        }
+
+        final Set<String> used = new HashSet<>();
+        for (final String start : new ArrayList<>(next.keySet())) {
+            if (used.contains(start)) {
+                continue;
+            }
+            final List<Vector3d> loop = new ArrayList<>();
+            String cur = start;
+            while (cur != null && used.add(cur)) {
+                final Vector3d p = pts.get(cur);
+                if (p == null) {
+                    break;
+                }
+                loop.add(p);
+                final String nxt = next.get(cur);
+                if (nxt == null || nxt.equals(start)) {
+                    break;
+                }
+                cur = nxt;
+            }
+            if (loop.size() >= 3) {
+                addLoop(out, loop, n, width);
+            }
+        }
+        return out;
+    }
+
+    private static void addLoop(final List<Strip> out, final List<Vector3d> loop,
+                                final Vector3d n, final double width) {
+        final int m = loop.size();
+        final Vector3d[] inner = new Vector3d[m];
+        for (int i = 0; i < m; i++) {
+            final Vector3d prev = loop.get((i + m - 1) % m);
+            final Vector3d cur = loop.get(i);
+            final Vector3d nxt = loop.get((i + 1) % m);
+            final Vector3d dPrev = new Vector3d(cur).sub(prev);
+            final Vector3d dNext = new Vector3d(nxt).sub(cur);
+            if (dPrev.lengthSquared() < 1.0e-18 || dNext.lengthSquared() < 1.0e-18) {
+                inner[i] = new Vector3d(cur);
+                continue;
+            }
+            dPrev.normalize();
+            dNext.normalize();
+            final Vector3d inPrev = n.cross(dPrev, new Vector3d()).normalize();
+            final Vector3d inNext = n.cross(dNext, new Vector3d()).normalize();
+            final Vector3d bis = new Vector3d(inPrev).add(inNext);
+            if (bis.lengthSquared() < 1.0e-18) {
+                bis.set(inNext);
+            }
+            bis.normalize();
+            double cos = bis.dot(inPrev);
+            cos = Math.max(0.25, Math.min(1.0, cos));
+            final double len = Math.min(width / cos, width * 4.0);
+            inner[i] = new Vector3d(cur).fma(len, bis, new Vector3d());
+        }
+
+        // 面的 2D 参考轴：用于把外法向映射到边框图的四条边（0 下/1 右/2 上/3 左）。
+        final Vector3d ref = Math.abs(n.y) > 0.9
+                ? new Vector3d(1, 0, 0) : new Vector3d(0, 1, 0);
+        final Vector3d uAxis = new Vector3d(ref).cross(n).normalize();
+        final Vector3d vAxis = new Vector3d(n).cross(uAxis).normalize();
+
+        double along = 0.0;
+        for (int i = 0; i < m; i++) {
+            final int j = (i + 1) % m;
+            final Vector3d o0 = loop.get(i);
+            final Vector3d o1 = loop.get(j);
+            final double len = o0.distance(o1);
+            if (len < 1.0e-9) {
+                continue;
+            }
+            final Vector3d d = new Vector3d(o1).sub(o0).normalize();
+            final Vector3d outward = d.cross(n, new Vector3d()).normalize();
+            final double ou = outward.dot(uAxis);
+            final double ov = outward.dot(vAxis);
+            final int side;
+            if (Math.abs(ou) > Math.abs(ov)) {
+                side = ou > 0.0 ? 1 : 3;
+            } else {
+                side = ov > 0.0 ? 2 : 0;
+            }
+            out.add(new Strip(new Vector3d(o0), new Vector3d(o1),
+                    new Vector3d(inner[j]), new Vector3d(inner[i]),
+                    new Vector3d(n), side, along, along + len));
+            along += len;
+        }
+    }
+
+    private static String key(final Vector3d p) {
+        return Math.round(p.x * 1.0e6) + "," + Math.round(p.y * 1.0e6)
+                + "," + Math.round(p.z * 1.0e6);
+    }
+
     /** 判断 other 贴着 face 的哪几条边（返回长度 4 的计数数组）✓ */
-    private static int[] sidesTouching(final Features.Face face, final Features.Face other,
-                                       final int thin, final int a1, final int a2,
+    private static int[] sidesTouching(final Features.Face face, final Features.Face other,                                       final int thin, final int a1, final int a2,
                                        final double[] lo, final double[] hi) {
         final int[] out = new int[4];
         final double tol = 1.0e-4;

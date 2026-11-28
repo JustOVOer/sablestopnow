@@ -410,11 +410,12 @@ public final class SketchRenderer {
                                     net.minecraft.client.renderer.RenderType.entityCutoutNoCull(
                                             ctm.border()));
                             drawTextureBorder(vcBorder, pose, cameraPos, sPose, placed,
-                                    faces, ctm.border());
+                                    faces, ctm.border(), look.blocksPerTile(),
+                                    ctm.borderU(), ctm.borderV());
                             borderBuf.endBatch();
                         } else {
                             drawTextureBorder(vcRepeat, pose, cameraPos, sPose, placed,
-                                    faces, null);
+                                    faces, null, look.blocksPerTile(), 0.0625f, 0.0625f);
                         }
                     }
                     own.endBatch();
@@ -422,7 +423,8 @@ public final class SketchRenderer {
                     textured += drawTexturedSolid(vcTex, pose, cameraPos, sPose, placed, renderFaces,
                             look.blocksPerTile(), null);
                     if (CTM_BORDERS_ENABLED && (ctm != null || look.connected())) {
-                        drawTextureBorder(vcTex, pose, cameraPos, sPose, placed, faces, null);
+                        drawTextureBorder(vcTex, pose, cameraPos, sPose, placed, faces,
+                                null, look.blocksPerTile(), 0.0625f, 0.0625f);
                     }
                 }
             }
@@ -880,7 +882,9 @@ public final class SketchRenderer {
                                           final Vec3 cameraPos, final Pose3dc renderPose,
                                           final com.ovo.sablestopnow.sketch.Solid.Placed placed,
                                           final SolidTextureCache.Faces faces,
-                                          final net.minecraft.resources.ResourceLocation borderTexture) {
+                                          final net.minecraft.resources.ResourceLocation borderTexture,
+                                          final double blocksPerTile,
+                                          final float borderU, final float borderV) {
         final com.ovo.sablestopnow.sketch.Features.Graph graph =
                 com.ovo.sablestopnow.sketch.Features.of(placed);
         if (graph == null || graph.faces().isEmpty() || faces == null) {
@@ -892,29 +896,37 @@ public final class SketchRenderer {
             }
             return;
         }
+        final double per = blocksPerTile > 0.0 && Double.isFinite(blocksPerTile)
+                ? blocksPerTile : 1.0;
+        final float bu = Math.max(1.0e-4f, borderU);
+        final float bv = Math.max(1.0e-4f, borderV);
+        // 边框宽度（模型局部单位）：纹理边缘带占整张图的比例 × 每格方块数。
+        final double width = Math.max(1.0e-5, Math.max(bu, bv) * per);
         int strips = 0;
-        final java.util.List<com.ovo.sablestopnow.sketch.Features.Face> painted = new java.util.ArrayList<>();
+        final java.util.List<com.ovo.sablestopnow.sketch.Features.Face> painted =
+                new java.util.ArrayList<>();
         for (final com.ovo.sablestopnow.sketch.Features.Face face : graph.faces()) {
             if (face.planar()) {
                 painted.add(face);
-                strips += com.ovo.sablestopnow.sketch.CtmBorder.stripsOf(face, graph.faces()).size();
+                strips += com.ovo.sablestopnow.sketch.CtmBorder
+                        .stripsOf(face, width).size();
             }
         }
         if (CTM_LOGGED.add(placed.solid().id())) {
             com.ovo.sablestopnow.SablestopNow.LOGGER.info(
-                    "[ctm] border draw solid={} faces={} planar={} strips={} tex={}",
+                    "[ctm] border draw solid={} faces={} planar={} strips={} width={} "
+                            + "borderUV=({},{}) tex={}",
                     placed.solid().index(), graph.faces().size(), painted.size(), strips,
-                    borderTexture);
+                    width, bu, bv, borderTexture);
         }
-        final com.ovo.sablestopnow.sketch.SolidUv.SpriteRect side = faces.side();
-        final float bw = 0.0625f;
+        final com.ovo.sablestopnow.sketch.SolidUv.SpriteRect sprite = faces.side();
         final org.joml.Quaterniondc rot = renderPose.orientation();
         for (final com.ovo.sablestopnow.sketch.Features.Face face : graph.faces()) {
             if (!face.planar()) {
                 continue;
             }
             for (final com.ovo.sablestopnow.sketch.CtmBorder.Strip strip
-                    : com.ovo.sablestopnow.sketch.CtmBorder.stripsOf(face, graph.faces())) {
+                    : com.ovo.sablestopnow.sketch.CtmBorder.stripsOf(face, width)) {
                 final Vector3d lift = new Vector3d(strip.normal()).mul(0.0025);
                 final Vec3 a = world(cameraPos, renderPose,
                         new Vector3d(strip.outer0()).add(lift));
@@ -925,38 +937,45 @@ public final class SketchRenderer {
                 final Vec3 d = world(cameraPos, renderPose,
                         new Vector3d(strip.inner0()).add(lift));
                 final Vector3d n = rot.transform(new Vector3d(strip.normal()), new Vector3d());
-                float uO;
-                float uI;
-                float vO;
-                float vI;
+
+                final float s0 = (float) (strip.along0() / per);
+                final float s1 = (float) (strip.along1() / per);
+                final float[][] uv;
                 if (borderTexture != null) {
-                    // 生成的边框图：整张 0..1；按边选对应的一条环
+                    // 生成的边框图：四条边各取一个像素带；沿边方向用弧长平铺。
                     switch (strip.side()) {
-                        case 0 -> { uO = 0.0f; uI = bw; vO = 0.0f; vI = 1.0f; }
-                        case 1 -> { uO = 1.0f; uI = 1.0f - bw; vO = 0.0f; vI = 1.0f; }
-                        case 2 -> { uO = 0.0f; uI = 1.0f; vO = 0.0f; vI = bw; }
-                        default -> { uO = 0.0f; uI = 1.0f; vO = 1.0f; vI = 1.0f - bw; }
+                        case 0 -> uv = new float[][] {
+                                {s0, 0.0f}, {s1, 0.0f}, {s1, bv}, {s0, bv}};
+                        case 1 -> uv = new float[][] {
+                                {1.0f, s0}, {1.0f, s1}, {1.0f - bu, s1}, {1.0f - bu, s0}};
+                        case 2 -> uv = new float[][] {
+                                {s0, 1.0f}, {s1, 1.0f}, {s1, 1.0f - bv}, {s0, 1.0f - bv}};
+                        default -> uv = new float[][] {
+                                {0.0f, s0}, {0.0f, s1}, {bu, s1}, {bu, s0}};
                     }
                 } else {
-                    // 图集/REPEAT 原图：从该 sprite 的对应边取一条像素带
-                    final float su0 = (float) side.u0();
-                    final float su1 = (float) side.u1();
-                    final float sv0 = (float) side.v0();
-                    final float sv1 = (float) side.v1();
-                    switch (strip.side()) {
-                        case 0 -> { uO = su0; uI = su0 + (su1 - su0) * bw; vO = sv0; vI = sv1; }
-                        case 1 -> { uO = su1; uI = su1 - (su1 - su0) * bw; vO = sv0; vI = sv1; }
-                        case 2 -> { uO = su0; uI = su1; vO = sv0; vI = sv0 + (sv1 - sv0) * bw; }
-                        default -> { uO = su0; uI = su1; vO = sv1; vI = sv1 - (sv1 - sv0) * bw; }
-                    }
+                    // 图集回退：从 side sprite 的对应边取一条像素带（不能重复，
+                    // 所以整条边用同一段 sprite；只作为没有生成边框图时的兜底）。
+                    final float su0 = (float) sprite.u0();
+                    final float su1 = (float) sprite.u1();
+                    final float sv0 = (float) sprite.v0();
+                    final float sv1 = (float) sprite.v1();
+                    uv = switch (strip.side()) {
+                        case 0 -> new float[][] {
+                                {su0, sv0}, {su1, sv0},
+                                {su1, sv0 + (sv1 - sv0) * bv}, {su0, sv0 + (sv1 - sv0) * bv}};
+                        case 1 -> new float[][] {
+                                {su1, sv0}, {su1, sv1},
+                                {su1 - (su1 - su0) * bu, sv1}, {su1 - (su1 - su0) * bu, sv0}};
+                        case 2 -> new float[][] {
+                                {su0, sv1}, {su1, sv1},
+                                {su1, sv1 - (sv1 - sv0) * bv}, {su0, sv1 - (sv1 - sv0) * bv}};
+                        default -> new float[][] {
+                                {su0, sv0}, {su0, sv1},
+                                {su0 + (su1 - su0) * bu, sv1}, {su0 + (su1 - su0) * bu, sv0}};
+                    };
                 }
                 final Vec3[] ps = {a, b, c, d};
-                final float[][] uv;
-                if (strip.side() <= 1) {
-                    uv = new float[][] {{uO, vO}, {uO, vI}, {uI, vI}, {uI, vO}};
-                } else {
-                    uv = new float[][] {{uO, vO}, {uI, vO}, {uI, vI}, {uO, vI}};
-                }
                 for (int k = 0; k < 4; k++) {
                     vc.addVertex(pose, (float) ps[k].x, (float) ps[k].y, (float) ps[k].z)
                             .setColor(255, 255, 255, (int) (ghostAlpha * 255.0f))
@@ -2816,10 +2835,12 @@ public final class SketchRenderer {
     }
 
     /**
-     * 连接材质边框临时总开关：用户实测直棱圆角异常，先回退贴图边框，
-     * 隔离“几何问题”还是“边框条带盖住圆角”。定位后再打开。
+     * 阶段二：连接纹理边框。
+     *
+     * <p>旧的包围盒四边条带会盖住圆角/斜切面；现在只沿 {@link Features.Face} 的
+     * 真实外环/孔环画，并把生成边框贴图的边缘带按面内 miter 条带映射。
      */
-    private static final boolean CTM_BORDERS_ENABLED = false;
+    private static final boolean CTM_BORDERS_ENABLED = true;
 
     private static final java.util.Set<java.util.UUID> CTM_LOGGED =
             java.util.Collections.newSetFromMap(new java.util.concurrent.ConcurrentHashMap<>());

@@ -47,7 +47,8 @@ public final class RepeatTextureCache {
 
     private static final Map<String, ResourceLocation> CACHE = new HashMap<>();
     /** 连接材质的“无边框底图 + 边框环”两张动态纹理。 */
-    public record Connected(ResourceLocation base, ResourceLocation border) {
+    public record Connected(ResourceLocation base, ResourceLocation border,
+                            float borderU, float borderV) {
     }
 
     private static final Map<String, Connected> CONNECTED = new HashMap<>();
@@ -221,32 +222,61 @@ public final class RepeatTextureCache {
             }
             final int w = src.getWidth();
             final int h = src.getHeight();
-            final int b = Math.max(1, Math.min(w, h) / 16);
+            final int seedB = Math.max(1, Math.min(w, h) / 16);
             final NativeImage loadedConnected = loadConnectedImage(mc, sprite, blockId);
             final int[] tile = loadedConnected == null ? null
                     : chooseBorderlessTile(loadedConnected, w, h);
             final int tileCols = loadedConnected == null ? 1 : Math.max(1, loadedConnected.getWidth() / w);
             final int tileRows = loadedConnected == null ? 1 : Math.max(1, loadedConnected.getHeight() / h);
             final NativeImage base = new NativeImage(src.format(), w, h, false);
-            final NativeImage ring = new NativeImage(src.format(), w, h, false);
             for (int y = 0; y < h; y++) {
                 for (int x = 0; x < w; x++) {
-                    final int sx = Math.max(b, Math.min(w - 1 - b, x));
-                    final int sy = Math.max(b, Math.min(h - 1 - b, y));
+                    final int sx = Math.max(seedB, Math.min(w - 1 - seedB, x));
+                    final int sy = Math.max(seedB, Math.min(h - 1 - seedB, y));
+                    final int basePx;
                     if (loadedConnected != null && tile != null
                             && loadedConnected.getWidth() >= tileCols * w
                             && loadedConnected.getHeight() >= tileRows * h) {
-                        base.setPixelRGBA(x, y, loadedConnected.getPixelRGBA(
-                                tile[0] * w + x, tile[1] * h + y));
+                        basePx = loadedConnected.getPixelRGBA(tile[0] * w + x, tile[1] * h + y);
                     } else if (loadedConnected != null
                             && loadedConnected.getWidth() == w
                             && loadedConnected.getHeight() == h) {
-                        base.setPixelRGBA(x, y, loadedConnected.getPixelRGBA(x, y));
+                        basePx = loadedConnected.getPixelRGBA(x, y);
                     } else {
-                        base.setPixelRGBA(x, y, src.getPixelRGBA(sx, sy));
+                        basePx = src.getPixelRGBA(sx, sy);
                     }
+                    base.setPixelRGBA(x, y, basePx);
+                }
+            }
+            // ★ 边框厚度也要从“有边框 − 无边框”里测，不能假设固定 1px。
+            //   Create 机壳的铜框是 2px；固定 1px 会只剩半圈。
+            final int b = detectBorderWidth(src, base);
+            final NativeImage ring = new NativeImage(src.format(), w, h, false);
+            int borderPixels = 0;
+            for (int y = 0; y < h; y++) {
+                for (int x = 0; x < w; x++) {
                     final boolean edge = x < b || y < b || x >= w - b || y >= h - b;
-                    ring.setPixelRGBA(x, y, edge ? src.getPixelRGBA(x, y) : 0x00000000);
+                    int ringPx = 0;
+                    if (edge) {
+                        // ★ 边框 = 有边框原图 − 无边框底图（只比较边缘带）
+                        final int srcPx = src.getPixelRGBA(x, y);
+                        if (pixelDiff(srcPx, base.getPixelRGBA(x, y)) > 24) {
+                            ringPx = srcPx;
+                            borderPixels++;
+                        }
+                    }
+                    ring.setPixelRGBA(x, y, ringPx);
+                }
+            }
+            if (borderPixels == 0) {
+                // 原图本身和 _connected 底图完全相同（没有可提取的边框）：
+                // 退回到“原图最外圈”，至少让显式连接材质仍有边框。
+                for (int y = 0; y < h; y++) {
+                    for (int x = 0; x < w; x++) {
+                        if (x < b || y < b || x >= w - b || y >= h - b) {
+                            ring.setPixelRGBA(x, y, src.getPixelRGBA(x, y));
+                        }
+                    }
                 }
             }
             if (loadedConnected != null) {
@@ -255,10 +285,12 @@ public final class RepeatTextureCache {
             final String key = blockId.replace(':', '_').replace('/', '_');
             final ResourceLocation baseTex = registerRepeat(mc, "sablestopnow_ctm_base/" + key, base);
             final ResourceLocation borderTex = registerRepeat(mc, "sablestopnow_ctm_border/" + key, ring);
-            final Connected out = new Connected(baseTex, borderTex);
+            final Connected out = new Connected(baseTex, borderTex,
+                    (float) b / (float) w, (float) b / (float) h);
             CONNECTED.put(blockId, out);
             com.ovo.sablestopnow.SablestopNow.LOGGER.info(
-                    "[ctm] generated borderless/border for {} {}x{} b={}", blockId, w, h, b);
+                    "[ctm] generated borderless/border for {} {}x{} b={} borderPixels={}",
+                    blockId, w, h, b, borderPixels);
             return out;
         } catch (final Throwable t) {
             com.ovo.sablestopnow.SablestopNow.LOGGER.warn(
@@ -301,6 +333,47 @@ public final class RepeatTextureCache {
         } catch (final Throwable ignored) {
         }
         return null;
+    }
+
+    /** 两张 NativeImage 像素的 RGBA 通道差之和（边框提取阈值用）。 */
+    private static int pixelDiff(final int a, final int b) {
+        return Math.abs(((a >>> 24) & 0xFF) - ((b >>> 24) & 0xFF))
+                + Math.abs(((a >>> 16) & 0xFF) - ((b >>> 16) & 0xFF))
+                + Math.abs(((a >>> 8) & 0xFF) - ((b >>> 8) & 0xFF))
+                + Math.abs((a & 0xFF) - (b & 0xFF));
+    }
+
+    /** 从“有边框 − 无边框”的差异里测连续边框厚度（像素）。 */
+    private static int detectBorderWidth(final NativeImage src, final NativeImage base) {
+        final int w = src.getWidth();
+        final int h = src.getHeight();
+        final int max = Math.max(1, Math.min(w, h) / 4);
+        int best = 1;
+        for (int depth = 0; depth < max; depth++) {
+            int total = 0;
+            int diff = 0;
+            for (int y = 0; y < h; y++) {
+                for (int x = 0; x < w; x++) {
+                    final int dist = Math.min(Math.min(x, w - 1 - x),
+                            Math.min(y, h - 1 - y));
+                    if (dist != depth) {
+                        continue;
+                    }
+                    total++;
+                    if (pixelDiff(src.getPixelRGBA(x, y), base.getPixelRGBA(x, y)) > 24) {
+                        diff++;
+                    }
+                }
+            }
+            // 边框内圈至少 90% 像素都不同；Create 机壳第 2 圈是 100%，
+            // 第 3 圈开始混入木纹差异（约 84%），于是厚度停在 2px。
+            if (total > 0 && diff >= total * 0.9) {
+                best = depth + 1;
+            } else {
+                break;
+            }
+        }
+        return Math.max(1, best);
     }
 
     /** 从 Create 的 CTM 图集里挑“四周都连接”的无边框 tile：边缘与内圈最接近。 */

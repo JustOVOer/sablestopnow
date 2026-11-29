@@ -4019,8 +4019,13 @@ public record Solid(UUID id, UUID body, UUID sketchId, int index, Solid.Shape sh
         if (in == null || in.size() < 2) {
             return in;
         }
-        // 离线诊断开关：验证 CSG 输出本身是否闭合、开边是否由平面合并引入。
-        if (Boolean.getBoolean("sablestopnow.disablePlanarMerge")) {
+        // ★ 平面合并默认**关闭**（2026-11 实测）：
+        //   Manifold 的 2D 并集重三角化会重排平面片边界顶点，而相邻的圆角带/
+        //   切割面还保留旧顶点 ⇒ 合并后开边 3860、修复后仍剩 2141；
+        //   不合并时修复后只剩 118。渲染上合并反而把圆角带撕成白/灰碎片。
+        //   需要时用 -Dsablestopnow.planarMerge=true 打开。
+        if (!Boolean.getBoolean("sablestopnow.planarMerge")
+                || Boolean.getBoolean("sablestopnow.disablePlanarMerge")) {
             return in;
         }
         final long t0 = System.nanoTime();

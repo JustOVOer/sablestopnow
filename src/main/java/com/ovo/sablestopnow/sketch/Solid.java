@@ -334,11 +334,21 @@ public record Solid(UUID id, UUID body, UUID sketchId, int index, Solid.Shape sh
         record TriggerPoint(double ox, double oy, double oz,
                             double nx, double ny, double nz,
                             double radius, String action,
+                            boolean radiusOn, boolean faceOn,
                             java.util.UUID sourceSolid, int sourceFace)
                 implements Shape {
 
             /** 坐下。 */
             public static final String ACTION_SIT = "sit";
+
+            /** 老调用点（11 参）：默认「半径触发开、面触发关」✓。 */
+            public TriggerPoint(final double ox, final double oy, final double oz,
+                                final double nx, final double ny, final double nz,
+                                final double radius, final String action,
+                                final java.util.UUID sourceSolid, final int sourceFace) {
+                this(ox, oy, oz, nx, ny, nz, radius, action, true, false,
+                        sourceSolid, sourceFace);
+            }
 
             public TriggerPoint {
                 final double len = Math.sqrt(nx * nx + ny * ny + nz * nz);
@@ -627,9 +637,20 @@ public record Solid(UUID id, UUID body, UUID sketchId, int index, Solid.Shape sh
                                       final double nx, final double ny, final double nz,
                                       final double radius, final String action,
                                       final UUID sourceSolid, final int sourceFace) {
+        return createTrigger(body, sketchId, index, ox, oy, oz, nx, ny, nz, radius, action,
+                true, false, sourceSolid, sourceFace);
+    }
+
+    /** 同上，可指定「半径触发 / 面内触发」两个开关 ✓。 */
+    public static Solid createTrigger(final UUID body, final UUID sketchId, final int index,
+                                      final double ox, final double oy, final double oz,
+                                      final double nx, final double ny, final double nz,
+                                      final double radius, final String action,
+                                      final boolean radiusOn, final boolean faceOn,
+                                      final UUID sourceSolid, final int sourceFace) {
         return new Solid(UUID.randomUUID(), body, sketchId, index,
                 new Shape.TriggerPoint(ox, oy, oz, nx, ny, nz, radius, action,
-                        sourceSolid, sourceFace), SolidAppearance.EMPTY);
+                        radiusOn, faceOn, sourceSolid, sourceFace), SolidAppearance.EMPTY);
     }
 
     /** 新建一个拉伸实体，并指定外观（贴图）。 */

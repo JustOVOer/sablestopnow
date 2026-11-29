@@ -784,6 +784,8 @@
   "model.trigger.func": "要触发的功能",
   "model.trigger.func.sit": "坐下",
   "model.trigger.radius": "触发半径",
+  "model.trigger.mode.radius": "半径内触发（视线穿过圆）",
+  "model.trigger.mode.face": "面内触发（视线落在该面）",
   "model.trigger.create": "创建触发点",
   "model.trigger.finish_hint": "点左下的\"完成\"保存",
   "model.trigger.cancel": "取消（清掉预览）",

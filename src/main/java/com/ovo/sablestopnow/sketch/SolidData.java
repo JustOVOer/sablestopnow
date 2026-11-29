@@ -233,6 +233,8 @@ public class SolidData extends SavedData {
                   entry.putDouble("ny", t.ny());
                   entry.putDouble("nz", t.nz());
                   entry.putDouble("radius", t.radius());
+                  entry.putBoolean("radiusOn", t.radiusOn());
+                  entry.putBoolean("faceOn", t.faceOn());
                   entry.putString("action", t.action());
                   if (t.sourceSolid() != null) {
                       entry.put("srcSolid", NbtUtils.createUUID(t.sourceSolid()));
@@ -470,6 +472,8 @@ public class SolidData extends SavedData {
                           entry.contains("action")
                                   ? entry.getString("action")
                                   : Solid.Shape.TriggerPoint.ACTION_SIT,
+                          !entry.contains("radiusOn") || entry.getBoolean("radiusOn"),
+                          entry.contains("faceOn") && entry.getBoolean("faceOn"),
                           entry.contains("srcSolid")
                                   ? NbtUtils.loadUUID(entry.get("srcSolid")) : null,
                           entry.getInt("srcFace"));

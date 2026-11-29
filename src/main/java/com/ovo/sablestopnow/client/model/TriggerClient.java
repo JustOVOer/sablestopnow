@@ -3,6 +3,7 @@ package com.ovo.sablestopnow.client.model;
 import com.mojang.blaze3d.vertex.PoseStack;
 import com.mojang.blaze3d.vertex.VertexConsumer;
 import com.ovo.sablestopnow.SablestopNow;
+import com.ovo.sablestopnow.sketch.Features;
 import com.ovo.sablestopnow.sketch.Solid;
 import com.ovo.sablestopnow.sketch.SolidClientState;
 import dev.ryanhcode.sable.companion.math.Pose3dc;
@@ -21,15 +22,24 @@ import net.neoforged.neoforge.client.event.RenderLevelStageEvent;
 import org.jetbrains.annotations.Nullable;
 import org.joml.Vector3d;
 
+import java.util.ArrayList;
+import java.util.HashMap;
+import java.util.List;
+import java.util.Map;
 import java.util.UUID;
 
 /**
  * **功能触发点**的运行期逻辑（客户端）：
  * <ul>
- *   <li>每 tick 用玩家眼睛射线求交触发点的圆：命中且在**可触及范围**内 ⇒ 记为激活；</li>
- *   <li>渲染：编辑模式（模型模式）下把当前维度的触发点都画出来（白色，便于编辑）；
- *       正常游戏里**只有激活的那一个**画——带"自动展开"动画；</li>
- *   <li>准星旁浮现对应功能提示（目前只有"坐下"）。</li>
+ *   <li>每 tick 用玩家眼睛射线判定两种触发方式（可同时开）：
+ *     <ul>
+ *       <li>半径触发：射线穿过触发点所在平面上的圆；</li>
+ *       <li>面内触发：射线打中触发点**所在的那个面**（白色高亮面边缘）。</li>
+ *     </ul>
+ *     两者都必须在**可触及范围**内。</li>
+ *   <li>渲染：编辑模式下把当前维度的触发点都画出来（白色，便于编辑）；
+ *       正常游玩里**只有命中的那一个**表现出来（半径模式展开圆、面模式高亮边缘）；</li>
+ *   <li>准星旁浮现对应功能提示；右键触发。</li>
  * </ul>
  */
 @EventBusSubscriber(modid = SablestopNow.MOD_ID, value = Dist.CLIENT)
@@ -38,11 +48,18 @@ public final class TriggerClient {
     private TriggerClient() {
     }
 
-    /** 激活的触发点（null = 视线没穿过任何触发圆）。 */
+    /** 命中的触发点（null = 视线没命中任何触发点）。 */
     @Nullable
     private static UUID activeId;
+    /** 命中方式：半径（圆）/ 面。两者可同时为真。 */
+    private static boolean activeByRadius;
+    private static boolean activeByFace;
+    /** 面内触发时高亮用的边界段（局部坐标）。 */
+    private static List<double[]> activeFaceSegs = List.of();
     /** 激活开始的时间（毫秒），用于展开动画。 */
     private static long activeSince;
+    /** 上一帧右键是否按下（边沿检测）。 */
+    private static boolean useWasDown;
 
     /** 展开动画时长（毫秒）。 */
     private static final long EXPAND_MS = 260L;
@@ -73,15 +90,17 @@ public final class TriggerClient {
         final LocalPlayer player = mc.player;
         final Level level = mc.level;
         if (player == null || level == null) {
-            activeId = null;
+            clearActive();
             return;
         }
-        // 可触及范围：取原版方块交互距离（默认 4.5 格；创造/属性加成会变）
         final double reach = player.blockInteractionRange();
         final Vec3 eye = player.getEyePosition(1.0f);
         final Vec3 look = player.getLookAngle();
         UUID best = null;
         double bestT = Double.MAX_VALUE;
+        boolean bestRadius = false;
+        boolean bestFace = false;
+        List<double[]> bestSegs = List.of();
         for (final Solid solid : SolidClientState.current(level)) {
             final Solid.Shape.TriggerPoint tp = solid.trigger();
             if (tp == null) {
@@ -93,41 +112,69 @@ public final class TriggerClient {
             }
             final Pose3dc pose = sub.renderPose();
             final Vec3 center = toWorld(pose, tp.ox(), tp.oy(), tp.oz());
-            if (player.position().distanceTo(center) > reach + tp.radius()) {
-                continue; // 太远，根本够不到
-            }
-            final Vector3d n = pose.orientation().transform(
-                    new Vector3d(tp.nx(), tp.ny(), tp.nz()), new Vector3d());
-            final double denom = look.x * n.x + look.y * n.y + look.z * n.z;
-            if (Math.abs(denom) < 1.0e-6) {
+            // 粗筛：玩家得够得着（面可能很大，给 6 格余量）
+            if (player.position().distanceTo(center) > reach + Math.max(tp.radius(), 6.0)) {
                 continue;
             }
-            final double t = ((center.x - eye.x) * n.x + (center.y - eye.y) * n.y
-                    + (center.z - eye.z) * n.z) / denom;
-            if (t <= 0.0 || t >= bestT) {
+            boolean hitRadius = false;
+            double tMin = Double.MAX_VALUE;
+            if (tp.radiusOn()) {
+                final Vector3d n = pose.orientation().transform(
+                        new Vector3d(tp.nx(), tp.ny(), tp.nz()), new Vector3d());
+                final double denom = look.x * n.x + look.y * n.y + look.z * n.z;
+                if (Math.abs(denom) > 1.0e-6) {
+                    final double t = ((center.x - eye.x) * n.x + (center.y - eye.y) * n.y
+                            + (center.z - eye.z) * n.z) / denom;
+                    if (t > 0.0) {
+                        final Vec3 hit = eye.add(look.scale(t));
+                        if (hit.distanceTo(center) <= tp.radius()
+                                && player.position().distanceTo(center) <= reach) {
+                            hitRadius = true;
+                            tMin = Math.min(tMin, t);
+                        }
+                    }
+                }
+            }
+            boolean hitFace = false;
+            List<double[]> faceSegs = List.of();
+            if (tp.faceOn() && tp.sourceSolid() != null) {
+                final Features.Face face = faceOf(level, tp.sourceSolid(), tp.sourceFace());
+                if (face != null) {
+                    final double tf = rayFace(eye, look, pose, face, reach);
+                    if (tf > 0.0) {
+                        // 面命中和半径命中是**两个独立开关**：同时开时两个表现都要出
+                        hitFace = true;
+                        faceSegs = face.segments() == null ? List.of() : face.segments();
+                        if (tf < tMin) {
+                            tMin = tf;
+                        }
+                    }
+                }
+            }
+            if (!hitRadius && !hitFace) {
                 continue;
             }
-            final Vec3 hit = eye.add(look.scale(t));
-            // 圆内判定（用世界点与圆心在世界平面上的距离）
-            final double d = hit.distanceTo(center);
-            if (d > tp.radius()) {
+            if (tMin >= bestT) {
                 continue;
             }
-            // 命中的点也必须在可触及范围内（射线可能穿到很远的圆上）
-            if (player.position().distanceTo(center) > reach) {
-                continue;
-            }
-            bestT = t;
+            bestT = tMin;
             best = solid.id();
+            bestRadius = hitRadius;
+            bestFace = hitFace;
+            bestSegs = faceSegs;
         }
         if (best == null) {
-            activeId = null;
-        } else if (!best.equals(activeId)) {
-            activeId = best;
-            activeSince = System.currentTimeMillis();
+            clearActive();
+        } else {
+            if (!best.equals(activeId)) {
+                activeId = best;
+                activeSince = System.currentTimeMillis();
+            }
+            activeByRadius = bestRadius;
+            activeByFace = bestFace;
+            activeFaceSegs = bestSegs;
         }
         // 右键：命中触发点 ⇒ 请求服务端执行它的功能（坐下）。
-        // 边沿检测（按下那一帧发一次），且编辑模式/打开界面时不触发。
         final boolean useDown = mc.options.keyUse.isDown();
         final boolean useEdge = useDown && !useWasDown;
         useWasDown = useDown;
@@ -136,13 +183,96 @@ public final class TriggerClient {
         }
     }
 
-    /** 上一帧右键是否按下（边沿检测用）。 */
-    private static boolean useWasDown;
+    private static void clearActive() {
+        activeId = null;
+        activeByRadius = false;
+        activeByFace = false;
+        activeFaceSegs = List.of();
+    }
+
+    /** 面缓存：按"源实体 id"缓存（网格对象换了就重建）。 */
+    private static final Map<UUID, Object[]> FACE_CACHE = new HashMap<>();
+
+    /** 取源实体上的某个面；找不到返回 null。 */
+    @Nullable
+    private static Features.Face faceOf(final Level level, final UUID solidId, final int faceId) {
+        for (final Solid.Placed placed : SolidClientState.placed(level)) {
+            if (!placed.solid().id().equals(solidId)) {
+                continue;
+            }
+            Object[] entry = FACE_CACHE.get(solidId);
+            if (entry == null || entry[0] != placed.mesh()) {
+                final Features.Graph graph = Features.of(placed);
+                entry = new Object[] {placed.mesh(),
+                        graph == null ? List.<Features.Face>of() : graph.faces()};
+                FACE_CACHE.put(solidId, entry);
+            }
+            @SuppressWarnings("unchecked")
+            final List<Features.Face> faces = (List<Features.Face>) entry[1];
+            for (final Features.Face f : faces) {
+                if (f.id() == faceId) {
+                    return f;
+                }
+            }
+        }
+        return null;
+    }
+
+    /** 射线打这个面：返回最近命中距离（>maxDist 或没打中返回 -1）。 */
+    private static double rayFace(final Vec3 eye, final Vec3 look, final Pose3dc pose,
+                                  final Features.Face face, final double maxDist) {
+        double best = Double.MAX_VALUE;
+        for (final Vector3d[] tri : face.triangles()) {
+            if (tri == null || tri.length < 3) {
+                continue;
+            }
+            final Vec3 a = toWorldVec(pose, tri[0]);
+            final Vec3 b = toWorldVec(pose, tri[1]);
+            final Vec3 c = toWorldVec(pose, tri[2]);
+            final double t = rayTriangle(eye, look, a, b, c);
+            if (t > 1.0e-4 && t < best) {
+                best = t;
+            }
+        }
+        if (best == Double.MAX_VALUE || best > maxDist) {
+            return -1.0;
+        }
+        // 命中点也必须在可触及范围内（与距离判定口径一致）
+        return best;
+    }
+
+    /** Möller–Trumbore（双面）。 */
+    private static double rayTriangle(final Vec3 o, final Vec3 d, final Vec3 a,
+                                      final Vec3 b, final Vec3 c) {
+        final Vec3 e1 = b.subtract(a);
+        final Vec3 e2 = c.subtract(a);
+        final Vec3 p = d.cross(e2);
+        final double det = e1.dot(p);
+        if (Math.abs(det) < 1.0e-9) {
+            return -1.0;
+        }
+        final double inv = 1.0 / det;
+        final Vec3 t = o.subtract(a);
+        final double u = t.dot(p) * inv;
+        if (u < 0.0 || u > 1.0) {
+            return -1.0;
+        }
+        final Vec3 q = t.cross(e1);
+        final double v = d.dot(q) * inv;
+        if (v < 0.0 || u + v > 1.0) {
+            return -1.0;
+        }
+        return e2.dot(q) * inv;
+    }
 
     private static Vec3 toWorld(final Pose3dc pose, final double x, final double y,
                                 final double z) {
         final Vector3d w = pose.transformPosition(new Vector3d(x, y, z), new Vector3d());
         return new Vec3(w.x, w.y, w.z);
+    }
+
+    private static Vec3 toWorldVec(final Pose3dc pose, final Vector3d v) {
+        return toWorld(pose, v.x, v.y, v.z);
     }
 
     // ================================================================
@@ -162,7 +292,8 @@ public final class TriggerClient {
         final Vec3 cam = event.getCamera().getPosition();
         final PoseStack pose = event.getPoseStack();
         final var buffers = mc.renderBuffers().bufferSource();
-        final VertexConsumer vc = buffers.getBuffer(net.minecraft.client.renderer.RenderType.lines());
+        final VertexConsumer vc = buffers.getBuffer(
+                net.minecraft.client.renderer.RenderType.lines());
         final boolean editing = ModelMode.isOn();
         final double anim = expandProgress();
         for (final Solid solid : SolidClientState.current(level)) {
@@ -171,7 +302,7 @@ public final class TriggerClient {
                 continue;
             }
             final boolean active = solid.id().equals(activeId);
-            // 编辑时全画（白色、静态）；正常游玩只画激活的那一个（带动画）
+            // 编辑时全画（白色、静态）；正常游玩只画命中的那一个
             if (!editing && !active) {
                 continue;
             }
@@ -180,16 +311,28 @@ public final class TriggerClient {
                 continue;
             }
             final Pose3dc rp = sub.renderPose();
-            // 展开动画：从 0.35 半径长到 1.0
-            final double grow = active ? 0.35 + 0.65 * anim : 1.0;
-            final double r = Math.max(0.02, tp.radius() * grow);
-            final int a = active ? (int) (80 + 175 * anim) : 200;
-            drawCircle(vc, pose, cam, rp, tp, r, 1.0f, 1.0f, 1.0f, a);
-            // 中心点：三向小十字
-            drawCross(vc, pose, cam, rp, tp, 0.12, 1.0f, 1.0f, 1.0f, a);
+            // 半径模式（或编辑时）：圆的展开动画
+            if (editing || activeByRadius || !activeByFace) {
+                final double grow = active ? 0.35 + 0.65 * anim : 1.0;
+                final double r = Math.max(0.02, tp.radius() * grow);
+                final int a = active ? (int) (80 + 175 * anim) : 200;
+                drawCircle(vc, pose, cam, rp, tp, r, 1.0f, 1.0f, 1.0f, a);
+                drawCross(vc, pose, cam, rp, tp, 0.12, 1.0f, 1.0f, 1.0f, a);
+            }
+            // 面内触发：白色高亮这个面的边缘
+            if (active && activeByFace) {
+                final int alpha = (int) (120 + 135 * anim);
+                for (final double[] seg : activeFaceSegs) {
+                    if (seg == null || seg.length < 6) {
+                        continue;
+                    }
+                    final Vec3 a = toWorld(rp, seg[0], seg[1], seg[2]);
+                    final Vec3 b = toWorld(rp, seg[3], seg[4], seg[5]);
+                    addLine(vc, pose, cam, a, b, 1.0f, 1.0f, 1.0f, alpha);
+                }
+            }
         }
         // 编辑时：**已落下但还没创建**的触发点也画白色圆
-        //（否则点击落下后画面上什么都没有，玩家会以为落点失败）
         if (editing) {
             final double[] pp = ModelUi.triggerPlacedPoint();
             final double[] pn = ModelUi.triggerPlacedNormal();
@@ -268,10 +411,12 @@ public final class TriggerClient {
         if (len < 1.0e-6f) {
             return;
         }
-        vc.addVertex(pose.last(), (float) (a.x - cam.x), (float) (a.y - cam.y), (float) (a.z - cam.z))
+        vc.addVertex(pose.last(), (float) (a.x - cam.x), (float) (a.y - cam.y),
+                        (float) (a.z - cam.z))
                 .setColor(red, green, blue, alpha / 255.0f)
                 .setNormal(pose.last(), nx / len, ny / len, nz / len);
-        vc.addVertex(pose.last(), (float) (b.x - cam.x), (float) (b.y - cam.y), (float) (b.z - cam.z))
+        vc.addVertex(pose.last(), (float) (b.x - cam.x), (float) (b.y - cam.y),
+                        (float) (b.z - cam.z))
                 .setColor(red, green, blue, alpha / 255.0f)
                 .setNormal(pose.last(), nx / len, ny / len, nz / len);
     }
@@ -299,9 +444,8 @@ public final class TriggerClient {
                 tp.isSit() ? "model.trigger.func.sit" : "model.trigger.func.sit");
         final int w = event.getGuiGraphics().guiWidth();
         final int h = event.getGuiGraphics().guiHeight();
-        final int color = 0xFFFFFFFF;
         event.getGuiGraphics().drawString(mc.font, label,
-                w / 2 + 12, h / 2 - 10, color, true);
+                w / 2 + 12, h / 2 - 10, 0xFFFFFFFF, true);
         event.getGuiGraphics().drawString(mc.font,
                 Component.translatable("model.trigger.hint_gaze"),
                 w / 2 + 12, h / 2 + 1, 0xFFB9C0EE, true);

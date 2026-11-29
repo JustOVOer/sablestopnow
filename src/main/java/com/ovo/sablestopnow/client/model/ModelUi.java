@@ -3560,6 +3560,10 @@ public final class ModelUi {
     /** 触发半径（格）。 */
     private static final com.ovo.sablestopnow.client.gui.lib.Prop<Double> triggerRadius =
             com.ovo.sablestopnow.client.gui.lib.Prop.of("trigger.radius", 0.6);
+    /** 半径内触发（视线穿过圆）✓ 默认开。 */
+    private static boolean triggerRadiusOn = true;
+    /** 面内触发（视线落在触发点所在的那个面上）✓ 默认关；两个可同时开。 */
+    private static boolean triggerFaceOn;
 
     /** 拾取到的那条棱/那个面**属于哪个实体**（用于把新特征挂到它的真实草图上）✓ */
     private static java.util.UUID planeSolidId;
@@ -3737,6 +3741,8 @@ public final class ModelUi {
         triggerBody = null;
         triggerSourceSolid = null;
         triggerSourceFace = -1;
+        triggerRadiusOn = true;
+        triggerFaceOn = false;
         com.ovo.sablestopnow.client.model.FeaturePreview.clear();
         startTool(ModelTools.TRIGGER);
         lastLeftSignature = null;
@@ -3838,6 +3844,17 @@ public final class ModelUi {
         sit.toggled = com.ovo.sablestopnow.sketch.Solid.Shape.TriggerPoint.ACTION_SIT
                 .equals(triggerAction);
         body.add(sit);
+        // 触发方式：两个复选框，可同时勾选
+        final Checkbox radiusBox = new Checkbox(() -> triggerRadiusOn, v -> {
+            triggerRadiusOn = v;
+            lastLeftSignature = null;
+        }, () -> Component.translatable("model.trigger.mode.radius"));
+        body.add(radiusBox);
+        final Checkbox faceBox = new Checkbox(() -> triggerFaceOn, v -> {
+            triggerFaceOn = v;
+            lastLeftSignature = null;
+        }, () -> Component.translatable("model.trigger.mode.face"));
+        body.add(faceBox);
         // 半径：改值只更新待定值 + 预览（用户要求"允许调整触发半径"）
         com.ovo.sablestopnow.client.gui.lib.Cmd.declare(CMD_TRIGGER_RADIUS);
         final com.ovo.sablestopnow.client.gui.lib.UiField radius =
@@ -3898,8 +3915,8 @@ public final class ModelUi {
                 new com.ovo.sablestopnow.sketch.Solid.Shape.TriggerPoint(
                         triggerPoint[0], triggerPoint[1], triggerPoint[2],
                         triggerNormal[0], triggerNormal[1], triggerNormal[2],
-                        triggerRadius.get(), triggerAction, triggerSourceSolid,
-                        triggerSourceFace);
+                        triggerRadius.get(), triggerAction, triggerRadiusOn, triggerFaceOn,
+                        triggerSourceSolid, triggerSourceFace);
         if (commitShape(next)) {
             com.ovo.sablestopnow.client.model.FeaturePreview.clear();
             triggerPoint = null;
@@ -3920,8 +3937,8 @@ public final class ModelUi {
                 com.ovo.sablestopnow.sketch.Solid.createTrigger(triggerBody, sk, index,
                         triggerPoint[0], triggerPoint[1], triggerPoint[2],
                         triggerNormal[0], triggerNormal[1], triggerNormal[2],
-                        triggerRadius.get(), triggerAction, triggerSourceSolid,
-                        triggerSourceFace);
+                        triggerRadius.get(), triggerAction, triggerRadiusOn, triggerFaceOn,
+                        triggerSourceSolid, triggerSourceFace);
         com.ovo.sablestopnow.network.SolidNetworking.sendSave(t);
         LOCAL_SOLID_INDEX.put(triggerBody, t.index());
         com.ovo.sablestopnow.client.model.FeaturePreview.clear();
@@ -4239,6 +4256,8 @@ public final class ModelUi {
             triggerSourceFace = tp.sourceFace();
             triggerRadius.set(tp.radius());
             triggerAction = tp.action();
+            triggerRadiusOn = tp.radiusOn();
+            triggerFaceOn = tp.faceOn();
         } else {
             ok = false;
         }

@@ -783,6 +783,8 @@
   "model.trigger.func": "Action to trigger",
   "model.trigger.func.sit": "Sit",
   "model.trigger.radius": "Trigger radius",
+  "model.trigger.mode.radius": "Radius trigger (look through the circle)",
+  "model.trigger.mode.face": "Face trigger (look at that face)",
   "model.trigger.create": "Create trigger",
   "model.trigger.finish_hint": "Press Done (bottom-left) to save",
   "model.trigger.cancel": "Cancel (clears preview)",

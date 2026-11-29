@@ -100,12 +100,26 @@ public final class ModelDump {
                     + " name=" + sk.name()
                     + " entities=" + sk.entities().size()
                     + " constraints=" + sk.constraints().size());
+            for (final Sketch.Entity en : sk.entities()) {
+                System.out.println("   ent " + en.kind() + " vars="
+                        + java.util.Arrays.toString(en.vars()));
+            }
             for (final Sketch.Constraint c : sk.constraints()) {
                 System.out.println("   con kind=" + c.kind() + " value="
                         + String.format(Locale.ROOT, "%.6f", c.value())
                         + " ops=" + java.util.Arrays.toString(c.operands()));
             }
             try {
+                final double[] per = com.ovo.sablestopnow.sketch.SketchDof
+                        .maxResidualPerConstraint(sk);
+                for (int i = 0; i < per.length; i++) {
+                    if (per[i] > 1.0e-6) {
+                        final Sketch.Constraint c = sk.constraints().get(i);
+                        System.out.println("   [res] #" + i + " kind=" + c.kind()
+                                + " residual=" + String.format(Locale.ROOT, "%.6f", per[i])
+                                + " ops=" + java.util.Arrays.toString(c.operands()));
+                    }
+                }
                 System.out.println("   [dof] remaining="
                         + com.ovo.sablestopnow.sketch.SketchDof.remainingDof(sk)
                         + " residual=" + String.format(Locale.ROOT, "%.3e",
@@ -115,6 +129,10 @@ public final class ModelDump {
             } catch (final Throwable t) {
                 System.out.println("   [dof] failed: " + t);
             }
+        }
+        if (System.getenv("MODEL_DUMP_SKETCH_ONLY") != null) {
+            System.out.println("[dump] sketch-only mode, stop here");
+            return;
         }
         final List<Solid> all = new ArrayList<>();
         final List<Solid> body = new ArrayList<>();

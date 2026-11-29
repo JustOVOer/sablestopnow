@@ -385,16 +385,41 @@ public final class SketchDof {
      * UI 应当退化成"无法判断"而不是照常标颜色。
      */
     public static double maxResidual(final Sketch sketch) {
+        double max = 0.0;
+        for (final double r : residualsAtCurrent(sketch)) {
+            max = Math.max(max, Math.abs(r));
+        }
+        return max;
+    }
+
+    /** 当前取值下的全部约束残差（行顺序 = 约束顺序 × 每条的残差行数）。 */
+    public static double[] residualsAtCurrent(final Sketch sketch) {
         final int n = sketch.variableCount();
         final double[] x = new double[n];
         for (int i = 0; i < n; i++) {
             x[i] = sketch.variable(i);
         }
-        double max = 0.0;
-        for (final double r : residuals(sketch, x)) {
-            max = Math.max(max, Math.abs(r));
+        return residuals(sketch, x);
+    }
+
+    /**
+     * 每条约束的**最大 |残差|**（长度 = 约束条数）—— 诊断"过定义"用：
+     * 一眼看出是哪条约束没被满足，而不是只知道整张图的最大残差。
+     */
+    public static double[] maxResidualPerConstraint(final Sketch sketch) {
+        final double[] all = residualsAtCurrent(sketch);
+        final double[] out = new double[sketch.constraints().size()];
+        int row = 0;
+        for (int i = 0; i < out.length; i++) {
+            final int rows = residualRows(sketch.constraints().get(i).kind());
+            double m = 0.0;
+            for (int k = 0; k < rows && row + k < all.length; k++) {
+                m = Math.max(m, Math.abs(all[row + k]));
+            }
+            out[i] = m;
+            row += rows;
         }
-        return max;
+        return out;
     }
 
     /** 矩阵的列数（取最长的一行，容忍非矩形输入）。 */

@@ -374,11 +374,27 @@ public final class SketchMode {
                 // 这是仿 SolidWorks 手感的关键一层 —— 不吸的话，玩家"看起来接上了"的两条线
                 // 实际差零点几格，之后一加约束就散开。
                 final double[] snapped = session.snap(uv.x, uv.y, pickTolerance);
+                // ★ 过定义拦截：这一笔会加"吸附即约束"，解完若不可满足，就把**这一笔
+                //   新加的约束**撤掉再解一次（几何留在画出的位置）。
+                //   实测：从固定线段的中点拉一条线、另一端点也落在该线段上，
+                //   吸附链会绕成"中点必须同时等于两个不同位置"的矛盾系统，
+                //   之后整张草图都报"约束互相矛盾"——而玩家只是画了条线。
+                //   宁可少一条自动约束（玩家可以手动补），也不要让草图进入坏状态。
+                final Sketch workingNow = session.working();
+                final int constraintsBefore = workingNow == null
+                        ? 0 : workingNow.constraints().size();
                 session.click(snapped[0], snapped[1]);
                 // 画完一个图元就求解一次：自动约束只是"画的时候吸附了一下"，
                 // 真正让几何满足约束的是求解器。不在这里解，约束就只是躺在数据里没生效。
                 if (session.pendingPoints().isEmpty()) {
                     solve();
+                    if (lastSolve != null && !lastSolve.ok() && workingNow != null
+                            && workingNow.constraints().size() > constraintsBefore) {
+                        while (workingNow.constraints().size() > constraintsBefore) {
+                            workingNow.removeConstraint(workingNow.constraints().size() - 1);
+                        }
+                        solve();
+                    }
                 }
                 return true;
             }

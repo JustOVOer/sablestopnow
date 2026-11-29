@@ -76,12 +76,7 @@ public final class SolidNetworking {
             }
             final Solid solid = SolidData.readSolid(this.solid);
             if (solid == null) {
-              com.ovo.sablestopnow.SablestopNow.LOGGER.info(
-                      "[srv] save recv id={} idx={} body={} sketch={} shape={}",
-                      solid.id().toString().substring(0, 8), solid.index(),
-                      solid.body().toString().substring(0, 8),
-                      solid.sketchId().toString().substring(0, 8),
-                      solid.shape().getClass().getSimpleName());
+                // ⚠ 这里不能再访问 solid.id()：solid 已经是 null 了（以前会直接 NPE）
                 com.ovo.sablestopnow.SablestopNow.LOGGER.warn(
                         "[solid-reject] solid-null (decode failed)");
                 return;
@@ -95,10 +90,18 @@ public final class SolidNetworking {
                         "[solid-reject] existing-mismatch body/sketch changed");
                 return;
             }
-            // 引用的草图必须存在，且与本实体属于同一个结构
-            final Sketch sketch = SketchData.get(level).all().get(solid.sketchId());
-            if (sketch == null || !sketch.body().equals(solid.body())) {
-                return;
+            // 引用的草图必须存在，且与本实体属于同一个结构。
+            // ⚠ 基准面/触发点**没有真草图**（用 body+index 派生的占位 id）⇒ 跳过这一检查，
+            //   否则它们会被这里**静默拒绝**（表现："点了完成，树里没出现、也没任何提示"）。
+            if (!(solid.shape() instanceof com.ovo.sablestopnow.sketch.Solid.Shape.Plane
+                    || solid.shape() instanceof com.ovo.sablestopnow.sketch.Solid.Shape.TriggerPoint)) {
+                final Sketch sketch = SketchData.get(level).all().get(solid.sketchId());
+                if (sketch == null || !sketch.body().equals(solid.body())) {
+                    com.ovo.sablestopnow.SablestopNow.LOGGER.warn(
+                            "[solid-reject] missing sketch id={}",
+                            solid.sketchId().toString().substring(0, 8));
+                    return;
+                }
             }
             data.put(solid);
               com.ovo.sablestopnow.SablestopNow.LOGGER.info(

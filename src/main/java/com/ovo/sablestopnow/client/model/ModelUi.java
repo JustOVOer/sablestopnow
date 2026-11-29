@@ -3753,10 +3753,10 @@ public final class ModelUi {
         }
         final com.ovo.sablestopnow.client.model.FeatureHover.Hit h =
                 com.ovo.sablestopnow.client.model.FeatureHover.get();
-        if (h == null || h.localCenter() == null || h.localNormal() == null) {
+        if (h == null || h.localHit() == null || h.localNormal() == null) {
             return; // 没有悬停面 ⇒ 保留上一次的预览（不移除，避免闪烁）
         }
-        final org.joml.Vector3d c = new org.joml.Vector3d(h.localCenter());
+        final org.joml.Vector3d c = new org.joml.Vector3d(h.localHit());
         final org.joml.Vector3d n = new org.joml.Vector3d(h.localNormal()).normalize();
         final java.util.List<com.ovo.sablestopnow.client.model.FeaturePreview.Seg> segs =
                 triggerSegs(c, n, triggerRadius.get());
@@ -3793,13 +3793,15 @@ public final class ModelUi {
         return segs;
     }
 
-    /** 点中模型表面：落下触发点（白色阶段）并让左栏显示功能/半径/创建。 */
+    /** 点中模型表面：落下触发点（白色阶段）并让左栏显示功能/半径；完成后用底部「完成」创建。 */
     public static boolean triggerPick(final com.ovo.sablestopnow.client.model.FeatureHover.Hit hit) {
-        if (hit == null || hit.localCenter() == null || hit.localNormal() == null) {
+        if (hit == null || hit.localHit() == null || hit.localNormal() == null) {
             return false;
         }
-        triggerPoint = new double[] {hit.localCenter().x, hit.localCenter().y,
-                hit.localCenter().z};
+        // ★ 用**射线命中点**（localHit），不是面质心（localCenter）——
+        //   用质心会让预览看起来"跟着面中心走"，而不是跟着鼠标。
+        triggerPoint = new double[] {hit.localHit().x, hit.localHit().y,
+                hit.localHit().z};
         triggerNormal = new double[] {hit.localNormal().x, hit.localNormal().y,
                 hit.localNormal().z};
         triggerBody = hit.body();
@@ -3853,10 +3855,28 @@ public final class ModelUi {
             lastLeftSignature = null;
         });
         body.add(radius);
+        // ★ 不在这里放"创建"按钮：和其它特征统一语义 —— 点底部「完成」创建。
         if (triggerPoint != null) {
-            body.add(new Button(Component.translatable("model.trigger.create"),
-                    ModelUi::createTriggerFeature).width(Widget.FILL));
+            body.add(new Label(Component.translatable("model.trigger.finish_hint"))
+                    .color(0xFF8FA0D8));
         }
+    }
+
+    /** 已落下（未创建）的触发点：给渲染用（编辑时画白色圆）。 */
+    public static double[] triggerPlacedPoint() {
+        return triggerPoint;
+    }
+
+    public static double[] triggerPlacedNormal() {
+        return triggerNormal;
+    }
+
+    public static java.util.UUID triggerPlacedBody() {
+        return triggerBody;
+    }
+
+    public static double triggerPlacedRadius() {
+        return triggerRadius.get();
     }
 
     /** 用当前落点创建触发点特征（服务端权威保存，成功后清状态）。 */
@@ -4261,6 +4281,9 @@ public final class ModelUi {
         }
         if (ModelTools.PLANE.equals(tool)) {
             return createPlaneFeature(planeDistance.get());
+        }
+        if (ModelTools.TRIGGER.equals(tool)) {
+            return createTriggerFeature();
         }
         return false;
     }
@@ -6157,7 +6180,8 @@ public final class ModelUi {
     private static boolean isFeatureCreateTool(final String tool) {
         return ModelTools.PLANE.equals(tool) || ModelTools.FILLET.equals(tool)
                 || ModelTools.MIRROR.equals(tool) || ModelTools.PATTERN.equals(tool)
-                || ModelTools.CLONE.equals(tool) || ModelTools.EXTRUDE.equals(tool);
+                || ModelTools.CLONE.equals(tool) || ModelTools.EXTRUDE.equals(tool)
+                || ModelTools.TRIGGER.equals(tool);
     }
 
     /** 文本编辑/贴图等其它“完成”动作的原始入口（供上面的分支复用）✓。 */

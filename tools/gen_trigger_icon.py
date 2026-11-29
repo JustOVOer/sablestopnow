@@ -16,24 +16,15 @@ def draw_frame(i: int) -> Image.Image:
     d = ImageDraw.Draw(img)
     c = SIZE * SS / 2.0
 
-    # 两圈相位错开的扩散环
-    for k in range(2):
-        phase = (i / FRAMES + k * 0.5) % 1.0
-        r = (6.0 + 13.0 * phase) * SS
-        alpha = int(255 * (1.0 - phase) ** 1.1)
-        if alpha <= 2:
-            continue
-        w = max(2, int(2.8 * SS * (1.0 - phase * 0.35)))
+    # 一个白色圆环：先快后慢地向外扩展（缓动 = phase^0.45），同时逐渐变淡
+    phase = i / FRAMES
+    ease = phase ** 0.45
+    r = (3.0 + 13.5 * ease) * SS
+    alpha = int(245 * (1.0 - phase) ** 0.9)
+    if alpha > 2:
+        w = max(2, int(2.6 * SS * (1.0 - phase * 0.45)))
         d.ellipse([c - r, c - r, c + r, c + r],
-                  outline=(255, 190, 30, alpha), width=w)
-
-    # 中心点（白）+ 黄色光晕
-    d.ellipse([c - 7 * SS, c - 7 * SS, c + 7 * SS, c + 7 * SS],
-              fill=(255, 208, 64, 60))
-    d.ellipse([c - 4.2 * SS, c - 4.2 * SS, c + 4.2 * SS, c + 4.2 * SS],
-              fill=(255, 255, 255, 255))
-    d.ellipse([c - 2.0 * SS, c - 2.0 * SS, c + 2.0 * SS, c + 2.0 * SS],
-              fill=(255, 214, 90, 255))
+                  outline=(255, 255, 255, alpha), width=w)
     return img.resize((SIZE, SIZE), Image.LANCZOS)
 
 

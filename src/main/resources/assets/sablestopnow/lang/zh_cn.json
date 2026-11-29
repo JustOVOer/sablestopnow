@@ -784,6 +784,7 @@
   "model.trigger.func.sit": "坐下",
   "model.trigger.radius": "触发半径",
   "model.trigger.create": "创建触发点",
+  "model.trigger.finish_hint": "点左下的\"完成\"创建",
   "model.trigger.cancel": "取消（清掉预览）",
   "model.trigger.hint_gaze": "视线穿过圆圈即可触发",
   "model.fillet.step1": "① 点棱（可连续点多条；曲线棱自动整条选中）",

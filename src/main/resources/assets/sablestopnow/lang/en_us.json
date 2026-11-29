@@ -784,6 +784,7 @@
   "model.trigger.func.sit": "Sit",
   "model.trigger.radius": "Trigger radius",
   "model.trigger.create": "Create trigger",
+  "model.trigger.finish_hint": "Press Done (bottom-left) to create",
   "model.trigger.cancel": "Cancel (clears preview)",
   "model.trigger.hint_gaze": "Look through the circle to trigger",
   "model.fillet.step1": "1) Click edges (several allowed; curves select as one chain)",

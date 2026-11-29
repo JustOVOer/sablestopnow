@@ -188,6 +188,26 @@ public final class TriggerClient {
             // 中心点：三向小十字
             drawCross(vc, pose, cam, rp, tp, 0.12, 1.0f, 1.0f, 1.0f, a);
         }
+        // 编辑时：**已落下但还没创建**的触发点也画白色圆
+        //（否则点击落下后画面上什么都没有，玩家会以为落点失败）
+        if (editing) {
+            final double[] pp = ModelUi.triggerPlacedPoint();
+            final double[] pn = ModelUi.triggerPlacedNormal();
+            final UUID pb = ModelUi.triggerPlacedBody();
+            if (pp != null && pn != null && pb != null) {
+                final ClientSubLevel sub = BoxPick.sub(level, pb);
+                if (sub != null && sub.renderPose() != null) {
+                    final Solid.Shape.TriggerPoint tmp = new Solid.Shape.TriggerPoint(
+                            pp[0], pp[1], pp[2], pn[0], pn[1], pn[2],
+                            ModelUi.triggerPlacedRadius(),
+                            Solid.Shape.TriggerPoint.ACTION_SIT, null, -1);
+                    drawCircle(vc, pose, cam, sub.renderPose(), tmp, tmp.radius(),
+                            1.0f, 1.0f, 1.0f, 230);
+                    drawCross(vc, pose, cam, sub.renderPose(), tmp, 0.12,
+                            1.0f, 1.0f, 1.0f, 230);
+                }
+            }
+        }
         buffers.endBatch(net.minecraft.client.renderer.RenderType.lines());
     }
 

@@ -170,13 +170,10 @@ public final class CsgMesh {
                 final double pz = v.pos().z();
                 final double u;
                 final double vv;
-                // 平面：世界格盒式投影（框线落在整数格线上）。
-                // 曲面（圆角带）：沿用从输入网格传回的参数 UV —— 圆角带通常比
-                //   贴图边框还窄，盒式投影会让它整条压进边框、变成一条灰带。
-                if (boxUv && !flat && !uvAllZero) {
-                    u = v.uv().x();
-                    vv = v.uv().y();
-                } else if (!boxUv && !uvAllZero) {
+                // 平面：世界格盒式投影（框线落在整数格线上，和相邻平面对齐）。
+                // 曲面（圆角带）：用从输入回传的参数 UV —— 圆角带比贴图边框还窄，
+                //   盒式投影会让它在每个整数格线上压出一条白带（实测）。
+                if (!uvAllZero && (boxUv ? !flat : true)) {
                     u = v.uv().x();
                     vv = v.uv().y();
                 } else if (axis == 0) {

@@ -138,9 +138,15 @@ public final class TriggerClient {
             boolean hitFace = false;
             List<double[]> faceSegs = List.of();
             if (tp.faceOn() && tp.sourceSolid() != null) {
-                final Features.Face face = faceOf(level, tp.sourceSolid(), tp.sourceFace());
+                final Features.Face face = faceOf(level, solid.body(), tp.sourceSolid(), tp.sourceFace(), tp);
+                if (FIRST_FACE_LOG.add(solid.id())) {
+                    SablestopNow.LOGGER.info("[trigger] face-mode trigger={} src={} faceId={} found={}",
+                            solid.index(), tp.sourceSolid(), tp.sourceFace(),
+                            face == null ? "null" : (face.triangles().size() + " tris/"
+                                    + (face.segments() == null ? 0 : face.segments().size()) + " segs"));
+                }
                 if (face != null) {
-                    final double tf = rayFace(eye, look, pose, face, reach);
+                    final double tf = rayFace(eye, look, pose, face, Math.max(reach, 32.0));
                     if (tf > 0.0) {
                         // 面命中和半径命中是**两个独立开关**：同时开时两个表现都要出
                         hitFace = true;
@@ -192,10 +198,77 @@ public final class TriggerClient {
 
     /** 面缓存：按"源实体 id"缓存（网格对象换了就重建）。 */
     private static final Map<UUID, Object[]> FACE_CACHE = new HashMap<>();
+    /** 诊断：每个触发点只提醒一次"面找不到"。 */
+    private static final java.util.Set<Integer> FACE_WARNED = new java.util.HashSet<>();
+    private static final java.util.Set<UUID> FIRST_FACE_LOG = new java.util.HashSet<>();
 
-    /** 取源实体上的某个面；找不到返回 null。 */
+    /**
+     * 取触发点所在的**面**（面内触发用）。
+     *
+     * <p>优先按存档里的 `sourceSolid + sourceFace` 找；找不到时**回退**到
+     * "在这个结构的所有面里找包含该点的那个面" —— 因为面 id 是每次重建算出来的，
+     * 上游网格一变就可能对不上（用户实测"面内触发没生效"）。
+     */
     @Nullable
-    private static Features.Face faceOf(final Level level, final UUID solidId, final int faceId) {
+    private static Features.Face faceOf(final Level level, final UUID bodyId,
+                                        final UUID solidId, final int faceId,
+                                        final Solid.Shape.TriggerPoint tp) {
+        final Vector3d p = new Vector3d(tp.ox(), tp.oy(), tp.oz());
+        // ① 精确 id（源实体 + 面 id）
+        if (solidId != null) {
+            final List<Features.Face> faces = facesOf(level, solidId);
+            for (final Features.Face f : faces) {
+                if (f.id() == faceId) {
+                    return f;
+                }
+            }
+        }
+        // ② 回退：同一结构里"包含这个点"的面（点就在面上 ⇒ 到三角形的距离≈0）
+        Features.Face best = null;
+        double bestArea = Double.MAX_VALUE;
+        for (final Solid.Placed placed : SolidClientState.placed(level)) {
+            if (!placed.solid().body().equals(bodyId)) {
+                continue;
+            }
+            if (solidId != null && !placed.solid().id().equals(solidId)) {
+                // 先只找源实体；源实体找不到再放开到整个结构
+                continue;
+            }
+            for (final Features.Face f : facesOf(level, placed.solid().id())) {
+                if (f.triangles().isEmpty() || pointFaceDistance(p, f) > 5.0e-3) {
+                    continue;
+                }
+                if (f.area() < bestArea) {
+                    bestArea = f.area();
+                    best = f;
+                }
+            }
+        }
+        if (best == null) {
+            for (final Solid.Placed placed : SolidClientState.placed(level)) {
+                if (!placed.solid().body().equals(bodyId)) {
+                    continue;
+                }
+                for (final Features.Face f : facesOf(level, placed.solid().id())) {
+                    if (f.triangles().isEmpty() || pointFaceDistance(p, f) > 5.0e-3) {
+                        continue;
+                    }
+                    if (f.area() < bestArea) {
+                        bestArea = f.area();
+                        best = f;
+                    }
+                }
+            }
+        }
+        if (best == null && FACE_WARNED.add(tp.hashCode())) {
+            SablestopNow.LOGGER.info("[trigger] face not found body={} solid={} face={}",
+                    bodyId, solidId, faceId);
+        }
+        return best;
+    }
+
+    /** 某个实体的面列表（带缓存，网格对象换了就重建）。 */
+    private static List<Features.Face> facesOf(final Level level, final UUID solidId) {
         for (final Solid.Placed placed : SolidClientState.placed(level)) {
             if (!placed.solid().id().equals(solidId)) {
                 continue;
@@ -209,13 +282,59 @@ public final class TriggerClient {
             }
             @SuppressWarnings("unchecked")
             final List<Features.Face> faces = (List<Features.Face>) entry[1];
-            for (final Features.Face f : faces) {
-                if (f.id() == faceId) {
-                    return f;
-                }
-            }
+            return faces;
         }
-        return null;
+        return List.of();
+    }
+
+    /** 点到面（三角形集合）的最近距离。 */
+    private static double pointFaceDistance(final Vector3d p, final Features.Face face) {
+        double best = Double.MAX_VALUE;
+        for (final Vector3d[] tri : face.triangles()) {
+            if (tri == null || tri.length < 3) {
+                continue;
+            }
+            best = Math.min(best, pointTriangleDistance(p, tri[0], tri[1], tri[2]));
+        }
+        return best == Double.MAX_VALUE ? -1.0 : best;
+    }
+
+    /** 点到三角形的最近距离（Ericson 5.1.5）。 */
+    private static double pointTriangleDistance(final Vector3d p, final Vector3d a,
+                                                final Vector3d b, final Vector3d c) {
+        final Vector3d ab = new Vector3d(b).sub(a);
+        final Vector3d ac = new Vector3d(c).sub(a);
+        final Vector3d ap = new Vector3d(p).sub(a);
+        final double d1 = ab.dot(ap);
+        final double d2 = ac.dot(ap);
+        if (d1 <= 0 && d2 <= 0) return ap.length();
+        final Vector3d bp = new Vector3d(p).sub(b);
+        final double d3 = ab.dot(bp);
+        final double d4 = ac.dot(bp);
+        if (d3 >= 0 && d4 <= d3) return bp.length();
+        final double vc = d1 * d4 - d3 * d2;
+        if (vc <= 0 && d1 >= 0 && d3 <= 0) {
+            final double v = d1 / (d1 - d3);
+            return new Vector3d(a).fma(v, ab).sub(p).length();
+        }
+        final Vector3d cp = new Vector3d(p).sub(c);
+        final double d5 = ab.dot(cp);
+        final double d6 = ac.dot(cp);
+        if (d6 >= 0 && d5 <= d6) return cp.length();
+        final double vb = d5 * d2 - d1 * d6;
+        if (vb <= 0 && d2 >= 0 && d6 <= 0) {
+            final double w = d2 / (d2 - d6);
+            return new Vector3d(a).fma(w, ac).sub(p).length();
+        }
+        final double va = d3 * d6 - d5 * d4;
+        if (va <= 0 && (d4 - d3) >= 0 && (d5 - d6) >= 0) {
+            final double w = (d4 - d3) / ((d4 - d3) + (d5 - d6));
+            return new Vector3d(b).fma(w, new Vector3d(c).sub(b)).sub(p).length();
+        }
+        final double denom = 1.0 / (va + vb + vc);
+        final double v = vb * denom;
+        final double w = vc * denom;
+        return new Vector3d(a).fma(v, ab).fma(w, ac).sub(p).length();
     }
 
     /** 射线打这个面：返回最近命中距离（>maxDist 或没打中返回 -1）。 */

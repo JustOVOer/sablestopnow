@@ -245,12 +245,10 @@ public final class TriggerClient {
             }
         }
         if (best == null) {
+            // 最后兜底：不限结构、容差放宽到 5cm（网格焊接/修复可能让点偏离几毫米~几厘米）
             for (final Solid.Placed placed : SolidClientState.placed(level)) {
-                if (!placed.solid().body().equals(bodyId)) {
-                    continue;
-                }
                 for (final Features.Face f : facesOf(level, placed.solid().id())) {
-                    if (f.triangles().isEmpty() || pointFaceDistance(p, f) > 5.0e-3) {
+                    if (f.triangles().isEmpty() || pointFaceDistance(p, f) > 5.0e-2) {
                         continue;
                     }
                     if (f.area() < bestArea) {
@@ -261,8 +259,36 @@ public final class TriggerClient {
             }
         }
         if (best == null && FACE_WARNED.add(tp.hashCode())) {
-            SablestopNow.LOGGER.info("[trigger] face not found body={} solid={} face={}",
-                    bodyId, solidId, faceId);
+            // 诊断：把"最近的面离这个点多远"打出来 —— 一眼区分是坐标空间对不上
+            //（距离几十/上万）还是只是容差太紧（距离 0.01~0.05）。
+            double minD = Double.MAX_VALUE;
+            String minSolid = "-";
+            int placedCount = 0;
+            int faceCount = 0;
+            for (final Solid.Placed placed : SolidClientState.placed(level)) {
+                if (!placed.solid().body().equals(bodyId)) {
+                    continue;
+                }
+                placedCount++;
+                for (final Features.Face f : facesOf(level, placed.solid().id())) {
+                    faceCount++;
+                    final double d = pointFaceDistance(p, f);
+                    if (d >= 0 && d < minD) {
+                        minD = d;
+                        minSolid = placed.solid().id().toString().substring(0, 8);
+                    }
+                }
+            }
+            SablestopNow.LOGGER.info(
+                    "[trigger] face not found body={} solid={} face={} point={}"
+                            + " placed={} faces={} minDist={} minSolid={}",
+                    bodyId, solidId, faceId,
+                    String.format(java.util.Locale.ROOT, "%.2f,%.2f,%.2f",
+                            p.x, p.y, p.z),
+                    placedCount, faceCount,
+                    minD == Double.MAX_VALUE ? "n/a"
+                            : String.format(java.util.Locale.ROOT, "%.5f", minD),
+                    minSolid);
         }
         return best;
     }

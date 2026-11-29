@@ -3650,6 +3650,61 @@ public final class ModelUi {
         return true;
     }
 
+    /**
+     * 基准面工具：点到**物理结构的方块面**（普通方块，不是本模组实体）⇒ 用该面当基准面。
+     *
+     * <p>以前只认 `FeatureHover`/`BoxPick`（都是本模组自己的实体），玩家想在结构的
+     * 方块面上建基准面时怎么点都没反应。这里走 Sable 的位姿感知方块射线，
+     * 命中点/法线按结构的 renderPose 换回**局部坐标**（和实体特征的坐标同一套）。
+     */
+    public static boolean planePickBlockFace() {
+        final net.minecraft.client.Minecraft mc = net.minecraft.client.Minecraft.getInstance();
+        if (mc == null || mc.level == null) {
+            return false;
+        }
+        final net.minecraft.world.phys.Vec3 from = ModelCamera.rayOrigin(mc);
+        final net.minecraft.world.phys.Vec3 dir = ModelCamera.rayDirection(mc);
+        if (from == null || dir == null) {
+            return false;
+        }
+        final net.minecraft.world.phys.BlockHitResult bh =
+                MateTargeting.raycastWorld(from, dir, 256.0);
+        if (bh == null || bh.getType() == net.minecraft.world.phys.HitResult.Type.MISS) {
+            return false;
+        }
+        final dev.ryanhcode.sable.sublevel.SubLevel body =
+                dev.ryanhcode.sable.Sable.HELPER.getContainingClient(bh.getLocation());
+        if (!(body instanceof final ClientSubLevel sub) || sub.isRemoved()
+                || sub.renderPose() == null) {
+            return false;
+        }
+        final net.minecraft.core.Direction face = bh.getDirection();
+        final net.minecraft.world.phys.Vec3 p = bh.getLocation();
+        final dev.ryanhcode.sable.companion.math.Pose3dc pose = sub.renderPose();
+        final org.joml.Vector3d local = pose.transformPositionInverse(
+                new org.joml.Vector3d(p.x, p.y, p.z), new org.joml.Vector3d());
+        final org.joml.Vector3d localN = new org.joml.Quaterniond(pose.orientation())
+                .conjugate()
+                .transform(new org.joml.Vector3d(face.getStepX(), face.getStepY(),
+                        face.getStepZ()));
+        if (localN.lengthSquared() < 1.0e-12) {
+            return false;
+        }
+        localN.normalize();
+        planeFaceOrigin = new double[] {local.x, local.y, local.z};
+        planeFaceNormal = new double[] {localN.x, localN.y, localN.z};
+        planeSourceSolid = sub.getUniqueId();
+        planeSolidId = null;
+        planeSourceFace = -1;
+        updatePlanePreview(planeDistance.get());
+        lastLeftSignature = null;
+        refreshLeftPanel();
+        com.ovo.sablestopnow.SablestopNow.LOGGER.info(
+                "[plane] picked via BLOCK FACE body={} face={} local={}",
+                sub.getUniqueId(), face, java.util.Arrays.toString(planeFaceOrigin));
+        return true;
+    }
+
     /** 预览：把"偏移后的平面"画成一个黄色方框 ✓（与渲染共用 Plane.corners ✓） */
     private static void updatePlanePreview(final double distance) {
         if (planeFaceOrigin == null || planeFaceNormal == null) {
@@ -5043,53 +5098,9 @@ public final class ModelUi {
           // ===== item 7/8/9/10：四个特征的**左栏完整面板** ✓ =====
           //   要点：一进入工具，左栏就把「要你做什么 / 已经选了哪些 / 参数 / 创建」全部摆出来 ✓
           //   （用户实测："应该一进入就在左侧显示完整的菜单，然后有专门的地方显示选了哪些东西，还有调整参数"）
-          // ★ 选中某个特征 ⇒ 左栏给"特征操作"（上移/下移/删除/贴图）✓
-          //   不依赖右栏树子行是否展开（用户实测："上移下移无反应"，多半是子行没展开/点不到）✓
-          final boolean featureToolNow = ModelTools.PLANE.equals(tool)
-                  || ModelTools.FILLET.equals(tool) || ModelTools.MIRROR.equals(tool)
-                  || ModelTools.PATTERN.equals(tool) || ModelTools.CLONE.equals(tool);
-          if (!featureToolNow && selectedSolidId != null && editingSolidId == null) {
-              final net.minecraft.client.Minecraft mc0 =
-                      net.minecraft.client.Minecraft.getInstance();
-              final net.minecraft.world.level.Level lv0 = mc0 == null ? null : mc0.level;
-              com.ovo.sablestopnow.sketch.Solid sel = null;
-              if (lv0 != null) {
-                  for (final com.ovo.sablestopnow.sketch.Solid sd
-                          : com.ovo.sablestopnow.sketch.SolidClientState.in(
-                                  lv0.dimension().location())) {
-                      if (sd.id().equals(selectedSolidId)) {
-                          sel = sd;
-                          break;
-                      }
-                  }
-              }
-              if (sel != null) {
-                  final com.ovo.sablestopnow.sketch.Solid target = sel;
-                  body.add(new Label(Component.literal(solidShortLabel(target)))
-                          .color(0xFFFFFFFF));
-                  body.add(new com.ovo.sablestopnow.client.gui.lib.Separator());
-                  body.add(new Button(Component.translatable("model.order.up"), () -> {
-                      featureAction("up", target);
-                      forceRefreshLeft();
-                  }).width(Widget.FILL));
-                  body.add(new Button(Component.translatable("model.order.down"), () -> {
-                      featureAction("down", target);
-                      forceRefreshLeft();
-                  }).width(Widget.FILL));
-                  body.add(new Button(Component.translatable("model.texture.open"), () -> {
-                      textureSolidId = target.id();
-                      textureScale.set(target.appearance().blocksPerTile());
-                      textureConnected.set(target.appearance().connected());
-                      forceRefreshLeft();
-                  }).width(Widget.FILL));
-                  body.add(new Button(Component.translatable("model.order.delete"), () -> {
-                      featureAction("del", target);
-                      selectedSolidId = null;
-                      forceRefreshLeft();
-                  }).width(Widget.FILL));
-                  return;
-              }
-          }
+          // ★ 已移除：选中实体后左栏弹出「上移/下移/贴图/删除」的旧方案。
+          //   它会在任何工具下抢占左栏（且一直占着），与树上每行的操作行重复；
+          //   现在的入口只在右侧树的行上。保留代码只会再犯同样的抢占问题。
           if (ModelTools.PLANE.equals(tool)) {              body.add(new Label(Component.translatable("model.tool.plane.hint")).color(0xFFCFD8FF));
               body.add(new com.ovo.sablestopnow.client.gui.lib.Separator());
               body.add(new Label(planeFaceOrigin == null

@@ -470,6 +470,13 @@ public final class Revolve {
         return new SolidMesh.Mesh(List.copyOf(verts), toIntArray(indices));
     }
 
+    /** 诊断：只有 -Dsablestopnow.debugManifold=true 时才打。 */
+    private static void diag(final String msg) {
+        if (Boolean.getBoolean("sablestopnow.debugManifold")) {
+            System.out.println("[revolve] " + msg);
+        }
+    }
+
     /**
      * 原生 Manifold CrossSection.revolve。返回网格坐标已经变换回草图轴所在的空间；
      * 失败返回 null（调用方回退旧的逐环旋转）。
@@ -488,12 +495,14 @@ public final class Revolve {
             }
             final SketchPlane plane = sketch.plane();
             if (plane == null) {
+                diag("manifold-revolve plane null");
                 return null;
             }
             final Vector3d origin = plane.toLocal(params.axisU(), params.axisV());
             final Vector3d dir = axisDirection(plane, params);
             Vector3d r0 = plane.normal().cross(dir, new Vector3d());
             if (r0.lengthSquared() < 1.0e-18) {
+                diag("manifold-revolve axis parallel to plane normal");
                 return null;
             }
             r0.normalize();
@@ -501,38 +510,52 @@ public final class Revolve {
                     SketchProfiles.findLoops(sketch,
                             SketchProfiles.DEFAULT_WELD_TOLERANCE,
                             SketchProfiles.Sampling.RENDER));
+            // ★ 整圈旋转：轮廓跨过轴（r<0）不是错误 —— 绕轴转满 360° 时，
+            //   (r<0, t) 和 (|r|, t) 扫出的是**同一个**回转体（只差起始相位）。
+            //   以前这里一见到 r<0 就返回 null，于是整圈切割退回旧路径：
+            //   旧路径的网格不是流形（开边 122），Manifold 差集全部失败，
+            //   最后用 csg.js 并集兜底 ⇒ 体积 1.5 倍、切漏（用户实测）。
+            //   整圈时取 |r|，让 Manifold 原生 revolve 直接生成流形切割体。
+            final boolean fullTurn = params.fullTurn();
             double sum = 0.0;
             for (final SketchProfiles.Region region : regions) {
                 for (final double[] p : region.outer().points()) {
-                    sum += new Vector3d(plane.toLocal(p[0], p[1])).sub(origin).dot(r0);
+                    final double r = new Vector3d(plane.toLocal(p[0], p[1]))
+                            .sub(origin).dot(r0);
+                    sum += fullTurn ? Math.abs(r) : r;
                 }
             }
-            if (Math.abs(sum) < 1.0e-12) {
+            if (!fullTurn && Math.abs(sum) < 1.0e-12) {
                 return null;
             }
-            final Vector3d radial = r0.mul(sum >= 0.0 ? 1.0 : -1.0, new Vector3d());
+            final Vector3d radial = fullTurn ? new Vector3d(r0)
+                    : r0.mul(sum >= 0.0 ? 1.0 : -1.0, new Vector3d());
             final List<double[]> contours = new ArrayList<>();
             for (final SketchProfiles.Region region : regions) {
                 if (!Extrude.extrudable(region)) {
                     continue;
                 }
                 if (!addRevolveContour(contours, region.outer().points(),
-                        plane, origin, dir, radial, true)) {
+                        plane, origin, dir, radial, true, fullTurn)) {
+                    diag("manifold-revolve outer contour rejected (full=" + fullTurn + ")");
                     return null;
                 }
                 for (final SketchProfiles.Profile hole : region.holes()) {
                     if (!addRevolveContour(contours, hole.points(),
-                            plane, origin, dir, radial, false)) {
+                            plane, origin, dir, radial, false, fullTurn)) {
+                        diag("manifold-revolve hole contour rejected");
                         return null;
                     }
                 }
             }
             if (contours.isEmpty()) {
+                diag("manifold-revolve no contours");
                 return null;
             }
             final SolidMesh.Mesh raw = (SolidMesh.Mesh) method.invoke(
                     null, contours, Math.max(8, steps), 360.0);
             if (raw == null || raw.isEmpty()) {
+                diag("manifold-revolve raw null/empty");
                 return null;
             }
             final Vector3d e2 = new Vector3d(dir).cross(radial, new Vector3d()).normalize();
@@ -547,6 +570,7 @@ public final class Revolve {
             }
             return new SolidMesh.Mesh(out, raw.indices());
         } catch (final Throwable t) {
+            diag("manifold-revolve threw: " + t);
             return null;
         }
     }
@@ -558,7 +582,8 @@ public final class Revolve {
                                              final Vector3d origin,
                                              final Vector3d dir,
                                              final Vector3d radial,
-                                             final boolean outer) {
+                                             final boolean outer,
+                                             final boolean fullTurn) {
         if (ring == null || ring.size() < 3) {
             return false;
         }
@@ -567,16 +592,26 @@ public final class Revolve {
             final Vector3d w = new Vector3d(plane.toLocal(p[0], p[1])).sub(origin);
             final double r = w.dot(radial);
             final double t = w.dot(dir);
-            if (r < -1.0e-6) {
-                return false; // 轮廓跨过轴：交给旧路径，不硬切
+            if (r < -1.0e-6 && !fullTurn) {
+                return false; // 部分角度：轮廓跨过轴 ⇒ 交给旧路径，不硬切
             }
-            pts.add(new double[] {Math.max(0.0, r), t});
+            // 整圈时 |r| 与 r 扫出同一个回转体（见 manifoldRevolve 注释）
+            pts.add(new double[] {Math.max(0.0, fullTurn ? Math.abs(r) : r), t});
         }
         final double area = signedArea(pts);
         if (outer != (area > 0.0)) {
             java.util.Collections.reverse(pts);
         }
-        out.addAll(pts);
+        // ★ 一个环必须打包成**一个扁平数组**（x0,y0,x1,y1,...）再加进 contours。
+        //   以前 out.addAll(pts) 把每个点当成一条"轮廓"，ManifoldBridge.revolve
+        //   收到的是长度 2 的数组 ⇒ "contour too short len=2" ⇒ 原生整圈旋转
+        //   一直失败、全部退回旧的逐环旋转（网格不是流形）⇒ 整圈切割切漏。
+        final double[] flat = new double[pts.size() * 2];
+        for (int i = 0; i < pts.size(); i++) {
+            flat[i * 2] = pts.get(i)[0];
+            flat[i * 2 + 1] = pts.get(i)[1];
+        }
+        out.add(flat);
         return true;
     }
 

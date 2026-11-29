@@ -524,7 +524,7 @@ public final class ModelInput {
                     com.ovo.sablestopnow.client.model.ModelUi.pickOnDemand();
             if (pf != null) {
                 com.ovo.sablestopnow.client.model.ModelUi.planePickFace(pf);
-            } else {
+            } else if (!com.ovo.sablestopnow.client.model.ModelUi.planePickBlockFace()) {
                 ModelMode.prompt("model.plane.pick_face");
             }
             return true;

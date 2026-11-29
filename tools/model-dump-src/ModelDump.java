@@ -62,6 +62,14 @@ public final class ModelDump {
             System.setProperty("sablestopnow.debugUv", "true");
             System.out.println("[dump] manifold UV transfer diagnostics ON");
         }
+        if (System.getenv("MODEL_DUMP_DEBUG_MANIFOLD") != null) {
+            System.setProperty("sablestopnow.debugManifold", "true");
+            System.out.println("[dump] manifold input diagnostics ON");
+        }
+        if (System.getenv("MODEL_DUMP_DUMP_HALF") != null) {
+            System.setProperty("sablestopnow.dumpHalf", "true");
+            System.out.println("[dump] dump revolve half bodies ON");
+        }
         final Path save = Path.of(args.length > 0 ? args[0] : "run/saves/New World (1)");
         final String bodyPrefix = args.length > 1 ? args[1] : "7a3d91b1";
         final Path solidsFile = save.resolve("data/sablestopnow_solids.dat");
@@ -83,6 +91,29 @@ public final class ModelDump {
             final Sketch sketch = SketchData.readSketch(sketchesTag.getCompound(i));
             if (sketch != null) {
                 sketches.put(sketch.id(), sketch);
+            }
+        }
+        // 草图诊断：约束表 + 自由度 + 残差（复现"过定义"用）
+        for (final Sketch sk : sketches.values()) {
+            System.out.println("[sketch] id=" + sk.id().toString().substring(0, 8)
+                    + " body=" + sk.body().toString().substring(0, 8)
+                    + " name=" + sk.name()
+                    + " entities=" + sk.entities().size()
+                    + " constraints=" + sk.constraints().size());
+            for (final Sketch.Constraint c : sk.constraints()) {
+                System.out.println("   con kind=" + c.kind() + " value="
+                        + String.format(Locale.ROOT, "%.6f", c.value())
+                        + " ops=" + java.util.Arrays.toString(c.operands()));
+            }
+            try {
+                System.out.println("   [dof] remaining="
+                        + com.ovo.sablestopnow.sketch.SketchDof.remainingDof(sk)
+                        + " residual=" + String.format(Locale.ROOT, "%.3e",
+                                com.ovo.sablestopnow.sketch.SketchDof.maxResidual(sk))
+                        + " redundant="
+                        + com.ovo.sablestopnow.sketch.SketchDof.hasRedundantConstraints(sk));
+            } catch (final Throwable t) {
+                System.out.println("   [dof] failed: " + t);
             }
         }
         final List<Solid> all = new ArrayList<>();

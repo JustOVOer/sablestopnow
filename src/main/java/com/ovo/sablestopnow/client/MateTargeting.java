@@ -167,6 +167,20 @@ public final class MateTargeting {
     }
 
     /**
+     * 任意起点的位姿感知方块射线（基准面工具用：模型模式的相机射线不是准星）。
+     *
+     * @return 命中的方块面；没打到返回 null
+     */
+    @Nullable
+    public static BlockHitResult raycastWorld(final Vec3 from, final Vec3 direction,
+                                              final double range) {
+        if (from == null || direction == null || direction.lengthSqr() < 1.0e-12) {
+            return null;
+        }
+        return clipRaw(from, from.add(direction.scale(range)));
+    }
+
+    /**
      * 一次位姿感知的方块射线（不看是不是结构，调用方自己判断）。
      *
      * <p>与现有 {@link #clip} 的区别：碰撞判定用 OUTLINE（看得见就能选），起点可以是任意位置。

@@ -1785,10 +1785,13 @@ public record Solid(UUID id, UUID body, UUID sketchId, int index, Solid.Shape sh
                                 + " tris=" + manifoldResult.indices().length / 3
                                 + " solid=" + solid.index());
                     } else if (f.revolve() != null && f.revolve().fullTurn()) {
-                        // ★ 双半切割体：整圈旋转体在轴上自交/非流形。
-                        //   拆成两个 180° 带端盖的半体，先 CSG 合并成完整
-                        //   切割体（合并消掉中间端盖），再对目标做差集。
-                        //   外形仍是连续曲面，没有棱柱化降质。
+                        // ★ 整圈旋转体在轴上自交/非流形，Manifold 不接受整圈网格。
+                        //   拆成两个 ~180° 带端盖的半体。旧做法是先把两半用 csg.js
+                        //   **并集**成一个切割体再减 —— 两半的端盖共面/微重叠时并集
+                        //   会得到体积 1.5 倍的坏壳，减出来就"切漏"（实测：
+                        //   半体 0.307、并集 0.947、结果多切 0.85）。
+                        //   现在对两个半体**依次**做 Manifold 差集：每次输入都是
+                        //   流形，半体的端盖由 Manifold 自己处理，不需要并集。
                         final Revolve.Params rp = f.revolve();
                         final Revolve.Params hp = new Revolve.Params(
                                 rp.axisU(), rp.axisV(), rp.dirU(), rp.dirV(),
@@ -1796,23 +1799,56 @@ public record Solid(UUID id, UUID body, UUID sketchId, int index, Solid.Shape sh
                         final SolidMesh.Mesh halfA = Revolve.mesh(f.sketch(), hp);
                         final SolidMesh.Mesh halfB = Revolve.rotateAroundAxis(
                                 halfA, f.sketch().plane(), hp, Math.toRadians(179.0));
-                        final List<Csg.Polygon> hA = CsgMesh.fromMesh(halfA, null);
-                        final List<Csg.Polygon> hB = CsgMesh.fromMesh(halfB, null);
-                        if (hA.isEmpty() || hB.isEmpty()) {
-                            continue;
+                        // 诊断：把半体写出来看它为什么不是流形（Manifold status=2）。
+                        if (Boolean.getBoolean("sablestopnow.dumpHalf") && halfA != null) {
+                            try {
+                                dumpObj("halfA_s" + solid.index(),
+                                        CsgMesh.fromMesh(halfA, null));
+                                dumpObj("halfB_s" + solid.index(),
+                                        CsgMesh.fromMesh(halfB, null));
+                            } catch (final Throwable ignored) {
+                            }
                         }
-                        final List<Csg.Polygon> cutterUnion = ensureOutward(
-                                Csg.union(copyPolys(hA), copyPolys(hB)));
-                        chosen = Csg.subtract(new ArrayList<>(acc),
-                                copyPolys(cutterUnion));
-                        trace("[csg] half-union targetVol="
-                                + String.format(java.util.Locale.ROOT, "%.6f", targetVol)
-                                + " halfAVol=" + String.format(java.util.Locale.ROOT,
-                                        "%.6f", Math.abs(polysVolume(hA)))
-                                + " cutterVol=" + String.format(java.util.Locale.ROOT,
-                                        "%.6f", Math.abs(polysVolume(cutterUnion)))
-                                + " resultVol=" + String.format(java.util.Locale.ROOT,
-                                        "%.6f", Math.abs(polysVolume(chosen))));
+                        SolidMesh.Mesh seq = targetMesh;
+                        boolean seqOk = halfA != null && halfB != null;
+                        if (seqOk) {
+                            for (final SolidMesh.Mesh half : new SolidMesh.Mesh[] {halfA, halfB}) {
+                                final SolidMesh.Mesh r = half.isEmpty() ? null
+                                        : manifoldDifference(seq, half);
+                                if (r == null || r.isEmpty()) {
+                                    seqOk = false;
+                                    break;
+                                }
+                                seq = r;
+                            }
+                        }
+                        if (seqOk) {
+                            chosen = ensureOutward(CsgMesh.fromMesh(seq, null));
+                            trace("[csg] half-seq targetVol="
+                                    + String.format(java.util.Locale.ROOT, "%.6f", targetVol)
+                                    + " tris=" + seq.indices().length / 3
+                                    + " resultVol=" + String.format(java.util.Locale.ROOT,
+                                            "%.6f", Math.abs(polysVolume(chosen))));
+                        } else {
+                            // 兜底：Manifold 对半体也失败 ⇒ 退回旧的并集减。
+                            final List<Csg.Polygon> hA = CsgMesh.fromMesh(halfA, null);
+                            final List<Csg.Polygon> hB = CsgMesh.fromMesh(halfB, null);
+                            if (hA.isEmpty() || hB.isEmpty()) {
+                                continue;
+                            }
+                            final List<Csg.Polygon> cutterUnion = ensureOutward(
+                                    Csg.union(copyPolys(hA), copyPolys(hB)));
+                            chosen = Csg.subtract(new ArrayList<>(acc),
+                                    copyPolys(cutterUnion));
+                            trace("[csg] half-union targetVol="
+                                    + String.format(java.util.Locale.ROOT, "%.6f", targetVol)
+                                    + " halfAVol=" + String.format(java.util.Locale.ROOT,
+                                            "%.6f", Math.abs(polysVolume(hA)))
+                                    + " cutterVol=" + String.format(java.util.Locale.ROOT,
+                                            "%.6f", Math.abs(polysVolume(cutterUnion)))
+                                    + " resultVol=" + String.format(java.util.Locale.ROOT,
+                                            "%.6f", Math.abs(polysVolume(chosen))));
+                        }
                     } else if (f.revolve() != null) {
                         // ★ 先把目标/切割体平移到包围盒中心附近再算。
                         //   模型局部坐标在 2e7 附近，BSP 的平面 w/分割在这么大坐标下

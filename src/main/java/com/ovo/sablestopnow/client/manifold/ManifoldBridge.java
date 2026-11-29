@@ -138,11 +138,26 @@ public final class ManifoldBridge {
             Pointer mA = c.manifold_of_meshgl64(mem(keep, manSize), amMesh);
             Pointer mB = c.manifold_of_meshgl64(mem(keep, manSize), bmMesh);
             if (mA == null || mB == null || c.manifold_status(mA) != 0
-                    || c.manifold_status(mB) != 0) return null;
+                    || c.manifold_status(mB) != 0) {
+                if (Boolean.getBoolean("sablestopnow.debugManifold")) {
+                    System.out.println("[manifold] reject input: statusA="
+                            + (mA == null ? "null" : c.manifold_status(mA))
+                            + " statusB=" + (mB == null ? "null" : c.manifold_status(mB))
+                            + " trisA=" + (a.indices().length / 3)
+                            + " trisB=" + (b.indices().length / 3));
+                }
+                return null;
+            }
             manifolds.add(mA);
             manifolds.add(mB);
             Pointer result = c.manifold_difference(mem(keep, manSize), mA, mB);
-            if (result == null || c.manifold_status(result) != 0) return null;
+            if (result == null || c.manifold_status(result) != 0) {
+                if (Boolean.getBoolean("sablestopnow.debugManifold")) {
+                    System.out.println("[manifold] reject difference: status="
+                            + (result == null ? "null" : c.manifold_status(result)));
+                }
+                return null;
+            }
             manifolds.add(result);
             // 去掉切面边缘 < 2e-3 的残片/短边，不改动正常曲面。
             Pointer simplified = c.manifold_simplify(mem(keep, manSize), result, 5.0e-4);
@@ -201,13 +216,18 @@ public final class ManifoldBridge {
             List<Pointer> simplePtrs = new ArrayList<>();
             for (final double[] contour : contours) {
                 if (contour == null || contour.length < 6) {
+                    System.out.println("[manifold] revolve: contour too short len="
+                            + (contour == null ? "null" : contour.length));
                     return null;
                 }
                 final int n = contour.length / 2;
                 Memory vec = mem(keep, (long) n * 16);
                 vec.write(0, contour, 0, n * 2);
                 Pointer sp = c.manifold_simple_polygon(mem(keep, simpleSize), vec, n);
-                if (sp == null) return null;
+                if (sp == null) {
+                    System.out.println("[manifold] revolve: simple_polygon null n=" + n);
+                    return null;
+                }
                 simple.add(sp);
                 simplePtrs.add(sp);
             }
@@ -217,16 +237,25 @@ public final class ManifoldBridge {
                 ptrArray.setPointer((long) i * Native.POINTER_SIZE, ptrs[i]);
             }
             Pointer polys = c.manifold_polygons(mem(keep, polygonsSize), ptrs, ptrs.length);
-            if (polys == null) return null;
+            if (polys == null) {
+                System.out.println("[manifold] revolve: polygons null count=" + ptrs.length);
+                return null;
+            }
             polygons.add(polys);
             // POSITIVE = 2；先用 CrossSection 做一次规范化，保证孔/外圈填充分正确。
             Pointer cs = c.manifold_cross_section_of_polygons(
                     mem(keep, crossSize), polys, 2);
-            if (cs == null) return null;
+            if (cs == null) {
+                System.out.println("[manifold] revolve: cross_section null");
+                return null;
+            }
             crossSections.add(cs);
             Pointer norm = c.manifold_cross_section_to_polygons(
                     mem(keep, polygonsSize), cs);
-            if (norm == null) return null;
+            if (norm == null) {
+                System.out.println("[manifold] revolve: cross_section_to_polygons null");
+                return null;
+            }
             polygons.add(norm);
             Pointer result = c.manifold_revolve(
                     mem(keep, manSize), norm, Math.max(8, segments), degrees);

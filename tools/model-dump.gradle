@@ -30,6 +30,11 @@ allprojects { p ->
                 classpath = p.sourceSets.main.runtimeClasspath
                 mainClass = 'SmoothNormalProbe'
             }
+            p.tasks.register('probeSlender', JavaExec) {
+                dependsOn p.tasks.named('classes')
+                classpath = p.sourceSets.main.runtimeClasspath
+                mainClass = 'SlendernessProbe'
+            }
         }
     }
 }

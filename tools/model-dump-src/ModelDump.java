@@ -345,6 +345,34 @@ public final class ModelDump {
                     new ArrayList<>(g.faces());
             printFragments(solidId, fs);
             fs.sort((a, b) -> Double.compare(b.area(), a.area()));
+            // 面分组摘要：圆角带并得起来 ⇒ 少量大 CURVED 面；并不起来 ⇒ 很多小 CURVED 面
+            int planarN = 0;
+            int curvedN = 0;
+            double curvedArea = 0.0;
+            for (final com.ovo.sablestopnow.sketch.Features.Face f : fs) {
+                if (f.kind() == com.ovo.sablestopnow.sketch.Features.Kind.CURVED) {
+                    curvedN++;
+                    curvedArea += f.area();
+                } else {
+                    planarN++;
+                }
+            }
+            System.out.println(String.format(Locale.ROOT,
+                    "[faces] solid=%s planar=%d curved=%d curvedArea=%.3f",
+                    solidId.toString().substring(0, 8), planarN, curvedN, curvedArea));
+            int shownCurved = 0;
+            for (final com.ovo.sablestopnow.sketch.Features.Face f : fs) {
+                if (f.kind() != com.ovo.sablestopnow.sketch.Features.Kind.CURVED) {
+                    continue;
+                }
+                if (shownCurved++ >= 6) {
+                    break;
+                }
+                System.out.println(String.format(Locale.ROOT,
+                        "[faces-curved] solid=%s tris=%d area=%.3f segs=%d",
+                        solidId.toString().substring(0, 8), f.triangles().size(),
+                        f.area(), f.segments() == null ? -1 : f.segments().size()));
+            }
             final double wpp = 0.03465;
             int shown = 0;
             for (final com.ovo.sablestopnow.sketch.Features.Face f : fs) {

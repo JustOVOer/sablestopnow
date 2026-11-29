@@ -238,21 +238,31 @@ public final class Features {
         if (a.normal().dot(b.normal()) < SMOOTH_COS) {
             return false;
         }
-        // ★ 只要有一块与某个普通大面严格共面，它就只能和**同一个普通面**合并。
-        //   普通面的碎片法线 = 大面法线，而圆角小面相对大面有半个分段角 ⇒ 不会误并。
-        if (dominantA != -1 || dominantB != -1) {
-            if (dominantA != dominantB) {
-                return false;
-            }
-        }
         final double minArea = Math.min(a.area(), b.area());
         final double maxArea = Math.max(a.area(), b.area());
         if (minArea < 1.0e-9 || maxArea / minArea > SMOOTH_MAX_AREA_RATIO) {
             return false;
         }
         final boolean small = a.area() < SMOOTH_SMALL_AREA && b.area() < SMOOTH_SMALL_AREA;
+        // ★ 细长程度用**旋转不变**的 PCA（见 slenderness）：旧的世界轴包围跨度
+        //   会把 45° 的同一根细条算成 ≈1 ⇒「同半径圆角，有的合并、有的不合并」。
         final boolean thin = aspectA >= SMOOTH_MIN_ASPECT && aspectB >= SMOOTH_MIN_ASPECT;
-        return small || thin;
+        // ★ 窄条：圆角带的一条可能**很短**（短棱）⇒ 长宽比不够、面积又超过 small 阈值，
+        //   但它在短方向上的等效宽度很小（≈ 弧长/分段数）。用"宽度"判据补上这一档。
+        final double wa = aspectA > 1.0e-9 ? Math.sqrt(Math.max(0.0, a.area()) / aspectA) : 0.0;
+        final double wb = aspectB > 1.0e-9 ? Math.sqrt(Math.max(0.0, b.area()) / aspectB) : 0.0;
+        final boolean narrow = wa > 0.0 && wb > 0.0
+                && Math.min(wa, wb) < SMOOTH_NARROW_WIDTH;
+        if (!small && !thin && !narrow) {
+            return false;
+        }
+        // ★ 细长条**不受**「主导平面」限制：圆角带最外的一条三角形可能正好与大平面
+        //   共面（切点处法线完全相同）⇒ 旧规则会在这里把整条带切断、并不起来。
+        //   小面（squarish）仍然要求同主导平面，防止把大平面碎片吞进曲面。
+        if (!thin && (dominantA != -1 || dominantB != -1) && dominantA != dominantB) {
+            return false;
+        }
+        return true;
     }
 
     /** 法线与某个"普通大面"严格共面时返回其下标；否则 -1。 */
@@ -265,12 +275,104 @@ public final class Features {
         return -1;
     }
 
+    /**
+     * 面的**细长程度**（与朝向无关）：面内两个主方向的标准差之比。
+     *
+     * <p>矩形 {@code w×l} ⇒ ≈ {@code l/w}；正方形 ⇒ 1。
+     *
+     * <p>⚠ 旧实现用**世界轴对齐的 u/v 跨度**（{@link #extents}）：同一根细条
+     * 转 45° 后两个方向的包围跨度都变成 {@code (l+w)/√2}，比值 → 1，
+     * 于是「同半径圆角，棱的方向不同，有的合并、有的不合并」（用户实测）。
+     * 这里改成对顶点做**面积加权的 PCA**，旋转不变。
+     */
+    public static double slenderness(final Face face) {
+        if (face == null || face.normal() == null || face.triangles().isEmpty()) {
+            return 0.0;
+        }
+        final Vector3d n = new Vector3d(face.normal()).normalize();
+        if (n.lengthSquared() < 1.0e-18) {
+            return 0.0;
+        }
+        Vector3d u = Math.abs(n.y) > 0.9 ? new Vector3d(1, 0, 0) : new Vector3d(0, 1, 0);
+        u = n.cross(u, new Vector3d());
+        if (u.lengthSquared() < 1.0e-18) {
+            u = n.cross(new Vector3d(1, 0, 0), new Vector3d());
+        }
+        if (u.lengthSquared() < 1.0e-18) {
+            return 0.0;
+        }
+        u.normalize();
+        final Vector3d v = n.cross(u, new Vector3d()).normalize();
+        // 面积加权的一阶/二阶矩：用**三角形均匀密度的解析积分**（不是顶点取样，
+        // 顶点取样会让对角线顶点被重复计入，正方形会算成 √2）。
+        double areaSum = 0.0;
+        double mx = 0.0;
+        double my = 0.0;
+        double mxx = 0.0;
+        double myy = 0.0;
+        double mxy = 0.0;
+        for (final Vector3d[] tri : face.triangles()) {
+            if (tri == null || tri.length < 3) {
+                continue;
+            }
+            final double ax = tri[0].dot(u);
+            final double ay = tri[0].dot(v);
+            final double bx = tri[1].dot(u);
+            final double by = tri[1].dot(v);
+            final double cx = tri[2].dot(u);
+            final double cy = tri[2].dot(v);
+            final double a = Math.max(0.0,
+                    (bx - ax) * (cy - ay) - (cx - ax) * (by - ay)) * 0.5;
+            if (a <= 1.0e-14) {
+                continue;
+            }
+            areaSum += a;
+            mx += a * (ax + bx + cx) / 3.0;
+            my += a * (ay + by + cy) / 3.0;
+            mxx += a * (ax * ax + bx * bx + cx * cx
+                    + ax * bx + bx * cx + cx * ax) / 6.0;
+            myy += a * (ay * ay + by * by + cy * cy
+                    + ay * by + by * cy + cy * ay) / 6.0;
+            mxy += a * (2.0 * (ax * ay + bx * by + cx * cy)
+                    + ax * by + ay * bx + bx * cy + by * cx + cx * ay + cy * ax) / 12.0;
+        }
+        if (areaSum <= 1.0e-14) {
+            return 0.0;
+        }
+        final double mu = mx / areaSum;
+        final double mv = my / areaSum;
+        final double suu = mxx / areaSum - mu * mu;
+        final double svv = myy / areaSum - mv * mv;
+        final double suv = mxy / areaSum - mu * mv;
+        // 主方差：λ = (suu+svv)/2 ± sqrt(((suu-svv)/2)² + suv²)
+        final double half = (suu + svv) * 0.5;
+        final double d = Math.sqrt(Math.max(0.0,
+                (suu - svv) * 0.5 * (suu - svv) * 0.5 + suv * suv));
+        final double lMax = half + d;
+        final double lMin = half - d;
+        if (lMin <= 1.0e-14) {
+            return lMax <= 1.0e-14 ? 0.0 : 1.0e6; // 完全退化成一条线
+        }
+        return Math.sqrt(lMax / lMin);
+    }
+
     /** 面的两个最大平面跨度之比（长条 ≫ 1，方块 ≈ 1）。 */
     private static double aspect(final Face face) {
-        final double[] ext = extents(face);
-        final double lo = Math.min(ext[0], ext[1]);
-        final double hi = Math.max(ext[0], ext[1]);
-        return lo < 1.0e-9 ? 0.0 : hi / lo;
+        return slenderness(face);
+    }
+
+    /**
+     * 面在**短方向**上的等效宽度（矩形 {@code w×l} 正好给出 {@code w}）。
+     *
+     * <p>用来判断"这是圆角带的一条窄条吗" —— 比面积阈值可靠：圆角条带可能很长
+     * （长棱），面积不小，但它**窄**；大平面的等效宽度是整块面的尺寸。
+     */
+    public static double minorWidth(final Face face) {
+        final double s = slenderness(face);
+        if (s <= 1.0e-9) {
+            return 0.0;
+        }
+        return Math.sqrt(Math.max(0.0, face.area()) / s);
     }
 
     /** 面在其平面内的两个方向的跨度 ✓。 */
@@ -355,6 +457,14 @@ public final class Features {
     private static final double SMOOTH_SMALL_AREA = 0.35;
     /** 长条判据：面内两个跨度的比值 ≥ 2 视为"窄条"（圆角/圆柱条带）。 */
     private static final double SMOOTH_MIN_ASPECT = 2.0;
+    /**
+     * 窄条判据：面在短方向上的**等效宽度**小于它（格）就算窄条。
+     *
+     * <p>补的是「短棱上的圆角」：条带很短时长度/宽度 &lt; 2、面积又超过
+     * {@link #SMOOTH_SMALL_AREA}，按旧的"长宽比或小面积"都会被拒 ⇒ 并不起来。
+     * 圆角带一条的宽度 ≈ 弧长 / 分段数，通常 0.02~0.1 格。
+     */
+    private static final double SMOOTH_NARROW_WIDTH = 0.12;
     /** 面积比上限：避免小圆角条带吞并大平面。 */
     private static final double SMOOTH_MAX_AREA_RATIO = 8.0;
     /**

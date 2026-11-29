@@ -122,13 +122,22 @@ public final class TriggerClient {
         }
         if (best == null) {
             activeId = null;
-            return;
-        }
-        if (!best.equals(activeId)) {
+        } else if (!best.equals(activeId)) {
             activeId = best;
             activeSince = System.currentTimeMillis();
         }
+        // 右键：命中触发点 ⇒ 请求服务端执行它的功能（坐下）。
+        // 边沿检测（按下那一帧发一次），且编辑模式/打开界面时不触发。
+        final boolean useDown = mc.options.keyUse.isDown();
+        final boolean useEdge = useDown && !useWasDown;
+        useWasDown = useDown;
+        if (useEdge && activeId != null && mc.screen == null && !ModelMode.isOn()) {
+            com.ovo.sablestopnow.network.TriggerNetworking.send(activeId);
+        }
     }
+
+    /** 上一帧右键是否按下（边沿检测用）。 */
+    private static boolean useWasDown;
 
     private static Vec3 toWorld(final Pose3dc pose, final double x, final double y,
                                 final double z) {

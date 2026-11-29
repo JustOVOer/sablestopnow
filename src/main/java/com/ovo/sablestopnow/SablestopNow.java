@@ -5,6 +5,7 @@ import net.minecraft.server.level.ServerLevel;
 import net.neoforged.fml.ModContainer;
 import net.neoforged.fml.common.Mod;
 import net.neoforged.fml.config.ModConfig;
+import net.neoforged.bus.api.IEventBus;
 import net.neoforged.neoforge.common.NeoForge;
 import net.neoforged.neoforge.event.RegisterCommandsEvent;
 import org.apache.logging.log4j.LogManager;
@@ -27,7 +28,7 @@ public class SablestopNow {
     private static List<ForceRecord> displayRecords = new ArrayList<>();
     private static boolean hasNewForces = false;  // 标记上一次 finalizeTick 是否有新力
 
-    public SablestopNow(ModContainer container) {
+    public SablestopNow(IEventBus modEventBus, ModContainer container) {
         container.registerConfig(
                 ModConfig.Type.COMMON,
                 SablestopNowConfig.SPEC,
@@ -46,6 +47,9 @@ public class SablestopNow {
         // 2D 草图（SolidWorks 式建模的第一层）：服务端权威、按维度全量同步
         com.ovo.sablestopnow.network.SketchNetworking.init();
         com.ovo.sablestopnow.network.SolidNetworking.init();
+        // 功能触发点：座位实体 + 右键包（坐下）
+        com.ovo.sablestopnow.entity.SeatEntity.register(modEventBus);
+        com.ovo.sablestopnow.network.TriggerNetworking.init();
         // 体素碰撞体实验的触发包（验证类功能，挂在 debug 标签页下）
         com.ovo.sablestopnow.network.VoxelColliderTestNetworking.init();
         // 模组列表里的“配置”按钮 → 本模组的自定义设置界面（仅客户端）

@@ -2524,6 +2524,50 @@ public record Solid(UUID id, UUID body, UUID sketchId, int index, Solid.Shape sh
         return out;
     }
 
+    /**
+     * 三角面 → CSG 多边形，**每个三角形自带 3 组 UV**（{@code tris[i]} ↔ {@code uvs[i]}）。
+     *
+     * <p>用于圆角扫掠体：UV 是沿棱/沿截面的弧长（见 {@code FilletCutter.sweepUv}），
+     * 不能用"沿一个固定方向投影"——弧形棱上那个投影会先增后减，孔里贴图会被拉爆。
+     *
+     * @param uvs 每个元素是 {@code {u0,v0,u1,v1,u2,v2}}；缺少/过短时按 0 处理
+     */
+    public static java.util.List<Csg.Polygon> triPolys(final java.util.List<Vector3d[]> tris,
+                                                       final java.util.List<double[]> uvs) {
+        final java.util.List<Csg.Polygon> out = new ArrayList<>();
+        for (int ti = 0; ti < tris.size(); ti++) {
+            final Vector3d[] t = tris.get(ti);
+            if (t == null || t.length < 3) {
+                continue;
+            }
+            final Vector3d n = new Vector3d(t[1]).sub(t[0])
+                    .cross(new Vector3d(t[2]).sub(t[0]));
+            if (n.lengthSquared() < 1.0e-14) {
+                continue;
+            }
+            n.normalize();
+            final Csg.Plane plane = Csg.Plane.fromPoints(
+                    new Csg.V3(t[0].x, t[0].y, t[0].z),
+                    new Csg.V3(t[1].x, t[1].y, t[1].z),
+                    new Csg.V3(t[2].x, t[2].y, t[2].z));
+            if (plane == null) {
+                continue;
+            }
+            final double[] uv = ti < uvs.size() ? uvs.get(ti) : null;
+            final boolean hasUv = uv != null && uv.length >= 6;
+            final java.util.List<Csg.Vertex> vs = new ArrayList<>(3);
+            for (int k = 0; k < 3; k++) {
+                final Vector3d q = t[k];
+                final double uu = hasUv ? uv[k * 2] : 0.0;
+                final double vv = hasUv ? uv[k * 2 + 1] : 0.0;
+                vs.add(new Csg.Vertex(new Csg.V3(q.x, q.y, q.z),
+                        new Csg.V3(n.x, n.y, n.z), new Csg.V3(uu, vv, 0)));
+            }
+            out.add(new Csg.Polygon(vs, plane));
+        }
+        return out;
+    }
+
 
     /**
      * 把圆角切割体也作用到**镜像/阵列产出的网格**上 ✓
@@ -2865,14 +2909,15 @@ public record Solid(UUID id, UUID body, UUID sketchId, int index, Solid.Shape sh
                 final int q2i = FilletCutter.sweepQ2(cap,
                         new Vector3d(e0[9], e0[10], e0[11]),
                         new Vector3d(e0[3] - e0[0], e0[4] - e0[1], e0[5] - e0[2]), q2i0);
-                final List<Vector3d[]> tris = FilletCutter.sweep(pts, cap, radii, q1i, q2i);
+                // ★ 圆角带的 UV 必须按**路径弧长 / 截面弧长**给：沿固定方向投影
+                //   在弧形棱（圆孔、贝塞尔孔）上会先增后减，孔里的贴图被极度拉伸。
+                final FilletCutter.SweepUv sw = FilletCutter.sweepUv(pts, cap, radii, q1i, q2i);
+                final List<Vector3d[]> tris = sw.triangles();
                 if (tris == null || tris.isEmpty()) {
                     log.append(" [f").append(index).append(":sweep-empty]");
                     continue;
                 }
-                final Vector3d axisU = new Vector3d(eMid[3] - eMid[0],
-                        eMid[4] - eMid[1], eMid[5] - eMid[2]).normalize();
-                wedge = ensureOutward(triPolys(tris, axisU, cap));
+                wedge = ensureOutward(triPolys(tris, sw.uvs()));
             } else {
                 final double[] e1 = edges.get(rg[0]);
                 final Vector3d a = new Vector3d(e1[0], e1[1], e1[2]);

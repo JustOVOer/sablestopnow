@@ -529,6 +529,196 @@ public final class FilletCutter {
         return out;
     }
 
+    /** 扫掠结果 + 每个三角形三个顶点的 UV（方块量纲）。 */
+    public record SweepUv(List<Vector3d[]> triangles, List<double[]> uvs) {
+    }
+
+    /**
+     * 与 {@link #sweep} 同几何，但**同时给出正确的 UV**。
+     *
+     * <p>圆角带不能用"沿一个固定方向的投影"当 UV：弧形棱（圆孔/贝塞尔孔）上
+     * 那个投影会先增大再减小，贴图在孔里被极度拉伸/翻折（用户实测）。
+     * 这里按扫掠的**路径弧长**做 u、按**截面弧长**做 v：
+     * <ul>
+     *   <li>u = 该关节沿棱的累计弧长（圆孔上就是绕一圈的弧长）；</li>
+     *   <li>v = 截面从角点开始的弧长（0..πr/2）。</li>
+     * </ul>
+     * 再各加 0.5 格：圆角带本身比贴图边框窄，从 0 起算会整条落在贴图灰边上。
+     */
+    public static SweepUv sweepUv(final List<Vector3d> points, final Vector3dc cap,
+                                  final double[] radii, final int q1, final int q2) {
+        final List<Vector3d[]> out = new ArrayList<>();
+        final List<double[]> uvs = new ArrayList<>();
+        if (points == null || points.size() < 2 || radii == null
+                || radii.length != points.size()) {
+            return new SweepUv(out, uvs);
+        }
+        final Vector3d n = new Vector3d(cap);
+        if (n.lengthSquared() < 1.0e-9) {
+            return new SweepUv(out, uvs);
+        }
+        n.normalize();
+        final List<Vector3d> pts = new ArrayList<>();
+        final List<Double> rs = new ArrayList<>();
+        for (int i = 0; i < points.size(); i++) {
+            final Vector3d p = points.get(i);
+            if (radii[i] <= 1.0e-6) {
+                return new SweepUv(out, uvs);
+            }
+            if (!pts.isEmpty() && pts.get(pts.size() - 1).distanceSquared(p) < 1.0e-12) {
+                continue;
+            }
+            pts.add(new Vector3d(p));
+            rs.add(radii[i]);
+        }
+        if (pts.size() < 2) {
+            return new SweepUv(out, uvs);
+        }
+        final boolean closed = pts.size() > 2
+                && pts.get(0).distanceSquared(pts.get(pts.size() - 1)) < 1.0e-10;
+        if (closed) {
+            pts.remove(pts.size() - 1);
+            rs.remove(rs.size() - 1);
+        }
+        final int m = pts.size();
+        if (m < 2) {
+            return new SweepUv(out, uvs);
+        }
+        final Vector3d[] tan = new Vector3d[m];
+        for (int i = 0; i < m; i++) {
+            final boolean first = i == 0;
+            final boolean last = i == m - 1;
+            final Vector3d prev = closed ? pts.get((i - 1 + m) % m)
+                    : (first ? pts.get(0) : pts.get(i - 1));
+            final Vector3d next = closed ? pts.get((i + 1) % m)
+                    : (last ? pts.get(m - 1) : pts.get(i + 1));
+            final Vector3d t = new Vector3d(next).sub(prev);
+            if (t.lengthSquared() < 1.0e-12) {
+                if (first) {
+                    t.set(new Vector3d(pts.get(1)).sub(pts.get(0)));
+                } else {
+                    t.set(new Vector3d(pts.get(m - 1)).sub(pts.get(m - 2)));
+                }
+            }
+            if (t.lengthSquared() < 1.0e-12) {
+                return new SweepUv(out, uvs);
+            }
+            tan[i] = t.normalize();
+        }
+        final List<List<Vector3d>> sections = new ArrayList<>(m);
+        final double[][] secLen = new double[m][];
+        for (int i = 0; i < m; i++) {
+            final Vector3d side = new Vector3d(tan[i]).cross(n);
+            if (side.lengthSquared() < 1.0e-9) {
+                return new SweepUv(out, uvs);
+            }
+            side.normalize();
+            final Vector3d e1 = new Vector3d(n).mul(q1);
+            final Vector3d e2 = side.mul(q2);
+            final List<Vector3d> sec = sectionOffsets(
+                    new Vector3d(e1).negate(), new Vector3d(e2).negate(), rs.get(i));
+            if (sec.size() < 3) {
+                return new SweepUv(out, uvs);
+            }
+            final List<Vector3d> placed = new ArrayList<>(sec.size());
+            for (final Vector3d off : sec) {
+                placed.add(new Vector3d(pts.get(i)).add(off));
+            }
+            sections.add(placed);
+            // 截面弧长（v 坐标）
+            final double[] len = new double[placed.size()];
+            for (int j = 1; j < placed.size(); j++) {
+                len[j] = len[j - 1] + placed.get(j).distance(placed.get(j - 1));
+            }
+            secLen[i] = len;
+        }
+        final int k = sections.get(0).size();
+        for (int i = 0; i < m; i++) {
+            if (sections.get(i).size() != k) {
+                return new SweepUv(out, uvs);
+            }
+        }
+        // 路径累计弧长（u 坐标）；闭环多一格用于首尾相接
+        final double[] ringU = new double[m + 1];
+        for (int i = 1; i < m; i++) {
+            ringU[i] = ringU[i - 1] + pts.get(i).distance(pts.get(i - 1));
+        }
+        ringU[m] = ringU[m - 1] + (closed ? pts.get(0).distance(pts.get(m - 1)) : 0.0);
+        final double uOff = 0.5;
+        final double vOff = 0.5;
+        final int rings = closed ? m : m - 1;
+        final Vector3d e1v = new Vector3d(n).mul(q1);
+        final Vector3d e2v = new Vector3d(tan[0]).cross(n).normalize().mul(q2);
+        final boolean tubeOut = new Vector3d(e1v).cross(e2v).dot(tan[0]) >= 0;
+        for (int i = 0; i < rings; i++) {
+            final int bi = (i + 1) % m;
+            final List<Vector3d> a = sections.get(i);
+            final List<Vector3d> b = sections.get(bi);
+            final double ua = ringU[i] + uOff;
+            final double ub = ringU[i + 1] + uOff;
+            final double[] sa = secLen[i];
+            final double[] sb = secLen[bi];
+            for (int j = 0; j < k; j++) {
+                final int j2 = (j + 1) % k;
+                if (tubeOut) {
+                    out.add(new Vector3d[] {a.get(j), b.get(j), b.get(j2)});
+                    uvs.add(new double[] {ua, sa[j] + vOff, ub, sb[j] + vOff,
+                            ub, sb[j2] + vOff});
+                    out.add(new Vector3d[] {a.get(j), b.get(j2), a.get(j2)});
+                    uvs.add(new double[] {ua, sa[j] + vOff, ub, sb[j2] + vOff,
+                            ua, sa[j2] + vOff});
+                } else {
+                    out.add(new Vector3d[] {a.get(j), b.get(j2), b.get(j)});
+                    uvs.add(new double[] {ua, sa[j] + vOff, ub, sb[j2] + vOff,
+                            ub, sb[j] + vOff});
+                    out.add(new Vector3d[] {a.get(j), a.get(j2), b.get(j2)});
+                    uvs.add(new double[] {ua, sa[j] + vOff, ua, sa[j2] + vOff,
+                            ub, sb[j2] + vOff});
+                }
+            }
+        }
+        if (!closed) {
+            addCapUv(out, uvs, sections.get(0), new Vector3d(tan[0]).negate(),
+                    secLen[0], ringU[0] + uOff, vOff);
+            addCapUv(out, uvs, sections.get(m - 1), new Vector3d(tan[m - 1]),
+                    secLen[m - 1], ringU[m - 1] + uOff, vOff);
+        }
+        return new SweepUv(out, uvs);
+    }
+
+    /** 封口扇形，同时给出 (u, v)：u = 端点路径弧长，v = 截面弧长。 */
+    private static void addCapUv(final List<Vector3d[]> out, final List<double[]> uvs,
+                                 final List<Vector3d> s, final Vector3d outward,
+                                 final double[] secLen, final double u, final double vOff) {
+        if (s == null || s.size() < 3) {
+            return;
+        }
+        final int k = s.size();
+        Vector3d nrm = null;
+        for (int j = 1; j + 1 < k && nrm == null; j++) {
+            final Vector3d c = new Vector3d(s.get(j)).sub(s.get(0))
+                    .cross(new Vector3d(s.get(j + 1)).sub(s.get(0)));
+            if (c.lengthSquared() > 1.0e-18) {
+                nrm = c;
+            }
+        }
+        if (nrm == null) {
+            return;
+        }
+        final boolean fwd = nrm.dot(outward) >= 0.0;
+        for (int j = 1; j + 1 < k; j++) {
+            if (fwd) {
+                out.add(new Vector3d[] {s.get(0), s.get(j), s.get(j + 1)});
+                uvs.add(new double[] {u, secLen[0] + vOff, u, secLen[j] + vOff,
+                        u, secLen[j + 1] + vOff});
+            } else {
+                out.add(new Vector3d[] {s.get(0), s.get(j + 1), s.get(j)});
+                uvs.add(new double[] {u, secLen[0] + vOff, u, secLen[j + 1] + vOff,
+                        u, secLen[j] + vOff});
+            }
+        }
+    }
+
     /**
      * 用扇形给扫掠体封口，**绕序自动朝外** ✓
      *

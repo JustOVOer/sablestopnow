@@ -927,15 +927,13 @@ public final class SketchRenderer {
         final java.util.List<com.ovo.sablestopnow.sketch.Features.Face> painted =
                 new java.util.ArrayList<>();
         for (final com.ovo.sablestopnow.sketch.Features.Face face : graph.faces()) {
-            if (face.planar()) {
-                painted.add(face);
-                strips += com.ovo.sablestopnow.sketch.CtmBorder
-                        .stripsOf(face, width).size();
-            }
+            painted.add(face);
+            strips += com.ovo.sablestopnow.sketch.CtmBorder
+                    .stripsOf(face, width).size();
         }
         if (CTM_LOGGED.add(placed.solid().id())) {
             com.ovo.sablestopnow.SablestopNow.LOGGER.info(
-                    "[ctm] border draw solid={} faces={} planar={} strips={} width={} "
+                    "[ctm] border draw solid={} faces={} painted={} strips={} width={} "
                             + "borderUV=({},{}) tex={}",
                     placed.solid().index(), graph.faces().size(), painted.size(), strips,
                     width, bu, bv, borderTexture);
@@ -943,9 +941,6 @@ public final class SketchRenderer {
         final com.ovo.sablestopnow.sketch.SolidUv.SpriteRect sprite = faces.side();
         final org.joml.Quaterniondc rot = renderPose.orientation();
         for (final com.ovo.sablestopnow.sketch.Features.Face face : graph.faces()) {
-            if (!face.planar()) {
-                continue;
-            }
             for (final com.ovo.sablestopnow.sketch.CtmBorder.Strip strip
                     : com.ovo.sablestopnow.sketch.CtmBorder.stripsOf(face, width)) {
                 final Vector3d lift = new Vector3d(strip.normal()).mul(0.0025);

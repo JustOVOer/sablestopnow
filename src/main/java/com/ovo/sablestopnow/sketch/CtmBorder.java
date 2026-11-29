@@ -237,6 +237,34 @@ public final class CtmBorder {
         if (face.area() < 0.15) {
             return out;
         }
+        // 边框段太多的面基本是碎面（真实圆角带 ≈ 内外两条 64~128 段的环）。
+        // 这种面画出来只会是满屏尖刺，宁可整块不画。
+        if (face.segments() != null && face.segments().size() > 400) {
+            return out;
+        }
+
+        // ★ 曲面（圆角带）的边框必须用**逐顶点局部法线**做内缩方向：
+        //   面级平均法线在圆角带两端是斜的，照着它内缩会切进/切出表面。
+        final Map<String, Vector3d> vnormals = new HashMap<>();
+        for (final Vector3d[] tri : face.triangles()) {
+            if (tri == null || tri.length < 3) {
+                continue;
+            }
+            final Vector3d tn = new Vector3d(tri[1]).sub(tri[0])
+                    .cross(new Vector3d(tri[2]).sub(tri[0]));
+            if (tn.lengthSquared() < 1.0e-18) {
+                continue;
+            }
+            tn.normalize();
+            for (final Vector3d p : tri) {
+                vnormals.computeIfAbsent(key(p), k -> new Vector3d()).add(tn);
+            }
+        }
+        for (final Vector3d vn : vnormals.values()) {
+            if (vn.lengthSquared() > 1.0e-18) {
+                vn.normalize();
+            }
+        }
 
         // ★ 直接用 Features 已恢复的**真实面边界**；不要再从三角形重建
         //   edge count。后者会把平面内部的 T-junction 假边当成外轮廓
@@ -246,7 +274,10 @@ public final class CtmBorder {
             // 兼容手工构造的 Face（测试/旧路径）：没有 segments 时退回三角形边界。
             boundary = rawBoundary(face);
         }
-        final Map<String, Vector3d> next = new HashMap<>();
+
+        // ★ 无向邻接走环：曲面的边界段方向不保证首尾一致（合并后来自不同小面），
+        //   有向 next 链会断在半个环上 ⇒ 曲面的边框一条都画不出来（用户实测）。
+        final Map<String, List<String>> adj = new HashMap<>();
         final Map<String, Vector3d> pts = new HashMap<>();
         for (final double[] s : boundary) {
             if (s == null || s.length < 6) {
@@ -261,44 +292,55 @@ public final class CtmBorder {
             }
             pts.put(ka, a);
             pts.put(kb, b);
-            next.putIfAbsent(ka, b);
+            adj.computeIfAbsent(ka, k -> new ArrayList<>()).add(kb);
+            adj.computeIfAbsent(kb, k -> new ArrayList<>()).add(ka);
         }
 
         final Set<String> used = new HashSet<>();
-        for (final String start : new ArrayList<>(next.keySet())) {
+        for (final String start : new ArrayList<>(adj.keySet())) {
             if (used.contains(start)) {
                 continue;
             }
             final List<Vector3d> loop = new ArrayList<>();
             boolean closed = false;
+            boolean broken = false;
+            String prev = null;
             String cur = start;
-            while (cur != null && used.add(cur)) {
+            while (cur != null) {
+                if (!used.add(cur)) {
+                    break;
+                }
                 final Vector3d p = pts.get(cur);
-                if (p == null) {
+                final List<String> nbs = adj.get(cur);
+                if (p == null || nbs == null || nbs.size() != 2) {
+                    broken = true; // 分叉/断链：不是干净的闭合环，不画
                     break;
                 }
                 loop.add(p);
-                final Vector3d nxt = next.get(cur);
-                if (nxt == null) {
-                    break;
-                }
-                final String nk = key(nxt);
-                if (nk.equals(start)) {
+                final String a = nbs.get(0);
+                final String b = nbs.get(1);
+                final String nxt = a.equals(prev) ? b : a;
+                if (nxt.equals(start)) {
                     closed = true;
                     break;
                 }
-                cur = nk;
+                prev = cur;
+                cur = nxt;
             }
-            // ★ 只给**真正闭合**的环画边框。T-junction/开边会让 next 链断开；
-            //   旧代码仍把断链首尾强行连起来 addLoop ⇒ 面上出现一条跨越整个
-            //   面的假边，CTM 边框就表现成三角尖刺（7a 结构实测）。
-            if (loop.size() >= 3 && closed) {
-                // 细碎的闭合小环（布尔残片/针孔）同样不画：面积太小。
-                if (loopArea(loop, n) < 0.01) {
-                    continue;
-                }
-                addLoop(out, loop, n, width);
+            if (broken || !closed || loop.size() < 3) {
+                continue;
             }
+            // 绕序统一到面法线：内缩方向依赖它，反了会把边框画到面外。
+            final Vector3d loopN = loopNormal(loop);
+            if (loopN.dot(n) < 0.0) {
+                java.util.Collections.reverse(loop);
+            }
+            // 细碎的闭合小环（布尔残片/针孔）同样不画：面积太小。
+            if (loopArea(loop, n) < 0.01) {
+                continue;
+            }
+            addLoop(out, loop, n, width, vnormals,
+                    face.planar() ? 0.03 : 0.006);
         }
         return out;
     }
@@ -338,9 +380,18 @@ public final class CtmBorder {
     }
 
     private static void addLoop(final List<Strip> out, final List<Vector3d> loop,
-                                final Vector3d n, final double width) {
+                                final Vector3d n, final double width,
+                                final Map<String, Vector3d> vnormals,
+                                final double minLen) {
         final int m = loop.size();
         final Vector3d[] inner = new Vector3d[m];
+        final Vector3d[] local = new Vector3d[m];
+        for (int i = 0; i < m; i++) {
+            local[i] = vnormals.getOrDefault(key(loop.get(i)), n);
+            if (local[i].lengthSquared() < 1.0e-18) {
+                local[i] = n;
+            }
+        }
         for (int i = 0; i < m; i++) {
             final Vector3d prev = loop.get((i + m - 1) % m);
             final Vector3d cur = loop.get(i);
@@ -353,8 +404,9 @@ public final class CtmBorder {
             }
             dPrev.normalize();
             dNext.normalize();
-            final Vector3d inPrev = n.cross(dPrev, new Vector3d()).normalize();
-            final Vector3d inNext = n.cross(dNext, new Vector3d()).normalize();
+            final Vector3d ln = local[i];
+            final Vector3d inPrev = ln.cross(dPrev, new Vector3d()).normalize();
+            final Vector3d inNext = ln.cross(dNext, new Vector3d()).normalize();
             final Vector3d bis = new Vector3d(inPrev).add(inNext);
             if (bis.lengthSquared() < 1.0e-18) {
                 bis.set(inNext);
@@ -382,7 +434,14 @@ public final class CtmBorder {
                 continue;
             }
             final Vector3d d = new Vector3d(o1).sub(o0).normalize();
-            final Vector3d outward = d.cross(n, new Vector3d()).normalize();
+            // 条带法线用两端局部法线的平均：曲面边框贴上去才会跟着表面走。
+            final Vector3d segN = new Vector3d(local[i]).add(local[j]);
+            if (segN.lengthSquared() < 1.0e-18) {
+                segN.set(n);
+            } else {
+                segN.normalize();
+            }
+            final Vector3d outward = d.cross(segN, new Vector3d()).normalize();
             final double ou = outward.dot(uAxis);
             final double ov = outward.dot(vAxis);
             final int side;
@@ -392,10 +451,12 @@ public final class CtmBorder {
                 side = ov > 0.0 ? 2 : 0;
             }
             // 几厘米以下的短边是布尔噪声：画出来只会是一根根细刺。
-            if (len >= 0.03) {
+            // 曲面（圆角带）的边界是密集小段（0.02 左右）串成的**一条**闭合环，
+            // 用同一条阈值会把整条边框全部滤掉 —— 曲面的阈值要小一个量级。
+            if (len >= minLen) {
                 out.add(new Strip(new Vector3d(o0), new Vector3d(o1),
                         new Vector3d(inner[j]), new Vector3d(inner[i]),
-                        new Vector3d(n), side, along, along + len));
+                        segN, side, along, along + len));
             }
             along += len;
         }
@@ -408,19 +469,24 @@ public final class CtmBorder {
 
     /** 闭合环的面积（Newell 扇形，局部原点避免 2e7 抵消误差）。 */
     private static double loopArea(final List<Vector3d> loop, final Vector3d n) {
+        return Math.abs(loopNormal(loop).dot(n)) * 0.5;
+    }
+
+    /** 环的 Newell 法线（未归一化，长度 = 2×面积）。 */
+    private static Vector3d loopNormal(final List<Vector3d> loop) {
+        final Vector3d sum = new Vector3d();
         if (loop == null || loop.size() < 3) {
-            return 0.0;
+            return sum;
         }
         final Vector3d o = loop.get(0);
-        double a = 0.0;
         final Vector3d e1 = new Vector3d();
         final Vector3d e2 = new Vector3d();
         for (int i = 1; i + 1 < loop.size(); i++) {
             e1.set(loop.get(i)).sub(o);
             e2.set(loop.get(i + 1)).sub(o);
-            a += e1.cross(e2, new Vector3d()).dot(n);
+            sum.add(e1.cross(e2, new Vector3d()));
         }
-        return Math.abs(a) * 0.5;
+        return sum;
     }
 
     /** 判断 other 贴着 face 的哪几条边（返回长度 4 的计数数组）✓ */

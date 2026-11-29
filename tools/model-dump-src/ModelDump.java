@@ -304,15 +304,19 @@ public final class ModelDump {
                 }
                 final com.ovo.sablestopnow.sketch.FaceQuality.Metrics m =
                         com.ovo.sablestopnow.sketch.FaceQuality.of(f, wpp, 19.0, 25.0);
+                // 该面实际会画多少条 CTM 边框（renderer 里同一套宽度 0.0625）
+                final int strips = com.ovo.sablestopnow.sketch.CtmBorder
+                        .stripsOf(f, 0.0625).size();
                 System.out.println(String.format(Locale.ROOT,
-                        "[face-q] solid=%s kind=%s tris=%d area=%.2f segs=%d loops=%d open=%d"
+                        "[face-q] solid=%s kind=%s tris=%d area=%.2f segs=%d strips=%d"
+                                + " loops=%d open=%d"
                                 + " p50px=%.1f p90px=%.1f maxpx=%.1f max/p50=%.2f"
                                 + " cv=%.2f long=%.2f outBand=%.2f"
                                 + " sharp=%.2f right=%.2f smooth=%.2f minAng=%.1f entropy=%.2f"
                                 + " gapCv=%.2f P=%.2f outerP=%.2f holeP=%.2f P/H=%.2f",
                         solidId.toString().substring(0, 8), f.kind(),
                         f.triangles().size(), f.area(),
-                        m.edgeCount(), m.loops(), m.openChains(),
+                        m.edgeCount(), strips, m.loops(), m.openChains(),
                         m.edgeP50() / wpp, m.edgeP90() / wpp, m.edgeMax() / wpp,
                         m.maxOverP50(), m.edgeCv(), m.longRatio(), m.outOfBandRatio(),
                         m.sharpRatio(), m.rightRatio(), m.smoothRatio(),

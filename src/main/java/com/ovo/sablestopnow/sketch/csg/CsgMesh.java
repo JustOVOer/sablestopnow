@@ -132,6 +132,32 @@ public final class CsgMesh {
         //   曲面把相邻条带并成一组，整组只用一个轴 —— 否则相邻条带在 45° 附近
         //   来回换轴，u/v 在条带之间整段跳变，贴图碎成白/灰尖刺（用户实测）。
         final int[] axes = uvAxes(polys, uvOx, uvOy, uvOz);
+        // ★★ 平滑法线（用户实测「圆角/柱体侧面变成一条条细条」）：
+        //   以前每个多边形都用**自己的平面法线** ⇒ 圆角带的每条细条一个朝向，
+        //   光照下就是一条条硬边细条。这里按**共享顶点**做面积加权平均：
+        //     · 圆周/圆角带：相邻条 normal 只差几度 ⇒ 平均后光滑 ✓
+        //     · 方块棱边：90° 的两个面平均后偏离各自 45° ⇒ 超过阈值，仍用各自法线 ✓
+        //   所以棱边保持锐利、曲面变光滑，不需要标记"这是曲面"。
+        final Map<String, Vector3d> smoothN = new HashMap<>();
+        final Map<String, Double> smoothW = new HashMap<>();
+        for (final Csg.Polygon p : polys) {
+            if (p.vertices == null || p.vertices.size() < 3 || p.plane == null) {
+                continue;
+            }
+            final Vector3d pn = new Vector3d(p.plane.normal.x(), p.plane.normal.y(),
+                    p.plane.normal.z());
+            if (pn.lengthSquared() < 1.0e-18) {
+                continue;
+            }
+            pn.normalize();
+            final double w = Math.max(1.0e-9, polygonArea(p));
+            for (final Csg.Vertex v : p.vertices) {
+                final String k = key(v.pos());
+                smoothN.computeIfAbsent(k, x -> new Vector3d()).fma(w, pn);
+                smoothW.merge(k, w, Double::sum);
+            }
+        }
+        final double smoothCos = Math.cos(Math.toRadians(30.0));
         for (int pi = 0; pi < polys.size(); pi++) {
             final Csg.Polygon p = polys.get(pi);
             final List<Csg.Vertex> verts = p.vertices;
@@ -165,6 +191,22 @@ public final class CsgMesh {
                 final Vector3d n = pn == null
                         ? new Vector3d(v.normal().x(), v.normal().y(), v.normal().z())
                         : pn;
+                // 平滑法线：只有平均方向与当前多边形法线夹角 ≤30° 才采用（棱边保持锐利）。
+                Vector3d useN = n;
+                if (pn != null) {
+                    final String nk = key(v.pos());
+                    final Vector3d acc = smoothN.get(nk);
+                    final Double wsum = smoothW.get(nk);
+                    if (acc != null && wsum != null && wsum > 1.0e-12) {
+                        final Vector3d avg = new Vector3d(acc).div(wsum);
+                        if (avg.lengthSquared() > 1.0e-18) {
+                            avg.normalize();
+                            if (avg.dot(pn) >= smoothCos) {
+                                useN = avg;
+                            }
+                        }
+                    }
+                }
                 final double px = v.pos().x();
                 final double py = v.pos().y();
                 final double pz = v.pos().z();
@@ -187,7 +229,7 @@ public final class CsgMesh {
                     vv = py - uvOy;
                 }
                 vs.add(new SolidMesh.Vertex(
-                        new Vector3d(px, py, pz), new Vector3d(n), u, vv));
+                        new Vector3d(px, py, pz), new Vector3d(useN), u, vv));
             }
             for (int k = 1; k + 1 < verts.size(); k++) {
                 idx.add(base);

@@ -416,25 +416,32 @@ public final class SketchRenderer {
                     if (CTM_BORDERS_ENABLED
                             && (ctm != null || packCtm != null || look.connected())) {
                         if (ctm != null) {
-                            final MultiBufferSource.BufferSource borderBuf = immediate(1 << 16);
-                            final VertexConsumer vcBorder = borderBuf.getBuffer(
+                            // ★ 上/下边与左/右边用**两张不同的边框带贴图**：
+                            //   整圈 ring 的转角像素会跟着每条边重复，看起来一段一个拐角。
+                            final MultiBufferSource.BufferSource bufH = immediate(1 << 16);
+                            final MultiBufferSource.BufferSource bufV = immediate(1 << 16);
+                            final VertexConsumer vcBorderH = bufH.getBuffer(
                                     net.minecraft.client.renderer.RenderType.entityCutoutNoCull(
-                                            ctm.border()));
-                            drawTextureBorder(vcBorder, pose, cameraPos, sPose, placed,
+                                            ctm.bandH()));
+                            final VertexConsumer vcBorderV = bufV.getBuffer(
+                                    net.minecraft.client.renderer.RenderType.entityCutoutNoCull(
+                                            ctm.bandV()));
+                            drawTextureBorder(vcBorderH, vcBorderV, pose, cameraPos, sPose, placed,
                                     faces, ctm.border(), look.blocksPerTile(),
                                     ctm.borderU(), ctm.borderV());
-                            borderBuf.endBatch();
+                            bufH.endBatch();
+                            bufV.endBatch();
                         } else if (packCtm != null) {
                             final MultiBufferSource.BufferSource borderBuf = immediate(1 << 16);
                             final VertexConsumer vcBorder = borderBuf.getBuffer(
                                     net.minecraft.client.renderer.RenderType.entityCutoutNoCull(
                                             packCtm.border()));
-                            drawTextureBorder(vcBorder, pose, cameraPos, sPose, placed,
+                            drawTextureBorder(vcBorder, vcBorder, pose, cameraPos, sPose, placed,
                                     faces, packCtm.border(), look.blocksPerTile(),
                                     packCtm.borderU(), packCtm.borderV());
                             borderBuf.endBatch();
                         } else {
-                            drawTextureBorder(vcRepeat, pose, cameraPos, sPose, placed,
+                            drawTextureBorder(vcRepeat, vcRepeat, pose, cameraPos, sPose, placed,
                                     faces, null, look.blocksPerTile(), 0.0625f, 0.0625f);
                         }
                     }
@@ -444,7 +451,7 @@ public final class SketchRenderer {
                             look.blocksPerTile(), null);
                     if (CTM_BORDERS_ENABLED
                             && (ctm != null || packCtm != null || look.connected())) {
-                        drawTextureBorder(vcTex, pose, cameraPos, sPose, placed, faces,
+                        drawTextureBorder(vcTex, vcTex, pose, cameraPos, sPose, placed, faces,
                                 null, look.blocksPerTile(), 0.0625f, 0.0625f);
                     }
                 }
@@ -899,7 +906,8 @@ public final class SketchRenderer {
      * 沿没有邻居的边画四边形条带。这样边框会跟着模型面边缘走，而不是
      * 以前那条深灰色几何线。
      */
-    private static void drawTextureBorder(final VertexConsumer vc, final PoseStack.Pose pose,
+    private static void drawTextureBorder(final VertexConsumer vcH, final VertexConsumer vcV,
+                                          final PoseStack.Pose pose,
                                           final Vec3 cameraPos, final Pose3dc renderPose,
                                           final com.ovo.sablestopnow.sketch.Solid.Placed placed,
                                           final SolidTextureCache.Faces faces,
@@ -992,8 +1000,12 @@ public final class SketchRenderer {
                     };
                 }
                 final Vec3[] ps = {a, b, c, d};
+                // 上/下边用「上下边框带」、左/右边用「左右边框带」：
+                // 带子里没有转角像素，沿边平铺才连贯（见 RepeatTextureCache 的 bh/bv）。
+                final VertexConsumer target =
+                        (strip.side() == 0 || strip.side() == 2) ? vcH : vcV;
                 for (int k = 0; k < 4; k++) {
-                    vc.addVertex(pose, (float) ps[k].x, (float) ps[k].y, (float) ps[k].z)
+                    target.addVertex(pose, (float) ps[k].x, (float) ps[k].y, (float) ps[k].z)
                             .setColor(255, 255, 255, (int) (ghostAlpha * 255.0f))
                             .setUv(uv[k][0], uv[k][1])
                             .setOverlay(net.minecraft.client.renderer.texture.OverlayTexture.NO_OVERLAY)

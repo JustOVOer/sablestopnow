@@ -48,6 +48,7 @@ public final class RepeatTextureCache {
     private static final Map<String, ResourceLocation> CACHE = new HashMap<>();
     /** 连接材质的“无边框底图 + 边框环”两张动态纹理。 */
     public record Connected(ResourceLocation base, ResourceLocation border,
+                            ResourceLocation bandH, ResourceLocation bandV,
                             float borderU, float borderV) {
     }
 
@@ -285,7 +286,37 @@ public final class RepeatTextureCache {
             final String key = blockId.replace(':', '_').replace('/', '_');
             final ResourceLocation baseTex = registerRepeat(mc, "sablestopnow_ctm_base/" + key, base);
             final ResourceLocation borderTex = registerRepeat(mc, "sablestopnow_ctm_border/" + key, ring);
-            final Connected out = new Connected(baseTex, borderTex,
+            // ★★ 单向边框带（用户要求）：CTM 边框应当等价于
+            //   「上下两边有边框、左右联通的贴图」−「无边框贴图」。
+            //   直接用整圈 ring 沿边平铺时，每个格子长度都会把**转角**也贴上来
+            //   （左/右边框在上下边框带里的那几列），看起来一段一个拐角、很不连贯。
+            //   ⇒ 这里把上下带两端的转角列用**相邻的非角列**填平、左右带同理，
+            //     得到的 bh / bv 沿边方向是连续可平铺的。
+            final int bx0 = Math.min(b, w / 2);
+            final int bx1 = Math.max(bx0, w - 1 - b);
+            final int by0 = Math.min(b, h / 2);
+            final int by1 = Math.max(by0, h - 1 - b);
+            final NativeImage bandHImg = new NativeImage(src.format(), w, h, false);
+            final NativeImage bandVImg = new NativeImage(src.format(), w, h, false);
+            for (int y = 0; y < h; y++) {
+                for (int x = 0; x < w; x++) {
+                    if (y < b || y >= h - b) {
+                        // 上下带：x 夹到非转角区（避掉左右边框的拐角像素）
+                        final int cx = Math.max(bx0, Math.min(bx1, x));
+                        bandHImg.setPixelRGBA(x, y, ring.getPixelRGBA(cx, y));
+                    }
+                    if (x < b || x >= w - b) {
+                        // 左右带：y 夹到非转角区（避掉上下边框的拐角像素）
+                        final int cy = Math.max(by0, Math.min(by1, y));
+                        bandVImg.setPixelRGBA(x, y, ring.getPixelRGBA(x, cy));
+                    }
+                }
+            }
+            final ResourceLocation bandH = registerRepeat(mc,
+                    "sablestopnow_ctm_border_h/" + key, bandHImg);
+            final ResourceLocation bandV = registerRepeat(mc,
+                    "sablestopnow_ctm_border_v/" + key, bandVImg);
+            final Connected out = new Connected(baseTex, borderTex, bandH, bandV,
                     (float) b / (float) w, (float) b / (float) h);
             CONNECTED.put(blockId, out);
             com.ovo.sablestopnow.SablestopNow.LOGGER.info(

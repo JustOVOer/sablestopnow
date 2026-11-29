@@ -3759,14 +3759,18 @@ public final class ModelUi {
             planeSourceFace = -1;
             return true;
         }
+        // ★ 基准面**不需要真草图**（几何全在 origin/normal 里，见 Solid.createPlane 注释，
+        //   FeatureDeps 也跳过面特征的草图检查）。从物理结构的**方块面**建基准面时，
+        //   该结构上可能一张草图都没有 ⇒ 以前这里直接报"找不到对应草图"，
+        //   ⇒ 改成用确定性占位 id（由 body+index 派生，同一位置永远同一个 id）。
         final java.util.UUID planeSketchId = sketchFor(planeSolidId, planeSourceSolid);
-        if (planeSketchId == null) {
-            ModelMode.prompt("model.order.missing_sketch");
-            return false;
-        }
+        final java.util.UUID planeSketch = planeSketchId != null ? planeSketchId
+                : java.util.UUID.nameUUIDFromBytes(
+                        ("plane:" + planeSourceSolid + ":" + index)
+                                .getBytes(java.nio.charset.StandardCharsets.UTF_8));
         final com.ovo.sablestopnow.sketch.Solid plane =
                 com.ovo.sablestopnow.sketch.Solid.createPlane(planeSourceSolid,
-                        planeSketchId, index,
+                        planeSketch, index,
                         planeFaceOrigin[0], planeFaceOrigin[1], planeFaceOrigin[2],
                         planeFaceNormal[0], planeFaceNormal[1], planeFaceNormal[2],
                         distance, planeSourceSolid, planeSourceFace);

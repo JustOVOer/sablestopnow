@@ -17,9 +17,11 @@ import java.nio.file.Files;
 import java.nio.file.Path;
 import java.util.ArrayList;
 import java.util.HashMap;
+import java.util.HashSet;
 import java.util.List;
 import java.util.Locale;
 import java.util.Map;
+import java.util.Set;
 import java.util.UUID;
 
 /**
@@ -41,6 +43,24 @@ public final class ModelDump {
         if (faceEps != null && !faceEps.isBlank()) {
             System.setProperty("sablestopnow.faceSimplifyEps", faceEps);
             System.out.println("[dump] face simplify eps=" + faceEps);
+        }
+        final String weld = System.getenv("MODEL_DUMP_WELD");
+        if (weld != null && !weld.isBlank()) {
+            System.setProperty("sablestopnow.weldTol", weld);
+            System.out.println("[dump] weld tol=" + weld);
+        }
+        final String stitch = System.getenv("MODEL_DUMP_STITCH");
+        if (stitch != null && !stitch.isBlank()) {
+            System.setProperty("sablestopnow.stitchTol", stitch);
+            System.out.println("[dump] stitch tol=" + stitch);
+        }
+        if (System.getenv("MODEL_DUMP_REPROJECT_UV") != null) {
+            System.setProperty("sablestopnow.reprojectPlanarUv", "true");
+            System.out.println("[dump] planar UV reprojection ON");
+        }
+        if (System.getenv("MODEL_DUMP_DEBUG_UV") != null) {
+            System.setProperty("sablestopnow.debugUv", "true");
+            System.out.println("[dump] manifold UV transfer diagnostics ON");
         }
         final Path save = Path.of(args.length > 0 ? args[0] : "run/saves/New World (1)");
         final String bodyPrefix = args.length > 1 ? args[1] : "7a3d91b1";
@@ -89,6 +109,9 @@ public final class ModelDump {
 
         final List<Solid.Placed> placed;
         try {
+            synchronized (Solid.TRACE) {
+                Solid.TRACE.clear();
+            }
             placed = Solid.placeAll(body, sketches.values());
         } catch (final Throwable t) {
             System.out.println("[dump] placeAll FAILED: " + t);
@@ -170,6 +193,13 @@ public final class ModelDump {
         Files.writeString(outDir.resolve("summary.txt"), summary.toString(),
                 StandardCharsets.UTF_8);
         System.out.print(summary);
+        // Solid.trace 只存在内存里；离线跑完一次性打出来，用来判断圆角那一步
+        // 到底走的是 Manifold 还是 csg.js 回退（回退会留下开边/裂缝）。
+        synchronized (Solid.TRACE) {
+            for (final String line : Solid.TRACE) {
+                System.out.println("[trace] " + line);
+            }
+        }
         System.out.println("[dump] wrote " + outDir.toAbsolutePath());
     }
 
@@ -264,6 +294,7 @@ public final class ModelDump {
                     com.ovo.sablestopnow.sketch.Features.ofMesh(solidId, mesh);
             final List<com.ovo.sablestopnow.sketch.Features.Face> fs =
                     new ArrayList<>(g.faces());
+            printFragments(solidId, fs);
             fs.sort((a, b) -> Double.compare(b.area(), a.area()));
             final double wpp = 0.03465;
             int shown = 0;
@@ -293,6 +324,59 @@ public final class ModelDump {
         } catch (final Throwable t) {
             System.out.println("[face-q] failed: " + t);
         }
+    }
+
+    private static void printFragments(final UUID solidId,
+                                       final List<com.ovo.sablestopnow.sketch.Features.Face> fs) {
+        try {
+            final Map<String, Set<Integer>> owners = new HashMap<>();
+            for (int fi = 0; fi < fs.size(); fi++) {
+                for (final double[] s : fs.get(fi).segments()) {
+                    owners.computeIfAbsent(edgeKey(s), k -> new HashSet<>()).add(fi);
+                }
+            }
+            int flagged = 0;
+            for (int fi = 0; fi < fs.size(); fi++) {
+                final com.ovo.sablestopnow.sketch.Features.Face f = fs.get(fi);
+                if (f.segments().isEmpty()) {
+                    continue;
+                }
+                final Set<String> mine = new HashSet<>();
+                int shared = 0;
+                for (final double[] s : f.segments()) {
+                    final String k = edgeKey(s);
+                    if (mine.add(k) && owners.getOrDefault(k, Set.of()).size() > 1) {
+                        shared++;
+                    }
+                }
+                final double ratio = (double) shared / Math.max(1, mine.size());
+                final com.ovo.sablestopnow.sketch.FaceQuality.Metrics m =
+                        com.ovo.sablestopnow.sketch.FaceQuality.of(f, 0.03465, 19.0, 25.0);
+                final boolean small = f.area() < 0.8;
+                final boolean few = f.segments().size() <= 8;
+                final boolean isolated = ratio < 0.6;
+                final boolean badAngle = m.sharpRatio() > 0.15 || m.rightRatio() < 0.5;
+                if (small && few && isolated && badAngle) {
+                    flagged++;
+                    System.out.println(String.format(Locale.ROOT,
+                            "[frag] solid=%s area=%.3f segs=%d shared=%d/%d(%.2f)"
+                                    + " sharp=%.2f right=%.2f minAng=%.1f kind=%s",
+                            solidId.toString().substring(0, 8), f.area(),
+                            f.segments().size(), shared, mine.size(), ratio,
+                            m.sharpRatio(), m.rightRatio(), m.minAngleDeg(), f.kind()));
+                }
+            }
+            System.out.println("[frag] solid=" + solidId.toString().substring(0, 8)
+                    + " flagged=" + flagged + "/" + fs.size());
+        } catch (final Throwable t) {
+            System.out.println("[frag] failed: " + t);
+        }
+    }
+
+    private static String edgeKey(final double[] s) {
+        final String a = String.format(Locale.ROOT, "%.4f,%.4f,%.4f", s[0], s[1], s[2]);
+        final String b = String.format(Locale.ROOT, "%.4f,%.4f,%.4f", s[3], s[4], s[5]);
+        return a.compareTo(b) <= 0 ? a + "|" + b : b + "|" + a;
     }
 
     private static Stats analyze(final SolidMesh.Mesh mesh) {        final List<SolidMesh.Vertex> vs = mesh.vertices();

@@ -231,6 +231,12 @@ public final class CtmBorder {
         if (n.lengthSquared() < 1.0e-12) {
             return out;
         }
+        // ★ 破面/碎片不画边框：布尔切割会留下大量面积 ~0.0x 的平面小岛，
+        //   它们各自带一圈"闭合"边界 ⇒ 每圈都画边框就是满屏灰色尖刺。
+        //   真实面（哪怕是一格的小面）面积也远大于这个阈值。
+        if (face.area() < 0.15) {
+            return out;
+        }
 
         // ★ 直接用 Features 已恢复的**真实面边界**；不要再从三角形重建
         //   edge count。后者会把平面内部的 T-junction 假边当成外轮廓
@@ -287,6 +293,10 @@ public final class CtmBorder {
             //   旧代码仍把断链首尾强行连起来 addLoop ⇒ 面上出现一条跨越整个
             //   面的假边，CTM 边框就表现成三角尖刺（7a 结构实测）。
             if (loop.size() >= 3 && closed) {
+                // 细碎的闭合小环（布尔残片/针孔）同样不画：面积太小。
+                if (loopArea(loop, n) < 0.01) {
+                    continue;
+                }
                 addLoop(out, loop, n, width);
             }
         }
@@ -381,9 +391,12 @@ public final class CtmBorder {
             } else {
                 side = ov > 0.0 ? 2 : 0;
             }
-            out.add(new Strip(new Vector3d(o0), new Vector3d(o1),
-                    new Vector3d(inner[j]), new Vector3d(inner[i]),
-                    new Vector3d(n), side, along, along + len));
+            // 几厘米以下的短边是布尔噪声：画出来只会是一根根细刺。
+            if (len >= 0.03) {
+                out.add(new Strip(new Vector3d(o0), new Vector3d(o1),
+                        new Vector3d(inner[j]), new Vector3d(inner[i]),
+                        new Vector3d(n), side, along, along + len));
+            }
             along += len;
         }
     }
@@ -391,6 +404,23 @@ public final class CtmBorder {
     private static String key(final Vector3d p) {
         return Math.round(p.x * 1.0e6) + "," + Math.round(p.y * 1.0e6)
                 + "," + Math.round(p.z * 1.0e6);
+    }
+
+    /** 闭合环的面积（Newell 扇形，局部原点避免 2e7 抵消误差）。 */
+    private static double loopArea(final List<Vector3d> loop, final Vector3d n) {
+        if (loop == null || loop.size() < 3) {
+            return 0.0;
+        }
+        final Vector3d o = loop.get(0);
+        double a = 0.0;
+        final Vector3d e1 = new Vector3d();
+        final Vector3d e2 = new Vector3d();
+        for (int i = 1; i + 1 < loop.size(); i++) {
+            e1.set(loop.get(i)).sub(o);
+            e2.set(loop.get(i + 1)).sub(o);
+            a += e1.cross(e2, new Vector3d()).dot(n);
+        }
+        return Math.abs(a) * 0.5;
     }
 
     /** 判断 other 贴着 face 的哪几条边（返回长度 4 的计数数组）✓ */

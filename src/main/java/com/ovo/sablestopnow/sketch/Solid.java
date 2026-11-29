@@ -1373,23 +1373,22 @@ public record Solid(UUID id, UUID body, UUID sketchId, int index, Solid.Shape sh
             }
             final List<double[]> raw = srcS.boxes(sk);
             final List<double[]> cutBoxes = new ArrayList<>();
+            final List<SolidMesh.Mesh> cutterMeshes = new ArrayList<>();
             for (final CutFeat cf : cutters.getOrDefault(srcS.body(), List.of())) {
                 cutBoxes.addAll(cf.boxes());
+                final SolidMesh.Mesh cm = cf.cutterMesh();
+                if (cm != null && !cm.isEmpty()) {
+                    cutterMeshes.add(cm);
+                }
             }
             final List<double[]> baseBoxes = cutBoxes.isEmpty() ? raw
                     : subtractBoxes(raw, cutBoxes);
             final List<Vector3d[]> baseEdges = srcS.edges(sk);
             SolidMesh.Mesh baseMesh = srcS.mesh(sk);
-            if (baseMesh != null && !baseMesh.isEmpty() && !cutBoxes.isEmpty()) {
-                final List<Csg.Polygon> bp = ensureOutward(CsgMesh.fromMesh(baseMesh, null));
-                final List<Csg.Polygon> cp = ensureOutward(
-                        CsgMesh.fromMesh(SolidMesh.fromBoxes(cutBoxes), null));
-                if (!bp.isEmpty() && !cp.isEmpty()) {
-                    final List<Csg.Polygon> rr = subtractLocal(bp, cp);
-                    if (!rr.isEmpty()) {
-                        baseMesh = CsgMesh.toMesh(rr);
-                    }
-                }
+            // ★ 用**真实切割体网格**，不要用盒子近似：盒子减出来的洞和
+            //   源实体的真实切割面不一致，镜像时会暴露成小黑洞。
+            if (baseMesh != null && !baseMesh.isEmpty() && !cutterMeshes.isEmpty()) {
+                baseMesh = subtractCutterMeshes(baseMesh, cutterMeshes);
             }
             return new Eval(baseBoxes, baseEdges, baseMesh);
         };
@@ -2066,12 +2065,9 @@ public record Solid(UUID id, UUID body, UUID sketchId, int index, Solid.Shape sh
                 // ★ 被镜像的切割也要有线框 ✓（以前只减了盒子，产品上没有切割的线）
                 edges.addAll(cutWireEdges);
                 SolidMesh.Mesh mesh = e.mesh() == null ? null : reflectMesh(e.mesh(), o, n);
-                if (!cutMeshes.isEmpty()) {
-                    // ★ 真网格减法（盒子近似会让切割面贴图错、轮廓成阶梯）
-                    mesh = subtractCutterMeshes(mesh, cutMeshes);
-                }
-                final List<double[]> finalBoxes = cutBoxes.isEmpty() ? boxes
-                        : subtractBoxes(boxes, cutBoxes);
+                // ★ 源实体已经由 baseEvalOf 扣过切割/圆角，反射后**不能再减一次**：
+                //   双重减法会在镜像面上再挖一个小洞（7a 镜像体左下角实测）。
+                final List<double[]> finalBoxes = boxes;
                 // ★ 镜像产物上的圆角：棱数据本来就存成镜像后的局部坐标 ⇒ 直接在产物上应用 ✓
                 //   （以前这一步是死代码：filletPend 从没被填过 ⇒ "镜像体上无法圆角"）
                 // ★★ 新增：**圆角特征本身也可以被镜像** —— 把被选中圆角特征的棱反射到镜像
@@ -2400,6 +2396,32 @@ public record Solid(UUID id, UUID body, UUID sketchId, int index, Solid.Shape sh
         //   用户要求：圆角是拉伸的后处理，不该被镜像带走。
         //   之前用的是 evalById（已扣圆角）⇒ 圆角看起来"同步到了镜像"✗
 
+        // ★ 修补布尔/镜像偶发丢失的小面：只补边界环面积 <= 0.5 格² 的近平面洞。
+        //   大孔（设计孔）远大于此阈值，不会被误填。
+        double fillHoleAreaRaw;
+        try {
+            fillHoleAreaRaw = Double.parseDouble(
+                    System.getProperty("sablestopnow.fillHoleArea", "0.5"));
+        } catch (final NumberFormatException e) {
+            fillHoleAreaRaw = 0.5;
+        }
+        final double fillHoleArea = fillHoleAreaRaw;
+        if (fillHoleArea > 0.0) {
+            for (int i = 0; i < out.size(); i++) {
+                final Placed p = out.get(i);
+                if (p.mesh() == null || p.mesh().isEmpty()) {
+                    continue;
+                }
+                final MeshRepair.Result fr = MeshRepair.fillSmallHoles(p.mesh(), fillHoleArea);
+                if (fr.mesh() != p.mesh()) {
+                    out.set(i, new Placed(p.solid(), p.boxes(), p.edges(), fr.mesh(),
+                            p.planeNormal()));
+                    System.out.println("[hole-fill] solid=" + shortId(p.solid().id())
+                            + " filled=" + fr.splitTris() + " boundary="
+                            + fr.beforeBoundary() + "->" + fr.afterBoundary());
+                }
+            }
+        }
         // ★ 渲染清单诊断（贴图/高亮类问题唯一工具）✓
         final StringBuilder dump = new StringBuilder("placed=[" + out.size());
         for (final Placed pl : out) {
@@ -2469,9 +2491,13 @@ public record Solid(UUID id, UUID body, UUID sketchId, int index, Solid.Shape sh
         final Vector3d v = new Vector3d(axisV).normalize();
         // ★ UV 必须**相对**棱起点：直接用绝对坐标会得到 2e7 量级的 UV ⇒
         //   贴图被拉到极高频率，看起来就是"每一小格单独贴图/全是碎块"（用户实测）✗
+        // ★ 再偏移半格：圆角带的 UV 只覆盖 [0, r]（r 很小）⇒ 正好压在贴图
+        //   **边框**上（边框是整张贴图最外圈的一像素带），整条圆角变成灰边。
+        //   从贴图中心 (0.5, 0.5) 起算，圆角就采样到内部材质；沿棱方向仍然
+        //   按 1 格平铺，边框只出现在真正的整数格线上。
         final Vector3d origin = tris.isEmpty() || tris.get(0).length == 0
                 ? new Vector3d()
-                : new Vector3d(tris.get(0)[0]);
+                : new Vector3d(tris.get(0)[0]).fma(-0.5, u).fma(-0.5, v);
         for (final Vector3d[] t : tris) {
             final Vector3d n = new Vector3d(t[1]).sub(t[0])
                     .cross(new Vector3d(t[2]).sub(t[0]));
@@ -4544,7 +4570,7 @@ public record Solid(UUID id, UUID body, UUID sketchId, int index, Solid.Shape sh
             if (c == null || c.isEmpty()) {
                 continue;
             }
-            final List<Csg.Polygon> cp = CsgMesh.fromMesh(c, null);
+            final List<Csg.Polygon> cp = ensureOutward(CsgMesh.fromMesh(c, null));
             if (cp.isEmpty()) {
                 continue;
             }

@@ -4,9 +4,11 @@ import org.joml.Vector3d;
 
 import java.util.ArrayList;
 import java.util.HashMap;
+import java.util.HashSet;
 import java.util.LinkedHashMap;
 import java.util.List;
 import java.util.Map;
+import java.util.Set;
 
 /**
  * 最终网格的**焊接 + T-junction 拆分**。
@@ -225,6 +227,347 @@ public final class MeshRepair {
             out.add(e.getKey());
         }
         return out;
+    }
+
+    // ------------------------------------------------------------------
+    // 小洞填补
+    // ------------------------------------------------------------------
+
+    /**
+     * 只补**小面积、近平面、闭合**的边界环。用于镜像/布尔偶发丢失的小面：
+     * 这种洞会让周围三角形变成孤岛，高亮/CTM 边框也拿不到相邻面。
+     *
+     * @param maxArea 允许补的最大面积（模型格²）；大孔（真实孔洞）不补
+     */
+    public static Result fillSmallHoles(final SolidMesh.Mesh mesh, final double maxArea) {
+        if (mesh == null || mesh.isEmpty() || maxArea <= 0.0) {
+            return new Result(mesh, 0, 0, 0, 0);
+        }
+        final int before = boundaryEdges(mesh.indices());
+        final List<SolidMesh.Vertex> vs = new ArrayList<>(mesh.vertices());
+        final List<Integer> idx = new ArrayList<>();
+        for (final int i : mesh.indices()) {
+            idx.add(i);
+        }
+        // 位置 -> 代表顶点；渲染网格的顶点默认不共享，必须按位置焊接后再判边界。
+        final Map<String, Integer> rep = new HashMap<>();
+        final int[] repOf = new int[vs.size()];
+        for (int i = 0; i < vs.size(); i++) {
+            final String k = posKey(vs.get(i).position());
+            final Integer got = rep.get(k);
+            if (got == null) {
+                rep.put(k, i);
+                repOf[i] = i;
+            } else {
+                repOf[i] = got;
+            }
+        }
+        final Map<Long, int[]> count = new HashMap<>();
+        final Map<Long, Vector3d> dirA = new HashMap<>();
+        final Map<Long, Vector3d> dirB = new HashMap<>();
+        final Map<Long, Vector3d> edgeN = new HashMap<>();
+        for (int i = 0; i + 2 < idx.size(); i += 3) {
+            final int a = repOf[idx.get(i)];
+            final int b = repOf[idx.get(i + 1)];
+            final int c = repOf[idx.get(i + 2)];
+            final Vector3d n = new Vector3d(vs.get(b).position()).sub(vs.get(a).position())
+                    .cross(new Vector3d(vs.get(c).position()).sub(vs.get(a).position()));
+            addRepEdge(count, dirA, dirB, edgeN, a, b, n);
+            addRepEdge(count, dirA, dirB, edgeN, b, c, n);
+            addRepEdge(count, dirA, dirB, edgeN, c, a, n);
+        }
+        // 无向边界邻接：只处理每个顶点度数=2 的闭合分量。
+        // （有向 next 在 T-junction/重复边处会断链，镜像小洞实测补不上。）
+        final Map<Integer, List<Integer>> adj = new HashMap<>();
+        for (final Map.Entry<Long, int[]> e : count.entrySet()) {
+            if (e.getValue()[0] != 1) {
+                continue;
+            }
+            final int a = e.getValue()[1];
+            final int b = e.getValue()[2];
+            adj.computeIfAbsent(a, k -> new ArrayList<>()).add(b);
+            adj.computeIfAbsent(b, k -> new ArrayList<>()).add(a);
+        }
+        final Set<Integer> visited = new HashSet<>();
+        int filled = 0;
+        for (final Integer start : new ArrayList<>(adj.keySet())) {
+            if (visited.contains(start)) {
+                continue;
+            }
+            final List<Integer> loop = new ArrayList<>();
+            int prev = -1;
+            int cur = start;
+            boolean closed = false;
+            while (visited.add(cur)) {
+                loop.add(cur);
+                final List<Integer> ns = adj.get(cur);
+                if (ns == null || ns.size() != 2) {
+                    break;
+                }
+                final int nxt = ns.get(0) == prev ? ns.get(1) : ns.get(0);
+                if (nxt == start) {
+                    closed = true;
+                    break;
+                }
+                prev = cur;
+                cur = nxt;
+            }
+            if (!closed || loop.size() < 3) {
+                continue;
+            }
+            final Vector3d loopN = loopNormal(vs, loop);
+            final double area = loopN.length() * 0.5;
+            if (area < 1.0e-5 || area > maxArea) {
+                continue;
+            }
+            // 中心 + 平均法线/UV；用 loop 法线定绕序，避免补出来的面朝里。
+            final Vector3d avgN = new Vector3d(loopN).normalize();
+            final Vector3d center = new Vector3d();
+            double uu = 0.0;
+            double vv = 0.0;
+            for (final int li : loop) {
+                final SolidMesh.Vertex v = vs.get(li);
+                center.add(v.position());
+                uu += v.u();
+                vv += v.v();
+            }
+            center.div(loop.size());
+            uu /= loop.size();
+            vv /= loop.size();
+            final int centerIdx = vs.size();
+            vs.add(new SolidMesh.Vertex(center, avgN, uu, vv));
+            for (int li = 0; li < loop.size(); li++) {
+                final int a = loop.get(li);
+                final int b = loop.get((li + 1) % loop.size());
+                final Vector3d pa = vs.get(a).position();
+                final Vector3d pb = vs.get(b).position();
+                final Vector3d cross = new Vector3d(pb).sub(pa).cross(
+                        new Vector3d(center).sub(pa));
+                if (cross.dot(avgN) >= 0.0) {
+                    idx.add(a);
+                    idx.add(b);
+                    idx.add(centerIdx);
+                } else {
+                    idx.add(b);
+                    idx.add(a);
+                    idx.add(centerIdx);
+                }
+            }
+            filled++;
+        }
+        // 分支/非度2 的边界分量（镜像布尔面常见）：取该分量的所有边界点，
+        // 在最佳拟合平面上做凸包并扇形补面。只处理小面积分量。
+        final Set<Integer> compSeen = new HashSet<>();
+        for (final Integer start : new ArrayList<>(adj.keySet())) {
+            if (visited.contains(start) || compSeen.contains(start)) {
+                continue;
+            }
+            final List<Integer> comp = new ArrayList<>();
+            final java.util.ArrayDeque<Integer> q = new java.util.ArrayDeque<>();
+            q.add(start);
+            compSeen.add(start);
+            while (!q.isEmpty()) {
+                final int cur = q.poll();
+                comp.add(cur);
+                for (final int nb : adj.getOrDefault(cur, List.of())) {
+                    if (compSeen.add(nb)) {
+                        q.add(nb);
+                    }
+                }
+            }
+            if (comp.size() < 3) {
+                continue;
+            }
+            if (fillHullComponent(vs, idx, comp, maxArea)) {
+                filled++;
+            }
+        }
+        if (filled == 0) {
+            return new Result(mesh, 0, 0, before, before);
+        }
+        final int[] outIdx = new int[idx.size()];
+        for (int i = 0; i < outIdx.length; i++) {
+            outIdx[i] = idx.get(i);
+        }
+        final SolidMesh.Mesh out = new SolidMesh.Mesh(vs, outIdx);
+        return new Result(out, 0, filled, before, boundaryEdges(outIdx));
+    }
+
+    private static boolean fillHullComponent(final List<SolidMesh.Vertex> vs,
+                                             final List<Integer> idx,
+                                             final List<Integer> comp,
+                                             final double maxArea) {
+        if (comp.size() < 3) {
+            return false;
+        }
+        // 三个尽量不共线的点定平面。
+        final Vector3d p0 = vs.get(comp.get(0)).position();
+        int i1 = -1;
+        double best = -1.0;
+        for (int i = 1; i < comp.size(); i++) {
+            final double d = vs.get(comp.get(i)).position().distanceSquared(p0);
+            if (d > best) {
+                best = d;
+                i1 = i;
+            }
+        }
+        if (i1 < 0) {
+            return false;
+        }
+        final Vector3d p1 = vs.get(comp.get(i1)).position();
+        int i2 = -1;
+        best = -1.0;
+        final Vector3d axis = new Vector3d(p1).sub(p0);
+        final double axisLen2 = axis.lengthSquared();
+        if (axisLen2 < 1e-18) {
+            return false;
+        }
+        for (int i = 1; i < comp.size(); i++) {
+            if (i == i1) {
+                continue;
+            }
+            final Vector3d d = new Vector3d(vs.get(comp.get(i)).position()).sub(p0);
+            final double t = d.dot(axis) / axisLen2;
+            final double dd = new Vector3d(p0).fma(t, axis).distanceSquared(
+                    vs.get(comp.get(i)).position());
+            if (dd > best) {
+                best = dd;
+                i2 = i;
+            }
+        }
+        if (i2 < 0) {
+            return false;
+        }
+        final Vector3d n = new Vector3d(p1).sub(p0).cross(
+                new Vector3d(vs.get(comp.get(i2)).position()).sub(p0));
+        if (n.lengthSquared() < 1e-18) {
+            return false;
+        }
+        n.normalize();
+        final Vector3d u = new Vector3d(axis).normalize();
+        final Vector3d v = new Vector3d(n).cross(u).normalize();
+        final List<double[]> pts = new ArrayList<>(comp.size());
+        for (final int vi : comp) {
+            final Vector3d d = new Vector3d(vs.get(vi).position()).sub(p0);
+            pts.add(new double[] {d.dot(u), d.dot(v)});
+        }
+        final List<Integer> hull = convexHullIndices(pts);
+        if (hull.size() < 3) {
+            return false;
+        }
+        double area2 = 0.0;
+        for (int i = 0; i < hull.size(); i++) {
+            final double[] a = pts.get(hull.get(i));
+            final double[] b = pts.get(hull.get((i + 1) % hull.size()));
+            area2 += a[0] * b[1] - b[0] * a[1];
+        }
+        final double area = Math.abs(area2) * 0.5;
+        if (area < 1e-5 || area > maxArea) {
+            return false;
+        }
+        final Vector3d center = new Vector3d();
+        double uu = 0.0;
+        double vv = 0.0;
+        for (final int vi : hull) {
+            final SolidMesh.Vertex vvx = vs.get(vi);
+            center.add(vvx.position());
+            uu += vvx.u();
+            vv += vvx.v();
+        }
+        center.div(hull.size());
+        uu /= hull.size();
+        vv /= hull.size();
+        final int ci = vs.size();
+        vs.add(new SolidMesh.Vertex(center, n, uu, vv));
+        for (int i = 0; i < hull.size(); i++) {
+            final int a = hull.get(i);
+            final int b = hull.get((i + 1) % hull.size());
+            final Vector3d pa = vs.get(a).position();
+            final Vector3d pb = vs.get(b).position();
+            final Vector3d cross = new Vector3d(pb).sub(pa).cross(
+                    new Vector3d(center).sub(pa));
+            if (cross.dot(n) >= 0.0) {
+                idx.add(a);
+                idx.add(b);
+                idx.add(ci);
+            } else {
+                idx.add(b);
+                idx.add(a);
+                idx.add(ci);
+            }
+        }
+        return true;
+    }
+
+    private static List<Integer> convexHullIndices(final List<double[]> pts) {
+        final Integer[] order = new Integer[pts.size()];
+        for (int i = 0; i < order.length; i++) {
+            order[i] = i;
+        }
+        java.util.Arrays.sort(order, (a, b) -> {
+            final int c = Double.compare(pts.get(a)[0], pts.get(b)[0]);
+            return c != 0 ? c : Double.compare(pts.get(a)[1], pts.get(b)[1]);
+        });
+        final List<Integer> lower = new ArrayList<>();
+        for (final int i : order) {
+            while (lower.size() >= 2 && hullCross(pts.get(lower.get(lower.size() - 2)),
+                    pts.get(lower.get(lower.size() - 1)), pts.get(i)) <= 0) {
+                lower.remove(lower.size() - 1);
+            }
+            lower.add(i);
+        }
+        final List<Integer> upper = new ArrayList<>();
+        for (int k = order.length - 1; k >= 0; k--) {
+            final int i = order[k];
+            while (upper.size() >= 2 && hullCross(pts.get(upper.get(upper.size() - 2)),
+                    pts.get(upper.get(upper.size() - 1)), pts.get(i)) <= 0) {
+                upper.remove(upper.size() - 1);
+            }
+            upper.add(i);
+        }
+        lower.remove(lower.size() - 1);
+        upper.remove(upper.size() - 1);
+        lower.addAll(upper);
+        return lower;
+    }
+
+    private static double hullCross(final double[] o, final double[] a, final double[] b) {
+        return (a[0] - o[0]) * (b[1] - o[1]) - (a[1] - o[1]) * (b[0] - o[0]);
+    }
+
+    private static void addRepEdge(final Map<Long, int[]> count,
+                                   final Map<Long, Vector3d> dirA,
+                                   final Map<Long, Vector3d> dirB,
+                                   final Map<Long, Vector3d> edgeN,
+                                   final int a, final int b, final Vector3d n) {
+        if (a == b) {
+            return;
+        }
+        final int lo = Math.min(a, b);
+        final int hi = Math.max(a, b);
+        final long k = ((long) lo << 32) | (hi & 0xFFFFFFFFL);
+        final int[] c = count.computeIfAbsent(k, x -> new int[] {0, a, b});
+        c[0]++;
+        dirA.putIfAbsent(k, new Vector3d());
+        dirB.putIfAbsent(k, new Vector3d());
+        edgeN.putIfAbsent(k, n);
+    }
+
+    private static Vector3d loopNormal(final List<SolidMesh.Vertex> vs,
+                                       final List<Integer> loop) {
+        final Vector3d n = new Vector3d();
+        final Vector3d origin = vs.get(loop.get(0)).position();
+        for (int i = 0; i < loop.size(); i++) {
+            final Vector3d a = new Vector3d(vs.get(loop.get(i)).position()).sub(origin);
+            final Vector3d b = new Vector3d(vs.get(loop.get((i + 1) % loop.size())).position())
+                    .sub(origin);
+            n.add(a.cross(b));
+        }
+        return n;
+    }
+
+    private static String posKey(final Vector3d p) {
+        return String.format(java.util.Locale.ROOT, "%.4f,%.4f,%.4f", p.x, p.y, p.z);
     }
 
     // ------------------------------------------------------------------

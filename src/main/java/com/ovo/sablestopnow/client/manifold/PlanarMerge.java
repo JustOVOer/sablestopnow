@@ -521,7 +521,10 @@ public final class PlanarMerge {
         final SnapIndex snap = new SnapIndex(contours, contourVerts);
         final UvLookup lookup = new UvLookup(contours, contourVerts);
         final boolean hasUv = hasUv(contourVerts);
-        boolean uvOk = hasUv;
+        // ★ 一个平面组必须共用**同一个仿射 UV 场**，否则就是混了不同贴图
+        //   （典型：圆角切割留下的碎片和普通面同面不同图）⇒ 插值会在整个面上
+        //   产生斜向拉伸。整组退回主轴投影，贴图至少是连续、对齐格子的。
+        boolean uvOk = hasUv && uvAffine(contours, contourVerts, 0.02);
 
         for (int i = 0; i < np; i++) {
             final double x = p2[i][0];
@@ -556,11 +559,21 @@ public final class PlanarMerge {
                 q[1] = 0.0;
             }
         }
+        if (Boolean.getBoolean("sablestopnow.reprojectPlanarUv")) {
+            // 平面组统一用**并集平面坐标**做 UV。源三角形 UV 在孔/圆角附近可能
+            // 跨贴图边框不连续，插值会抽出白边/尖刺。
+            for (int i = 0; i < np; i++) {
+                uv[i][0] = p2[i][0];
+                uv[i][1] = p2[i][1];
+            }
+            uvOk = true;
+        }
 
         final Csg.Plane plane = new Csg.Plane(
                 new Csg.V3(fit.normal.x, fit.normal.y, fit.normal.z), fit.w);
         final int[] idx = tri.triangles();
         final List<Csg.Polygon> out = new ArrayList<>(idx.length / 3);
+        final java.util.Set<String> seen = new java.util.HashSet<>();
         for (int i = 0; i + 2 < idx.length; i += 3) {
             int ia = idx[i];
             int ib = idx[i + 1];
@@ -581,6 +594,14 @@ public final class PlanarMerge {
             if (cross.lengthSquared() < 1.0e-20) {
                 continue;
             }
+            // 退化三角形/重复三角形会在孔边叠出白色边框尖刺。
+            if (cross.length() * 0.5 < 1.0e-6) {
+                continue;
+            }
+            final String k = triKey(p3[ia], p3[ib], p3[ic]);
+            if (!seen.add(k)) {
+                continue;
+            }
             final boolean zeroUv = !hasUv || !uvOk;
             out.add(new Csg.Polygon(List.of(
                     vertex(p3[ia], fit.normal, zeroUv ? 0.0 : uv[ia][0],
@@ -593,9 +614,20 @@ public final class PlanarMerge {
         return new BuildResult(out.isEmpty() ? null : out, hasUv && !uvOk);
     }
 
+    private static String triKey(final Vector3d a, final Vector3d b, final Vector3d c) {
+        final String ka = Math.round(a.x * 1e6) + "," + Math.round(a.y * 1e6)
+                + "," + Math.round(a.z * 1e6);
+        final String kb = Math.round(b.x * 1e6) + "," + Math.round(b.y * 1e6)
+                + "," + Math.round(b.z * 1e6);
+        final String kc = Math.round(c.x * 1e6) + "," + Math.round(c.y * 1e6)
+                + "," + Math.round(c.z * 1e6);
+        final String[] s = {ka, kb, kc};
+        java.util.Arrays.sort(s);
+        return s[0] + "|" + s[1] + "|" + s[2];
+    }
+
     private static Csg.Vertex vertex(final Vector3d p, final Vector3d n,
-                                     final double u, final double v) {
-        return new Csg.Vertex(
+                                     final double u, final double v) {        return new Csg.Vertex(
                 new Csg.V3(p.x, p.y, p.z),
                 new Csg.V3(n.x, n.y, n.z),
                 new Csg.V3(u, v, 0.0));
@@ -610,6 +642,87 @@ public final class PlanarMerge {
             }
         }
         return false;
+    }
+
+    /**
+     * 平面组的 UV 是否共用**同一个仿射场**（{@code u,v} 是平面 2D 坐标的线性函数）。
+     *
+     * <p>平面合并会把这个平面上的所有碎片放在一起重新三角化；如果碎片来自
+     * 不同贴图（例如普通面和圆角切割残片），原来的 UV 插值会在整面上产生
+     * 斜向拉伸。这里先做一次最小二乘拟合：残差超容差就说明不能保留原 UV，
+     * 让调用方整组退回主轴投影 —— 至少保证贴图连续、对齐格子。
+     */
+    private static boolean uvAffine(final List<double[]> contours,
+                                    final List<List<Csg.Vertex>> contourVerts,
+                                    final double tol) {
+        int n = 0;
+        for (final List<Csg.Vertex> vs : contourVerts) {
+            n += vs.size();
+        }
+        if (n < 6) {
+            return true; // 点太少，无从判断；保留原 UV
+        }
+        final double[][] ata = new double[3][3];
+        final double[] atu = new double[3];
+        final double[] atv = new double[3];
+        for (int s = 0; s < contours.size(); s++) {
+            final double[] xy = contours.get(s);
+            final List<Csg.Vertex> vs = contourVerts.get(s);
+            for (int i = 0; i < vs.size(); i++) {
+                final double x = xy[i * 2];
+                final double y = xy[i * 2 + 1];
+                final double[] row = {x, y, 1.0};
+                for (int a = 0; a < 3; a++) {
+                    for (int b = 0; b < 3; b++) {
+                        ata[a][b] += row[a] * row[b];
+                    }
+                    atu[a] += row[a] * vs.get(i).uv().x();
+                    atv[a] += row[a] * vs.get(i).uv().y();
+                }
+            }
+        }
+        final double[] cu = solve3(ata, atu);
+        final double[] cv = solve3(ata, atv);
+        if (cu == null || cv == null) {
+            return false;
+        }
+        for (int s = 0; s < contours.size(); s++) {
+            final double[] xy = contours.get(s);
+            final List<Csg.Vertex> vs = contourVerts.get(s);
+            for (int i = 0; i < vs.size(); i++) {
+                final double x = xy[i * 2];
+                final double y = xy[i * 2 + 1];
+                final double ru = vs.get(i).uv().x() - (cu[0] * x + cu[1] * y + cu[2]);
+                final double rv = vs.get(i).uv().y() - (cv[0] * x + cv[1] * y + cv[2]);
+                if (Math.abs(ru) > tol || Math.abs(rv) > tol) {
+                    return false;
+                }
+            }
+        }
+        return true;
+    }
+
+    /** 3x3 线性方程组（Cramer）；奇异返回 null。 */
+    private static double[] solve3(final double[][] m, final double[] rhs) {
+        final double det = m[0][0] * (m[1][1] * m[2][2] - m[1][2] * m[2][1])
+                - m[0][1] * (m[1][0] * m[2][2] - m[1][2] * m[2][0])
+                + m[0][2] * (m[1][0] * m[2][1] - m[1][1] * m[2][0]);
+        if (Math.abs(det) < 1.0e-18) {
+            return null;
+        }
+        final double[] out = new double[3];
+        for (int col = 0; col < 3; col++) {
+            final double[][] q = new double[3][3];
+            for (int r = 0; r < 3; r++) {
+                for (int c = 0; c < 3; c++) {
+                    q[r][c] = c == col ? rhs[r] : m[r][c];
+                }
+            }
+            out[col] = (q[0][0] * (q[1][1] * q[2][2] - q[1][2] * q[2][1])
+                    - q[0][1] * (q[1][0] * q[2][2] - q[1][2] * q[2][0])
+                    + q[0][2] * (q[1][0] * q[2][1] - q[1][1] * q[2][0])) / det;
+        }
+        return out;
     }
 
     // ------------------------------------------------------------------

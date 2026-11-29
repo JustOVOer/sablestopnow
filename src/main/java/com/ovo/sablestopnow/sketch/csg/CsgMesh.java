@@ -128,7 +128,12 @@ public final class CsgMesh {
                 break;
             }
         }
-        for (final Csg.Polygon p : polys) {
+        // ★ 盒式投影的**轴**按"连通曲面片"统一：平面用自己的主轴；圆角带这类
+        //   曲面把相邻条带并成一组，整组只用一个轴 —— 否则相邻条带在 45° 附近
+        //   来回换轴，u/v 在条带之间整段跳变，贴图碎成白/灰尖刺（用户实测）。
+        final int[] axes = uvAxes(polys, uvOx, uvOy, uvOz);
+        for (int pi = 0; pi < polys.size(); pi++) {
+            final Csg.Polygon p = polys.get(pi);
             final List<Csg.Vertex> verts = p.vertices;
             if (verts.size() < 3) {
                 continue;
@@ -140,16 +145,15 @@ public final class CsgMesh {
             final Vector3d pn = p.plane == null ? null
                     : new Vector3d(p.plane.normal.x(), p.plane.normal.y(), p.plane.normal.z())
                             .normalize();
-            // ★ UV：按多边形法线的**主轴**做平面投影 ✓
-            //   CSG 生成的面没有天然 UV（原始实现给了 (0,0)）⇒ 整面只采样一个纹素
-            //   ⇒ 看起来"发黑/没有贴图"（实测：圆角面与被切掉的区域都是黑的）✗
-            final Vector3d nrmUv = pn == null
-                    ? new Vector3d(0, 1, 0)
-                    : new Vector3d(pn);
-            final double ax = Math.abs(nrmUv.x);
-            final double ay = Math.abs(nrmUv.y);
-            final double az = Math.abs(nrmUv.z);
-            final int axis = ax >= ay && ax >= az ? 0 : (ay >= az ? 1 : 2);
+            // ★ 方块贴图必须**与世界格子对齐**：用多边形主轴做平面投影，
+            //   u/v 直接取模型坐标。之前沿轮廓弧长/草图坐标的 UV 会让贴图边框
+            //   （Create 连接材质的灰边）落在模型内部任意位置 ⇒ "CTM 边框画在
+            //   错误的边上"（用户实测）。盒式投影让边框只出现在整数格线处。
+            final boolean boxUv = Boolean.parseBoolean(
+                    System.getProperty("sablestopnow.boxUv", "true"));
+            final int axis = axes[pi];
+            final boolean flat = pn != null && Math.max(Math.abs(pn.x),
+                    Math.max(Math.abs(pn.y), Math.abs(pn.z))) >= 0.999;
             boolean uvAllZero = true;
             for (final Csg.Vertex v : verts) {
                 if (Math.abs(v.uv().x()) > 1.0e-6 || Math.abs(v.uv().y()) > 1.0e-6) {
@@ -166,7 +170,13 @@ public final class CsgMesh {
                 final double pz = v.pos().z();
                 final double u;
                 final double vv;
-                if (!uvAllZero) {
+                // 平面：世界格盒式投影（框线落在整数格线上）。
+                // 曲面（圆角带）：沿用从输入网格传回的参数 UV —— 圆角带通常比
+                //   贴图边框还窄，盒式投影会让它整条压进边框、变成一条灰带。
+                if (boxUv && !flat && !uvAllZero) {
+                    u = v.uv().x();
+                    vv = v.uv().y();
+                } else if (!boxUv && !uvAllZero) {
                     u = v.uv().x();
                     vv = v.uv().y();
                 } else if (axis == 0) {
@@ -193,6 +203,139 @@ public final class CsgMesh {
             arr[i] = idx.get(i);
         }
         return new SolidMesh.Mesh(vs, arr);
+    }
+
+    /**
+     * 每个多边形盒式投影用哪个轴（0=X, 1=Y, 2=Z）。
+     *
+     * <p>平面多边形用自己的主轴。**曲面**（圆角带/圆孔壁）上相邻条带的法线
+     * 只差几度，但主轴会在 45° 附近来回翻（X↔Z、Y↔Z）⇒ u/v 在条带之间整段
+     * 跳变，贴图被撕成白/灰尖刺。这里把**共享一条边的曲面多边形**并成一组，
+     * 整组用面积加权平均法线的主轴 —— 同一条圆角带只有一个投影方向。
+     *
+     * <p>平面多边形不参与合并（否则整块大平面会被圆角带带偏），所以圆角
+     * 两端与平面相接处只是"换投影"的正常接缝，不会在带内部碎裂。
+     */
+    private static int[] uvAxes(final List<Csg.Polygon> polys,
+                                final double ox, final double oy, final double oz) {
+        final int n = polys.size();
+        final int[] axes = new int[n];
+        final Vector3d[] nrm = new Vector3d[n];
+        final double[] area = new double[n];
+        final boolean[] flat = new boolean[n];
+        final boolean[] usable = new boolean[n];
+        for (int i = 0; i < n; i++) {
+            final Csg.Polygon p = polys.get(i);
+            if (p == null || p.plane == null || p.vertices == null
+                    || p.vertices.size() < 3) {
+                continue;
+            }
+            final Vector3d v = new Vector3d(p.plane.normal.x(), p.plane.normal.y(),
+                    p.plane.normal.z());
+            if (v.lengthSquared() < 1.0e-24) {
+                continue;
+            }
+            v.normalize();
+            nrm[i] = v;
+            area[i] = polygonArea(p);
+            usable[i] = true;
+            flat[i] = Math.max(Math.abs(v.x), Math.max(Math.abs(v.y), Math.abs(v.z)))
+                    >= 0.999;
+        }
+        // 顶点（量化到 1e-5，局部原点）→ 多边形；共享**两个**顶点才算共享边。
+        final Map<String, List<Integer>> byVert = new HashMap<>();
+        for (int i = 0; i < n; i++) {
+            if (!usable[i] || flat[i]) {
+                continue; // 平面不参与曲面分组
+            }
+            final java.util.Set<String> keys = new java.util.HashSet<>();
+            for (final Csg.Vertex v : polys.get(i).vertices) {
+                final Csg.V3 q = v.pos();
+                keys.add(Math.round((q.x() - ox) * 1.0e5) + ","
+                        + Math.round((q.y() - oy) * 1.0e5) + ","
+                        + Math.round((q.z() - oz) * 1.0e5));
+            }
+            for (final String k : keys) {
+                byVert.computeIfAbsent(k, x -> new ArrayList<>()).add(i);
+            }
+        }
+        final int[] parent = new int[n];
+        for (int i = 0; i < n; i++) {
+            parent[i] = i;
+        }
+        final Map<Long, Integer> pairs = new HashMap<>();
+        for (final List<Integer> list : byVert.values()) {
+            for (int a = 0; a < list.size(); a++) {
+                for (int b = a + 1; b < list.size(); b++) {
+                    final int i = list.get(a);
+                    final int j = list.get(b);
+                    final int lo = Math.min(i, j);
+                    final int hi = Math.max(i, j);
+                    final Long key = ((long) lo << 32) | (hi & 0xFFFFFFFFL);
+                    final int c = pairs.merge(key, 1, Integer::sum);
+                    if (c == 2) {
+                        union(parent, i, j);
+                    }
+                }
+            }
+        }
+        final Map<Integer, Vector3d> groupN = new HashMap<>();
+        for (int i = 0; i < n; i++) {
+            if (!usable[i] || flat[i]) {
+                continue;
+            }
+            groupN.computeIfAbsent(find(parent, i), x -> new Vector3d())
+                    .fma(area[i], nrm[i]);
+        }
+        for (int i = 0; i < n; i++) {
+            if (!usable[i]) {
+                axes[i] = 1;
+                continue;
+            }
+            Vector3d v = nrm[i];
+            if (!flat[i]) {
+                final Vector3d g = groupN.get(find(parent, i));
+                if (g != null && g.lengthSquared() > 1.0e-18) {
+                    v = g;
+                }
+            }
+            axes[i] = Math.abs(v.x) >= Math.abs(v.y) && Math.abs(v.x) >= Math.abs(v.z)
+                    ? 0 : (Math.abs(v.y) >= Math.abs(v.z) ? 1 : 2);
+        }
+        return axes;
+    }
+
+    /** 多边形面积（扇形求和；只用于分组权重）。 */
+    private static double polygonArea(final Csg.Polygon p) {
+        double sum = 0.0;
+        final Csg.V3 o = p.vertices.get(0).pos();
+        for (int i = 1; i + 1 < p.vertices.size(); i++) {
+            final Csg.V3 a = p.vertices.get(i).pos();
+            final Csg.V3 b = p.vertices.get(i + 1).pos();
+            final double ux = a.x() - o.x();
+            final double uy = a.y() - o.y();
+            final double uz = a.z() - o.z();
+            final double vx = b.x() - o.x();
+            final double vy = b.y() - o.y();
+            final double vz = b.z() - o.z();
+            final double cx = uy * vz - uz * vy;
+            final double cy = uz * vx - ux * vz;
+            final double cz = ux * vy - uy * vx;
+            sum += Math.sqrt(cx * cx + cy * cy + cz * cz) * 0.5;
+        }
+        return sum;
+    }
+
+    private static int find(final int[] parent, final int i) {
+        return parent[i] == i ? i : (parent[i] = find(parent, parent[i]));
+    }
+
+    private static void union(final int[] parent, final int a, final int b) {
+        final int ra = find(parent, a);
+        final int rb = find(parent, b);
+        if (ra != rb) {
+            parent[rb] = ra;
+        }
     }
 
     /**

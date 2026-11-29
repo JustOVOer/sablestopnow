@@ -3893,6 +3893,25 @@ public final class ModelUi {
             index = Math.max(index, s.index() + 1);
         }
         index = Math.max(index, LOCAL_SOLID_INDEX.getOrDefault(triggerBody, 0) + 1);
+        // ★ 编辑已有触发点 ⇒ **原地更新**同一个特征（id/序号/草图不变），与基准面/圆角一致
+        final com.ovo.sablestopnow.sketch.Solid.Shape next =
+                new com.ovo.sablestopnow.sketch.Solid.Shape.TriggerPoint(
+                        triggerPoint[0], triggerPoint[1], triggerPoint[2],
+                        triggerNormal[0], triggerNormal[1], triggerNormal[2],
+                        triggerRadius.get(), triggerAction, triggerSourceSolid,
+                        triggerSourceFace);
+        if (commitShape(next)) {
+            com.ovo.sablestopnow.client.model.FeaturePreview.clear();
+            triggerPoint = null;
+            triggerNormal = null;
+            triggerBody = null;
+            triggerSourceSolid = null;
+            triggerSourceFace = -1;
+            lastTreeSignature = null;
+            refreshTreeNow();
+            ModelMode.prompt("model.prompt.feature_updated");
+            return true;
+        }
         // 与基准面一样：占位草图 id（触发点不需要真草图，FeatureDeps 会跳过检查）
         final java.util.UUID sk = java.util.UUID.nameUUIDFromBytes(
                 ("trigger:" + triggerBody + ":" + index)
@@ -4210,6 +4229,16 @@ public final class ModelUi {
             planeFaceOrigin = new double[] {pl.ox(), pl.oy(), pl.oz()};
             planeFaceNormal = new double[] {pl.nx(), pl.ny(), pl.nz()};
             planeDistance.set(Math.abs(pl.distance()));
+        } else if (shape instanceof final com.ovo.sablestopnow.sketch.Solid.Shape.TriggerPoint tp) {
+            // 触发点可编辑：预填点/法线/半径/功能，左栏与「完成」复用新建那一套
+            ModelMode.setTool(ModelTools.TRIGGER);
+            triggerPoint = new double[] {tp.ox(), tp.oy(), tp.oz()};
+            triggerNormal = new double[] {tp.nx(), tp.ny(), tp.nz()};
+            triggerBody = solid.body();
+            triggerSourceSolid = tp.sourceSolid();
+            triggerSourceFace = tp.sourceFace();
+            triggerRadius.set(tp.radius());
+            triggerAction = tp.action();
         } else {
             ok = false;
         }

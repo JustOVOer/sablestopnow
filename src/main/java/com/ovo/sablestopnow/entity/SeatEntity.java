@@ -77,7 +77,7 @@ public class SeatEntity extends Entity {
 
     @Override
     protected void positionRider(final Entity passenger, final MoveFunction move) {
-        move.accept(passenger, getX(), getY() + 0.35, getZ());
+        move.accept(passenger, getX(), getY() - 0.65, getZ());
     }
 
     @Override

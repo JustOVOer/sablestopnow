@@ -340,7 +340,7 @@ public final class CtmBorder {
                 continue;
             }
             addLoop(out, loop, n, width, vnormals,
-                    face.planar() ? 0.03 : 0.006);
+                    face.planar() ? 0.03 : 0.006, face.triangles());
         }
         return out;
     }
@@ -382,7 +382,8 @@ public final class CtmBorder {
     private static void addLoop(final List<Strip> out, final List<Vector3d> loop,
                                 final Vector3d n, final double width,
                                 final Map<String, Vector3d> vnormals,
-                                final double minLen) {
+                                final double minLen,
+                                final List<Vector3d[]> triangles) {
         final int m = loop.size();
         final Vector3d[] inner = new Vector3d[m];
         final Vector3d[] local = new Vector3d[m];
@@ -416,6 +417,17 @@ public final class CtmBorder {
             cos = Math.max(0.25, Math.min(1.0, cos));
             final double len = Math.min(width / cos, width * 4.0);
             inner[i] = new Vector3d(cur).fma(len, bis, new Vector3d());
+        }
+        // ★★ 孔环修正：环被统一成"绕 +n 逆时针"后，`n×d` 对**外环**指向面内 ✓，
+        //   但对**孔环**指向孔洞 ✗ —— 切割产生的孔，边框会画进孔里（用户实测
+        //   「洞的边框在洞内侧而不是外侧」）。这里不猜外环/孔环，直接用面自己的
+        //   三角形验证：沿内缩方向偏 δ 取一点，只有在
+        //     「当前侧不在面上 且 反侧在面上」
+        //   时才整体翻转。对平面（孔/凹口）和曲面带（局部法线）都成立。
+        if (flipInset(loop, inner, local, triangles, width)) {
+            for (int i = 0; i < m; i++) {
+                inner[i] = new Vector3d(loop.get(i)).mul(2.0).sub(inner[i]);
+            }
         }
 
         // 面的 2D 参考轴：用于把外法向映射到边框图的四条边（0 下/1 右/2 上/3 左）。
@@ -518,5 +530,132 @@ public final class CtmBorder {
 
     private static double axis(final Vector3d p, final int a) {
         return a == 0 ? p.x : (a == 1 ? p.y : p.z);
+    }
+
+    // ================================================================
+    // 内缩方向校验（孔环 / 凹口 / 曲面带通用）
+    // ================================================================
+
+    /**
+     * 内缩方向是否需要翻转。
+     *
+     * <p>取**最长的那条边**做采样（最可靠，不会被细碎短段带偏）：
+     * 从中点沿"左手法线"偏 δ 得到 {@code p+}，沿反方向偏 δ 得到 {@code p-}。
+     * 只有当 {@code p+} **不在**面上、而 {@code p-} **在**面上时才判定反了。
+     * 这个判据同时覆盖：
+     * <ul>
+     *   <li>外环：内侧是材料（在面上）⇒ 不翻；</li>
+     *   <li>孔环：环内是空洞（不在面上）⇒ 翻到材料侧；</li>
+     *   <li>曲面带：局部法线给出的切平面两侧，只有一侧还有本面的三角形。</li>
+     * </ul>
+     */
+    private static boolean flipInset(final List<Vector3d> loop, final Vector3d[] inner,
+                                     final Vector3d[] local, final List<Vector3d[]> triangles,
+                                     final double width) {
+        if (triangles == null || triangles.isEmpty() || loop.size() < 3) {
+            return false;
+        }
+        int best = -1;
+        double bestLen = 0.0;
+        for (int i = 0; i < loop.size(); i++) {
+            final double len = loop.get(i).distance(loop.get((i + 1) % loop.size()));
+            if (len > bestLen) {
+                bestLen = len;
+                best = i;
+            }
+        }
+        if (best < 0 || bestLen < 1.0e-3) {
+            return false;
+        }
+        final Vector3d a = loop.get(best);
+        final Vector3d b = loop.get((best + 1) % loop.size());
+        final Vector3d mid = new Vector3d(a).add(b).mul(0.5);
+        final Vector3d along = new Vector3d(b).sub(a).normalize();
+        final Vector3d ln = local[best];
+        if (ln.lengthSquared() < 1.0e-18) {
+            return false;
+        }
+        final Vector3d left = new Vector3d(ln).cross(along, new Vector3d());
+        if (left.lengthSquared() < 1.0e-18) {
+            return false;
+        }
+        left.normalize();
+        // δ 要小于半个边长，也不能超过边框宽度（否则会跨过窄条到对面去）。
+        final double delta = Math.max(1.0e-3,
+                Math.min(Math.min(width, bestLen * 0.45), 0.02));
+        final double tol = Math.max(1.5e-3, delta * 0.6);
+        final boolean leftOn = onFace(new Vector3d(mid).fma(delta, left, new Vector3d()),
+                triangles, tol);
+        final boolean rightOn = onFace(new Vector3d(mid).fma(-delta, left, new Vector3d()),
+                triangles, tol);
+        return !leftOn && rightOn;
+    }
+
+    /** 点是否落在面的任一三角形上（距离 ≤ tol）。 */
+    private static boolean onFace(final Vector3d p, final List<Vector3d[]> triangles,
+                                  final double tol) {
+        final double t2 = tol * tol;
+        for (final Vector3d[] tri : triangles) {
+            if (tri == null || tri.length < 3) {
+                continue;
+            }
+            if (pointTriangleDistanceSq(p, tri[0], tri[1], tri[2]) <= t2) {
+                return true;
+            }
+        }
+        return false;
+    }
+
+    /**
+     * 点到三角形的最近距离平方（Ericson《Real-Time Collision Detection》5.1.5，
+     * 分区域取最近特征：顶点 / 边 / 面内部）。
+     */
+    private static double pointTriangleDistanceSq(final Vector3d p, final Vector3d a,
+                                                  final Vector3d b, final Vector3d c) {
+        final Vector3d ab = new Vector3d(b).sub(a);
+        final Vector3d ac = new Vector3d(c).sub(a);
+        final Vector3d ap = new Vector3d(p).sub(a);
+        final double d1 = ab.dot(ap);
+        final double d2 = ac.dot(ap);
+        if (d1 <= 0.0 && d2 <= 0.0) {
+            return ap.lengthSquared();
+        }
+        final Vector3d bp = new Vector3d(p).sub(b);
+        final double d3 = ab.dot(bp);
+        final double d4 = ac.dot(bp);
+        if (d3 >= 0.0 && d4 <= d3) {
+            return bp.lengthSquared();
+        }
+        final double vc = d1 * d4 - d3 * d2;
+        if (vc <= 0.0 && d1 >= 0.0 && d3 <= 0.0) {
+            final double v = d1 / (d1 - d3);
+            final Vector3d q = new Vector3d(a).fma(v, ab, new Vector3d());
+            return q.sub(p, new Vector3d()).lengthSquared();
+        }
+        final Vector3d cp = new Vector3d(p).sub(c);
+        final double d5 = ab.dot(cp);
+        final double d6 = ac.dot(cp);
+        if (d6 >= 0.0 && d5 <= d6) {
+            return cp.lengthSquared();
+        }
+        final double vb = d5 * d2 - d1 * d6;
+        if (vb <= 0.0 && d2 >= 0.0 && d6 <= 0.0) {
+            final double w = d2 / (d2 - d6);
+            final Vector3d q = new Vector3d(a).fma(w, ac, new Vector3d());
+            return q.sub(p, new Vector3d()).lengthSquared();
+        }
+        final double va = d3 * d6 - d5 * d4;
+        if (va <= 0.0 && (d4 - d3) >= 0.0 && (d5 - d6) >= 0.0) {
+            final double w = (d4 - d3) / ((d4 - d3) + (d5 - d6));
+            final Vector3d q = new Vector3d(b)
+                    .fma(w, new Vector3d(c).sub(b), new Vector3d());
+            return q.sub(p, new Vector3d()).lengthSquared();
+        }
+        final double denom = 1.0 / (va + vb + vc);
+        final double v = vb * denom;
+        final double w = vc * denom;
+        final Vector3d q = new Vector3d(a).fma(v, ab, new Vector3d())
+                .fma(w, ac, new Vector3d());
+        return new Vector3d(p).sub(q).lengthSquared();
     }
 }

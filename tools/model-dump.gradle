@@ -20,6 +20,11 @@ allprojects { p ->
                 classpath = p.sourceSets.main.runtimeClasspath
                 mainClass = 'SketchSolverCheck'
             }
+            p.tasks.register('probeCtm', JavaExec) {
+                dependsOn p.tasks.named('classes')
+                classpath = p.sourceSets.main.runtimeClasspath
+                mainClass = 'CtmBorderProbe'
+            }
         }
     }
 }

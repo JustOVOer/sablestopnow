@@ -322,6 +322,69 @@ public record Solid(UUID id, UUID body, UUID sketchId, int index, Solid.Shape sh
                 Objects.requireNonNull(params, "旋转参数不能为空");
             }
         }
+
+        /**
+         * **功能触发点**：模型表面的一个点 + 该点所在平面的法线 + 触发半径 + 要触发的功能。
+         *
+         * <p>它不是材料（boxes/mesh/edges 全空），而是"玩家视线穿过平面上的这个圆就触发"的
+         * 交互特征。与 {@link Plane} 一样复用 {@code SolidData}/网络/树行/顺序那一整套链路。
+         *
+         * @param action 功能 id（目前只有 {@link #ACTION_SIT} = 坐下）
+         */
+        record TriggerPoint(double ox, double oy, double oz,
+                            double nx, double ny, double nz,
+                            double radius, String action,
+                            java.util.UUID sourceSolid, int sourceFace)
+                implements Shape {
+
+            /** 坐下。 */
+            public static final String ACTION_SIT = "sit";
+
+            public TriggerPoint {
+                final double len = Math.sqrt(nx * nx + ny * ny + nz * nz);
+                if (!Double.isFinite(len) || len < 1.0e-9) {
+                    throw new IllegalArgumentException("触发点法线不能是零向量");
+                }
+                nx /= len;
+                ny /= len;
+                nz /= len;
+                if (!Double.isFinite(radius) || radius <= 0.0) {
+                    radius = 0.5;
+                }
+                radius = Math.max(0.1, Math.min(8.0, radius));
+                action = action == null || action.isBlank() ? ACTION_SIT : action;
+            }
+
+            /** 圆所在平面的两个正交轴（局部坐标，用于画圆/判定）。 */
+            public Vector3d[] planeAxes() {
+                final Vector3d n = new Vector3d(nx, ny, nz);
+                Vector3d u = n.cross(new Vector3d(0, 1, 0), new Vector3d());
+                if (u.lengthSquared() < 1.0e-9) {
+                    u = n.cross(new Vector3d(1, 0, 0), new Vector3d());
+                }
+                u.normalize();
+                final Vector3d v = n.cross(u, new Vector3d()).normalize();
+                return new Vector3d[] {u, v};
+            }
+
+            /** 圆上一圈点（局部坐标，{@code segments} 段）。 */
+            public java.util.List<Vector3d> ring(final int segments) {
+                final Vector3d[] ax = planeAxes();
+                final int n = Math.max(8, segments);
+                final java.util.List<Vector3d> out = new java.util.ArrayList<>(n);
+                for (int i = 0; i < n; i++) {
+                    final double a = Math.PI * 2.0 * i / n;
+                    out.add(new Vector3d(ox, oy, oz)
+                            .fma(Math.cos(a) * radius, ax[0])
+                            .fma(Math.sin(a) * radius, ax[1]));
+                }
+                return out;
+            }
+
+            public boolean isSit() {
+                return ACTION_SIT.equals(action);
+            }
+        }
     }
 
     public Solid {
@@ -548,6 +611,27 @@ public record Solid(UUID id, UUID body, UUID sketchId, int index, Solid.Shape sh
         return this.shape instanceof Shape.Plane;
     }
 
+    /** 是不是功能触发点特征 ✓ */
+    public boolean isTrigger() {
+        return this.shape instanceof Shape.TriggerPoint;
+    }
+
+    /** 触发点参数（不是触发点返回 null）✓ */
+    public Shape.TriggerPoint trigger() {
+        return this.shape instanceof final Shape.TriggerPoint t ? t : null;
+    }
+
+    /** 新建一个**功能触发点**（与基准面一样用确定性占位草图 id）✓。 */
+    public static Solid createTrigger(final UUID body, final UUID sketchId, final int index,
+                                      final double ox, final double oy, final double oz,
+                                      final double nx, final double ny, final double nz,
+                                      final double radius, final String action,
+                                      final UUID sourceSolid, final int sourceFace) {
+        return new Solid(UUID.randomUUID(), body, sketchId, index,
+                new Shape.TriggerPoint(ox, oy, oz, nx, ny, nz, radius, action,
+                        sourceSolid, sourceFace), SolidAppearance.EMPTY);
+    }
+
     /** 新建一个拉伸实体，并指定外观（贴图）。 */
     public static Solid create(final UUID body, final UUID sketchId, final int index,
                                final Extrude.Params params, final SolidAppearance look) {
@@ -661,6 +745,7 @@ public record Solid(UUID id, UUID body, UUID sketchId, int index, Solid.Shape sh
             case Shape.Cut c -> List.of(); // 切割体没有自己的碰撞 ✓
             case Shape.RevolutionCut c -> List.of(); // 旋转切割同样不提供碰撞 ✓
             case Shape.Plane p -> List.of(); // 基准面不是材料 ✓
+            case Shape.TriggerPoint tp -> List.of(); // 触发点不是材料 ✓
             case Shape.Fillet f -> List.of(); // 圆角本身不产生材料（它产生"要挖掉的盒子"）✓
             case Shape.Mirror m -> List.of(); // 镜像的材料由反射得出 ✓
             case Shape.Pattern pt -> List.of(); // 阵列材料由平移得出 ✓
@@ -761,6 +846,7 @@ public record Solid(UUID id, UUID body, UUID sketchId, int index, Solid.Shape sh
             case Shape.Cut c -> 0.0; // 切割体不提供材料体积 ✓
             case Shape.RevolutionCut c -> 0.0; // 旋转切割不提供材料体积 ✓
             case Shape.Plane p -> 0.0; // 基准面不是材料 ✓
+            case Shape.TriggerPoint tp -> 0.0; // 触发点不是材料 ✓
             case Shape.Fillet f -> 0.0; // 圆角本身不产生材料（它产生"要挖掉的盒子"）✓
             case Shape.Mirror m -> 0.0; // 镜像的材料由反射得出 ✓
             case Shape.Pattern pt -> 0.0; // 阵列材料由平移得出 ✓
@@ -876,6 +962,7 @@ public record Solid(UUID id, UUID body, UUID sketchId, int index, Solid.Shape sh
             case Shape.Cut c -> EMPTY_MESH; // 切割体不渲染 ✓
             case Shape.RevolutionCut c -> EMPTY_MESH; // 旋转切割不渲染 ✓
             case Shape.Plane p -> EMPTY_MESH; // 基准面不是材料 ✓
+            case Shape.TriggerPoint tp -> EMPTY_MESH; // 触发点不是材料 ✓
             case Shape.Fillet f -> EMPTY_MESH; // 圆角本身不产生材料（它产生"要挖掉的盒子"）✓
             case Shape.Mirror m -> EMPTY_MESH; // 镜像的材料由反射得出 ✓
             case Shape.Pattern pt -> EMPTY_MESH; // 阵列材料由平移得出 ✓
@@ -899,6 +986,7 @@ public record Solid(UUID id, UUID body, UUID sketchId, int index, Solid.Shape sh
             case Shape.Cut c -> List.of(); // 切割体不画线框 ✓
             case Shape.RevolutionCut c -> List.of(); // 旋转切割不画线框 ✓
             case Shape.Plane p -> List.of(); // 基准面不是材料 ✓
+            case Shape.TriggerPoint tp -> List.of(); // 触发点不是材料 ✓
             case Shape.Fillet f -> List.of(); // 圆角本身不产生材料（它产生"要挖掉的盒子"）✓
             case Shape.Mirror m -> List.of(); // 镜像的材料由反射得出 ✓
             case Shape.Pattern pt -> List.of(); // 阵列材料由平移得出 ✓

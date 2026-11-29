@@ -164,6 +164,8 @@ public final class ModelUi {
             openPanels();
             return;
         }
+        // 触发点工具的黄色预览要**每帧**跟着鼠标（不能等 12 帧的重建节奏）
+        tickTriggerPreview();
         if (--refreshCountdown > 0) {
             return;
         }
@@ -318,6 +320,9 @@ public final class ModelUi {
                             refreshLeftPanel();
                         }, "model.tool.plane.hint",
                         ModelTools.PLANE.equals(tool)));
+                pager.addItem(featureIconButton("model.tool.trigger", "trigger",
+                        ModelUi::startTriggerTool, "model.tool.trigger.hint",
+                        ModelTools.TRIGGER.equals(tool)));
                 pager.addItem(featureIconButton("model.tool.cut", "cut",
                         () -> {
                             cutMode = true;    // 进来就是切割模式 ✓
@@ -1602,6 +1607,7 @@ public final class ModelUi {
     private static final com.ovo.sablestopnow.client.gui.lib.Prop<Double> planeDistance =
             com.ovo.sablestopnow.client.gui.lib.Prop.of("feature.plane.distance", 0.5);
     private static final String CMD_PLANE_DISTANCE = "feature.plane.distance";
+    private static final String CMD_TRIGGER_RADIUS = "feature.trigger.radius";
     private static final com.ovo.sablestopnow.client.gui.lib.Prop<Double> filletRadius =
             com.ovo.sablestopnow.client.gui.lib.Prop.of("feature.fillet.radius", 0.25);
     private static final String CMD_FILLET_RADIUS = "feature.fillet.radius";
@@ -3541,6 +3547,20 @@ public final class ModelUi {
     private static double[] planeFaceOrigin;
     private static double[] planeFaceNormal;
     private static java.util.UUID planeSourceSolid;
+    // ============ 功能触发点工具 ============
+    /** 已落下的点（局部坐标）+ 所在面法线；null = 还没落下（黄色预览阶段）。 */
+    private static double[] triggerPoint;
+    private static double[] triggerNormal;
+    private static java.util.UUID triggerBody;
+    private static java.util.UUID triggerSourceSolid;
+    private static int triggerSourceFace = -1;
+    /** 要触发的功能（目前只有 sit = 坐下）。 */
+    private static String triggerAction = com.ovo.sablestopnow.sketch.Solid.Shape.TriggerPoint
+            .ACTION_SIT;
+    /** 触发半径（格）。 */
+    private static final com.ovo.sablestopnow.client.gui.lib.Prop<Double> triggerRadius =
+            com.ovo.sablestopnow.client.gui.lib.Prop.of("trigger.radius", 0.6);
+
     /** 拾取到的那条棱/那个面**属于哪个实体**（用于把新特征挂到它的真实草图上）✓ */
     private static java.util.UUID planeSolidId;
     /** 当前在树里选中的实体（左栏据此显示"特征操作"：上移/下移/删除/贴图）✓ */
@@ -3702,6 +3722,181 @@ public final class ModelUi {
         com.ovo.sablestopnow.SablestopNow.LOGGER.info(
                 "[plane] picked via BLOCK FACE body={} face={} local={}",
                 sub.getUniqueId(), face, java.util.Arrays.toString(planeFaceOrigin));
+        return true;
+    }
+
+    // ================================================================
+    // 功能触发点工具
+    // ================================================================
+
+    /** 进入「功能触发点」工具：清掉上次的点，左栏显示步骤。 */
+    private static void startTriggerTool() {
+        cutMode = false;
+        triggerPoint = null;
+        triggerNormal = null;
+        triggerBody = null;
+        triggerSourceSolid = null;
+        triggerSourceFace = -1;
+        com.ovo.sablestopnow.client.model.FeaturePreview.clear();
+        startTool(ModelTools.TRIGGER);
+        lastLeftSignature = null;
+        refreshLeftPanel();
+    }
+
+    /**
+     * 每帧调用：还没落下时，把鼠标下的点做成**黄色预览**——
+     * 一个点 + 该点所在平面上以它为圆心的圆（半径 = 当前触发半径）。
+     */
+    public static void tickTriggerPreview() {
+        if (!ModelTools.TRIGGER.equals(ModelMode.tool()) || triggerPoint != null) {
+            return;
+        }
+        final com.ovo.sablestopnow.client.model.FeatureHover.Hit h =
+                com.ovo.sablestopnow.client.model.FeatureHover.get();
+        if (h == null || h.localCenter() == null || h.localNormal() == null) {
+            return; // 没有悬停面 ⇒ 保留上一次的预览（不移除，避免闪烁）
+        }
+        final org.joml.Vector3d c = new org.joml.Vector3d(h.localCenter());
+        final org.joml.Vector3d n = new org.joml.Vector3d(h.localNormal()).normalize();
+        final java.util.List<com.ovo.sablestopnow.client.model.FeaturePreview.Seg> segs =
+                triggerSegs(c, n, triggerRadius.get());
+        com.ovo.sablestopnow.client.model.FeaturePreview.set(h.body(), n, segs);
+    }
+
+    /** 触发点的线与圆（局部坐标）：点在平面上的圆 + 点处的三向小十字。 */
+    private static java.util.List<com.ovo.sablestopnow.client.model.FeaturePreview.Seg>
+            triggerSegs(final org.joml.Vector3d c, final org.joml.Vector3d n,
+                        final double radius) {
+        final java.util.List<com.ovo.sablestopnow.client.model.FeaturePreview.Seg> segs =
+                new java.util.ArrayList<>();
+        org.joml.Vector3d u = n.cross(new org.joml.Vector3d(0, 1, 0), new org.joml.Vector3d());
+        if (u.lengthSquared() < 1.0e-9) {
+            u = n.cross(new org.joml.Vector3d(1, 0, 0), new org.joml.Vector3d());
+        }
+        u.normalize();
+        final org.joml.Vector3d v = n.cross(u, new org.joml.Vector3d()).normalize();
+        final int ringSegs = 48;
+        final double r = Math.max(0.1, radius);
+        for (int i = 0; i < ringSegs; i++) {
+            final double a0 = Math.PI * 2.0 * i / ringSegs;
+            final double a1 = Math.PI * 2.0 * (i + 1) / ringSegs;
+            segs.add(new com.ovo.sablestopnow.client.model.FeaturePreview.Seg(
+                    new org.joml.Vector3d(c).fma(Math.cos(a0) * r, u).fma(Math.sin(a0) * r, v),
+                    new org.joml.Vector3d(c).fma(Math.cos(a1) * r, u).fma(Math.sin(a1) * r, v)));
+        }
+        // 点本身：三向短十字（在圆平面上 + 沿法线）
+        final double t = 0.18;
+        for (final org.joml.Vector3d d : new org.joml.Vector3d[] {u, v, n}) {
+            segs.add(new com.ovo.sablestopnow.client.model.FeaturePreview.Seg(
+                    new org.joml.Vector3d(c).fma(-t, d), new org.joml.Vector3d(c).fma(t, d)));
+        }
+        return segs;
+    }
+
+    /** 点中模型表面：落下触发点（白色阶段）并让左栏显示功能/半径/创建。 */
+    public static boolean triggerPick(final com.ovo.sablestopnow.client.model.FeatureHover.Hit hit) {
+        if (hit == null || hit.localCenter() == null || hit.localNormal() == null) {
+            return false;
+        }
+        triggerPoint = new double[] {hit.localCenter().x, hit.localCenter().y,
+                hit.localCenter().z};
+        triggerNormal = new double[] {hit.localNormal().x, hit.localNormal().y,
+                hit.localNormal().z};
+        triggerBody = hit.body();
+        triggerSourceSolid = hit.solidId();
+        triggerSourceFace = hit.face() == null ? -1 : hit.face().id();
+        com.ovo.sablestopnow.client.model.FeaturePreview.set(hit.body(),
+                new org.joml.Vector3d(triggerNormal),
+                triggerSegs(new org.joml.Vector3d(triggerPoint),
+                        new org.joml.Vector3d(triggerNormal), triggerRadius.get()));
+        lastLeftSignature = null;
+        refreshLeftPanel();
+        com.ovo.sablestopnow.SablestopNow.LOGGER.info(
+                "[trigger] picked body={} face={} point={}", triggerBody, triggerSourceFace,
+                java.util.Arrays.toString(triggerPoint));
+        return true;
+    }
+
+    /** 左栏：功能选择（目前只有坐下）+ 触发半径 + 创建。 */
+    private static void buildTriggerControls(
+            final com.ovo.sablestopnow.client.gui.lib.Container body) {
+        final Component line = triggerPoint == null
+                ? Component.translatable("model.trigger.step1")
+                : Component.translatable("model.trigger.picked",
+                        String.format(java.util.Locale.ROOT, "%.2f, %.2f, %.2f",
+                                triggerPoint[0], triggerPoint[1], triggerPoint[2]));
+        body.add(new Label(line).color(0xFFCFD8FF));
+        body.add(new com.ovo.sablestopnow.client.gui.lib.Separator());
+        body.add(new Label(Component.translatable("model.trigger.func")).color(0xFFB9C0EE));
+        final Button sit = new Button(Component.translatable("model.trigger.func.sit"), () -> {
+            triggerAction = com.ovo.sablestopnow.sketch.Solid.Shape.TriggerPoint.ACTION_SIT;
+            forceRefreshLeft();
+        });
+        sit.width(Widget.FILL);
+        sit.toggled = com.ovo.sablestopnow.sketch.Solid.Shape.TriggerPoint.ACTION_SIT
+                .equals(triggerAction);
+        body.add(sit);
+        // 半径：改值只更新待定值 + 预览（用户要求"允许调整触发半径"）
+        com.ovo.sablestopnow.client.gui.lib.Cmd.declare(CMD_TRIGGER_RADIUS);
+        final com.ovo.sablestopnow.client.gui.lib.UiField radius =
+                com.ovo.sablestopnow.client.gui.lib.UiField.number(
+                        "model.trigger.radius", CMD_TRIGGER_RADIUS, triggerRadius,
+                        0.1, 8.0, 0.1);
+        radius.commit(v -> {
+            triggerRadius.set(v);
+            if (triggerPoint != null) {
+                com.ovo.sablestopnow.client.model.FeaturePreview.set(triggerBody,
+                        new org.joml.Vector3d(triggerNormal),
+                        triggerSegs(new org.joml.Vector3d(triggerPoint),
+                                new org.joml.Vector3d(triggerNormal), v));
+            }
+            lastLeftSignature = null;
+        });
+        body.add(radius);
+        if (triggerPoint != null) {
+            body.add(new Button(Component.translatable("model.trigger.create"),
+                    ModelUi::createTriggerFeature).width(Widget.FILL));
+        }
+    }
+
+    /** 用当前落点创建触发点特征（服务端权威保存，成功后清状态）。 */
+    private static boolean createTriggerFeature() {
+        final net.minecraft.client.Minecraft mc = net.minecraft.client.Minecraft.getInstance();
+        final net.minecraft.world.level.Level level = mc == null ? null : mc.level;
+        if (level == null || triggerPoint == null || triggerNormal == null
+                || triggerBody == null) {
+            return false;
+        }
+        int index = 1;
+        for (final com.ovo.sablestopnow.sketch.Solid s
+                : com.ovo.sablestopnow.sketch.SolidClientState.ofBody(level, triggerBody)) {
+            index = Math.max(index, s.index() + 1);
+        }
+        index = Math.max(index, LOCAL_SOLID_INDEX.getOrDefault(triggerBody, 0) + 1);
+        // 与基准面一样：占位草图 id（触发点不需要真草图，FeatureDeps 会跳过检查）
+        final java.util.UUID sk = java.util.UUID.nameUUIDFromBytes(
+                ("trigger:" + triggerBody + ":" + index)
+                        .getBytes(java.nio.charset.StandardCharsets.UTF_8));
+        final com.ovo.sablestopnow.sketch.Solid t =
+                com.ovo.sablestopnow.sketch.Solid.createTrigger(triggerBody, sk, index,
+                        triggerPoint[0], triggerPoint[1], triggerPoint[2],
+                        triggerNormal[0], triggerNormal[1], triggerNormal[2],
+                        triggerRadius.get(), triggerAction, triggerSourceSolid,
+                        triggerSourceFace);
+        com.ovo.sablestopnow.network.SolidNetworking.sendSave(t);
+        LOCAL_SOLID_INDEX.put(triggerBody, t.index());
+        com.ovo.sablestopnow.client.model.FeaturePreview.clear();
+        triggerPoint = null;
+        triggerNormal = null;
+        triggerBody = null;
+        triggerSourceSolid = null;
+        triggerSourceFace = -1;
+        lastTreeSignature = null;
+        refreshTreeNow();
+        ModelMode.setTool(ModelTools.NONE);
+        lastLeftSignature = null;
+        refreshLeftPanel();
+        ModelMode.prompt("model.trigger.hint_gaze");
         return true;
     }
 
@@ -5105,6 +5300,10 @@ public final class ModelUi {
           // ★ 已移除：选中实体后左栏弹出「上移/下移/贴图/删除」的旧方案。
           //   它会在任何工具下抢占左栏（且一直占着），与树上每行的操作行重复；
           //   现在的入口只在右侧树的行上。保留代码只会再犯同样的抢占问题。
+          if (ModelTools.TRIGGER.equals(tool)) {
+              buildTriggerControls(body);
+              return;
+          }
           if (ModelTools.PLANE.equals(tool)) {              body.add(new Label(Component.translatable("model.tool.plane.hint")).color(0xFFCFD8FF));
               body.add(new com.ovo.sablestopnow.client.gui.lib.Separator());
               body.add(new Label(planeFaceOrigin == null

@@ -223,6 +223,22 @@ public class SolidData extends SavedData {
                   }
                   entry.putInt("srcFace", p.sourceFace());
               }
+              case Solid.Shape.TriggerPoint t -> {
+                  // 功能触发点：点 + 法线 + 半径 + 功能 id（不是材料）
+                  entry.putString("shape", "trigger");
+                  entry.putDouble("ox", t.ox());
+                  entry.putDouble("oy", t.oy());
+                  entry.putDouble("oz", t.oz());
+                  entry.putDouble("nx", t.nx());
+                  entry.putDouble("ny", t.ny());
+                  entry.putDouble("nz", t.nz());
+                  entry.putDouble("radius", t.radius());
+                  entry.putString("action", t.action());
+                  if (t.sourceSolid() != null) {
+                      entry.put("srcSolid", NbtUtils.createUUID(t.sourceSolid()));
+                  }
+                  entry.putInt("srcFace", t.sourceFace());
+              }
               case Solid.Shape.Fillet f -> {
                   // ★ item 8：圆角特征 ✓（半径 + 每条棱的源实体与两个端点）
                   entry.putString("shape", "fillet");
@@ -444,6 +460,16 @@ public class SolidData extends SavedData {
                           entry.getDouble("ox"), entry.getDouble("oy"), entry.getDouble("oz"),
                           entry.getDouble("nx"), entry.getDouble("ny"), entry.getDouble("nz"),
                           entry.getDouble("dist"),
+                          entry.contains("srcSolid")
+                                  ? NbtUtils.loadUUID(entry.get("srcSolid")) : null,
+                          entry.getInt("srcFace"));
+                  case "trigger" -> new Solid.Shape.TriggerPoint(
+                          entry.getDouble("ox"), entry.getDouble("oy"), entry.getDouble("oz"),
+                          entry.getDouble("nx"), entry.getDouble("ny"), entry.getDouble("nz"),
+                          entry.getDouble("radius"),
+                          entry.contains("action")
+                                  ? entry.getString("action")
+                                  : Solid.Shape.TriggerPoint.ACTION_SIT,
                           entry.contains("srcSolid")
                                   ? NbtUtils.loadUUID(entry.get("srcSolid")) : null,
                           entry.getInt("srcFace"));

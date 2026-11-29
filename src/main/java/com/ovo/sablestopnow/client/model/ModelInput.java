@@ -529,6 +529,17 @@ public final class ModelInput {
             }
             return true;
         }
+        // ★ 功能触发点：点模型表面落下触发点（落下前是黄色预览，落下后左栏可调功能/半径）
+        if (com.ovo.sablestopnow.client.model.ModelTools.TRIGGER.equals(ModelMode.tool())) {
+            final com.ovo.sablestopnow.client.model.FeatureHover.Hit th =
+                    com.ovo.sablestopnow.client.model.ModelUi.pickOnDemand();
+            if (th != null) {
+                com.ovo.sablestopnow.client.model.ModelUi.triggerPick(th);
+            } else {
+                ModelMode.prompt("model.plane.pick_face");
+            }
+            return true;
+        }
         return false;
     }
 

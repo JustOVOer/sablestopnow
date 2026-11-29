@@ -36,6 +36,12 @@ public final class ModelTools {
     /** **基准面特征**（item 7）：点一个模型面 + 设距离 ⇒ 新建基准面 ✓ */
     public static final String PLANE = "plane";
 
+    /**
+     * **功能触发点**：模型表面一个点 + 所在平面上的圆；玩家视线穿过这个圆
+     * （且在可触及范围内）就触发选定功能（目前只有"坐下"）。
+     */
+    public static final String TRIGGER = "trigger";
+
     /** **圆角特征**（item 8）：点一条棱 + 设半径 ⇒ 新建圆角 ✓ */
     public static final String FILLET = "fillet";
 
@@ -73,6 +79,7 @@ public final class ModelTools {
             case FORCE -> "model.tool.force";
             case SKETCH -> "model.tool.sketch";
             case EXTRUDE -> "model.tool.extrude";
+            case TRIGGER -> "model.tool.trigger";
             case CLONE -> "model.tool.clone";
             default -> "model.tool.none";
         };
@@ -87,6 +94,7 @@ public final class ModelTools {
             case FORCE -> "model.tool.force.hint";
             case SKETCH -> "model.tool.sketch.hint";
             case EXTRUDE -> "model.tool.extrude.hint";
+            case TRIGGER -> "model.tool.trigger.hint";
             case CLONE -> "model.tool.clone.hint";
             default -> "model.tool.none.hint";
         };

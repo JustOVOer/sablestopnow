@@ -66,8 +66,9 @@ public final class FeatureDeps {
         // ② 依赖的草图必须存在（草图集合允许为 null = 调用方不检查）
         if (existingSketchIds != null) {
             for (final Solid s : solids) {
-                if (s.shape() instanceof Solid.Shape.Plane) {
-                    continue; // 基准面没有真实草图（占位 id）✓
+                if (s.shape() instanceof Solid.Shape.Plane
+                        || s.shape() instanceof Solid.Shape.TriggerPoint) {
+                    continue; // 基准面/触发点没有真实草图（占位 id）✓
                 }
                 if (!existingSketchIds.contains(s.sketchId())) {
                     return "model.order.missing_sketch";

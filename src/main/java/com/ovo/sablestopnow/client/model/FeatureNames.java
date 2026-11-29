@@ -64,6 +64,9 @@ public final class FeatureNames {
         if (solid.isPlane()) {
             return "基准面";
         }
+        if (solid.shape() instanceof Solid.Shape.TriggerPoint) {
+            return "触发点";
+        }
         if (solid.shape() instanceof Solid.Shape.Cut) {
             return "切割";
         }

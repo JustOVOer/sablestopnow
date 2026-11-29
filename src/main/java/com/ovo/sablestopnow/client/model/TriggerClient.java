@@ -301,7 +301,7 @@ public final class TriggerClient {
             }
             Object[] entry = FACE_CACHE.get(solidId);
             if (entry == null || entry[0] != placed.mesh()) {
-                final Features.Graph graph = Features.of(placed);
+                final Features.Graph graph = Features.ofMeshCached(placed.solid().id(), placed.mesh());
                 entry = new Object[] {placed.mesh(),
                         graph == null ? List.<Features.Face>of() : graph.faces()};
                 FACE_CACHE.put(solidId, entry);

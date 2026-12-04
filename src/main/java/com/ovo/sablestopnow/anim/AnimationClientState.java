@@ -5,6 +5,7 @@ import net.minecraft.nbt.CompoundTag;
 import net.minecraft.nbt.ListTag;
 import net.minecraft.nbt.Tag;
 import net.minecraft.resources.ResourceLocation;
+import org.jetbrains.annotations.Nullable;
 
 import java.util.HashMap;
 import java.util.Map;
@@ -102,6 +103,29 @@ public final class AnimationClientState {
 
     public static boolean hasAny() {
         return !current().isEmpty();
+    }
+
+    /**
+     * 某个触发点/文字被哪些动画引用 → 复合矩阵（树序，先应用前面的）。
+     *
+     * @param trigger true = 查 attachedTriggers，false = 查 attachedTexts
+     */
+    @Nullable
+    public static org.joml.Matrix4d attachedMatrix(final UUID featureId, final boolean trigger) {
+        org.joml.Matrix4d out = null;
+        for (final Animation animation : current()) {
+            if (!animation.valid()) {
+                continue;
+            }
+            final java.util.List<UUID> ids = trigger
+                    ? animation.attachedTriggers() : animation.attachedTexts();
+            if (!ids.contains(featureId)) {
+                continue;
+            }
+            final org.joml.Matrix4d m = animation.matrixAt(t(animation.id()));
+            out = out == null ? m : new org.joml.Matrix4d(m).mul(out);
+        }
+        return out;
     }
 
     /** 渲染用的平滑 t。 */

@@ -67,8 +67,9 @@ public final class FeatureDeps {
         if (existingSketchIds != null) {
             for (final Solid s : solids) {
                 if (s.shape() instanceof Solid.Shape.Plane
-                        || s.shape() instanceof Solid.Shape.TriggerPoint) {
-                    continue; // 基准面/触发点没有真实草图（占位 id）✓
+                        || s.shape() instanceof Solid.Shape.TriggerPoint
+                        || s.shape() instanceof Solid.Shape.Text) {
+                    continue; // 基准面/触发点/文字没有真实草图（占位 id）✓
                 }
                 if (!existingSketchIds.contains(s.sketchId())) {
                     return "model.order.missing_sketch";

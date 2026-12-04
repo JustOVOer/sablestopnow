@@ -282,6 +282,29 @@ public final class AnimUi {
                     c.featureIds(), c.centroid()));
         }
         final double[] pivot = groups.pivotOf(ids.stream().mapToInt(Integer::intValue).toArray());
+        // 附件：源特征在所选组里的触发点/文字，归到本动画（Q8/文字跟随）
+        final java.util.Set<UUID> selectedFeatures = new java.util.HashSet<>();
+        for (final int id : ids) {
+            selectedFeatures.addAll(groups.components().get(id).featureIds());
+        }
+        final List<UUID> attachedTriggers = new ArrayList<>();
+        final List<UUID> attachedTexts = new ArrayList<>();
+        final Minecraft mc = Minecraft.getInstance();
+        if (mc.level != null) {
+            for (final Solid s : SolidClientState.current(mc.level)) {
+                if (s.isTrigger()) {
+                    final UUID src = s.trigger().sourceSolid();
+                    if (src != null && selectedFeatures.contains(src)) {
+                        attachedTriggers.add(s.id());
+                    }
+                } else if (s.isText()) {
+                    final UUID src = s.textShape().sourceSolid();
+                    if (src != null && selectedFeatures.contains(src)) {
+                        attachedTexts.add(s.id());
+                    }
+                }
+            }
+        }
         final Animation old = editingId == null ? null : AnimationClientState.byId(editingId);
         final Animation result = new Animation(
                 editingId == null ? UUID.randomUUID() : editingId,
@@ -293,8 +316,7 @@ public final class AnimUi {
                 rx, ry, rz, tx, ty, tz, sx, sy, sz,
                 time12, time21, bx1, by1, bx2, by2,
                 mode, input, output, channel1, channel2, channelName,
-                old == null ? List.of() : old.attachedTriggers(),
-                old == null ? List.of() : old.attachedTexts(),
+                attachedTriggers, attachedTexts,
                 true, 0.0);
         if (editingId == null) {
             AnimationNetworking.sendCreate(result);

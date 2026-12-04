@@ -67,6 +67,9 @@ public final class FeatureNames {
         if (solid.shape() instanceof Solid.Shape.TriggerPoint) {
             return "触发点";
         }
+        if (solid.shape() instanceof Solid.Shape.Text) {
+            return "文字";
+        }
         if (solid.shape() instanceof Solid.Shape.Cut) {
             return "切割";
         }

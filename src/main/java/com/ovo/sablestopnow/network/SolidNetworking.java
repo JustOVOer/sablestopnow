@@ -94,7 +94,8 @@ public final class SolidNetworking {
             // ⚠ 基准面/触发点**没有真草图**（用 body+index 派生的占位 id）⇒ 跳过这一检查，
             //   否则它们会被这里**静默拒绝**（表现："点了完成，树里没出现、也没任何提示"）。
             if (!(solid.shape() instanceof com.ovo.sablestopnow.sketch.Solid.Shape.Plane
-                    || solid.shape() instanceof com.ovo.sablestopnow.sketch.Solid.Shape.TriggerPoint)) {
+                    || solid.shape() instanceof com.ovo.sablestopnow.sketch.Solid.Shape.TriggerPoint
+                    || solid.shape() instanceof com.ovo.sablestopnow.sketch.Solid.Shape.Text)) {
                 final Sketch sketch = SketchData.get(level).all().get(solid.sketchId());
                 if (sketch == null || !sketch.body().equals(solid.body())) {
                     com.ovo.sablestopnow.SablestopNow.LOGGER.warn(

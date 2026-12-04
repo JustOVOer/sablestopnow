@@ -922,5 +922,13 @@
   "model.anim.channel.slot1": "频道物品 1",
   "model.anim.channel.slot2": "频道物品 2（可空）",
   "model.anim.channel.name": "自定义名（可空）",
-  "model.anim.channel.name_hint": "与红石链接上的物品名一致"
+  "model.anim.channel.name_hint": "与红石链接上的物品名一致",
+  "model.tool.text": "文字",
+  "model.tool.text.hint": "点第一下确定起始点和所在面，第二下框定范围",
+  "model.text.step1": "点一个模型面作为文字所在平面",
+  "model.text.step2": "再点一下框定文字范围",
+  "model.text.pick_face": "请点一个模型面",
+  "model.text.second": "已记录平面；再点一下确定范围",
+  "model.text.same_body": "两次点击必须在同一个结构上",
+  "model.text.created": "文字特征已创建"
 }

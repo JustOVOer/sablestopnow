@@ -241,6 +241,29 @@ public class SolidData extends SavedData {
                   }
                   entry.putInt("srcFace", t.sourceFace());
               }
+              case Solid.Shape.Text t -> {
+                  // 文字特征：平面原点/法线/U 轴 + 矩形 + 文本样式（不是材料）
+                  entry.putString("shape", "text");
+                  entry.putDouble("ox", t.ox());
+                  entry.putDouble("oy", t.oy());
+                  entry.putDouble("oz", t.oz());
+                  entry.putDouble("nx", t.nx());
+                  entry.putDouble("ny", t.ny());
+                  entry.putDouble("nz", t.nz());
+                  entry.putDouble("ux", t.ux());
+                  entry.putDouble("uy", t.uy());
+                  entry.putDouble("uz", t.uz());
+                  entry.putDouble("w", t.w());
+                  entry.putDouble("h", t.h());
+                  entry.putString("text", t.text());
+                  entry.putInt("argb", t.argb());
+                  entry.putDouble("scale", t.scale());
+                  entry.putDouble("rot", t.rotationDeg());
+                  if (t.sourceSolid() != null) {
+                      entry.put("srcSolid", NbtUtils.createUUID(t.sourceSolid()));
+                  }
+                  entry.putInt("srcFace", t.sourceFace());
+              }
               case Solid.Shape.Fillet f -> {
                   // ★ item 8：圆角特征 ✓（半径 + 每条棱的源实体与两个端点）
                   entry.putString("shape", "fillet");
@@ -474,6 +497,16 @@ public class SolidData extends SavedData {
                                   : Solid.Shape.TriggerPoint.ACTION_SIT,
                           !entry.contains("radiusOn") || entry.getBoolean("radiusOn"),
                           entry.contains("faceOn") && entry.getBoolean("faceOn"),
+                          entry.contains("srcSolid")
+                                  ? NbtUtils.loadUUID(entry.get("srcSolid")) : null,
+                          entry.getInt("srcFace"));
+                  case "text" -> new Solid.Shape.Text(
+                          entry.getDouble("ox"), entry.getDouble("oy"), entry.getDouble("oz"),
+                          entry.getDouble("nx"), entry.getDouble("ny"), entry.getDouble("nz"),
+                          entry.getDouble("ux"), entry.getDouble("uy"), entry.getDouble("uz"),
+                          entry.getDouble("w"), entry.getDouble("h"),
+                          entry.getString("text"), entry.getInt("argb"),
+                          entry.getDouble("scale"), entry.getDouble("rot"),
                           entry.contains("srcSolid")
                                   ? NbtUtils.loadUUID(entry.get("srcSolid")) : null,
                           entry.getInt("srcFace"));

@@ -395,6 +395,67 @@ public record Solid(UUID id, UUID body, UUID sketchId, int index, Solid.Shape sh
                 return ACTION_SIT.equals(action);
             }
         }
+
+        /**
+         * **文字特征**：贴在某个面所在平面上的多行文字。
+         *
+         * <p>不产生材料；`placeAll` 跳过它，由渲染侧单独画。
+         * 与触发点一样用确定性占位草图 id，因此复用 SolidData/网络/树/依赖校验。
+         *
+         * @param ox,oy,oz   原点（左上角）
+         * @param nx,ny,nz   平面单位法线
+         * @param ux,uy,uz   面内单位 U 轴（V = n × U）
+         * @param w,h        矩形范围（沿 U / V）
+         */
+        record Text(double ox, double oy, double oz,
+                    double nx, double ny, double nz,
+                    double ux, double uy, double uz,
+                    double w, double h,
+                    String text, int argb, double scale, double rotationDeg,
+                    UUID sourceSolid, int sourceFace) implements Shape {
+
+            public Text {
+                final double nl = Math.sqrt(nx * nx + ny * ny + nz * nz);
+                if (!Double.isFinite(nl) || nl < 1.0e-9) {
+                    nx = 0;
+                    ny = 0;
+                    nz = 1;
+                } else {
+                    nx /= nl;
+                    ny /= nl;
+                    nz /= nl;
+                }
+                // U 去掉法线分量后归一化；退化时取一根与法线垂直的轴
+                double ul = Math.sqrt(ux * ux + uy * uy + uz * uz);
+                if (!Double.isFinite(ul) || ul < 1.0e-9) {
+                    ux = Math.abs(nx) > 0.9 ? 0 : 1;
+                    uy = Math.abs(nx) > 0.9 ? 1 : 0;
+                    uz = 0;
+                    ul = Math.sqrt(ux * ux + uy * uy + uz * uz);
+                }
+                ux /= ul;
+                uy /= ul;
+                uz /= ul;
+                final double dot = ux * nx + uy * ny + uz * nz;
+                ux -= nx * dot;
+                uy -= ny * dot;
+                uz -= nz * dot;
+                final double ul2 = Math.sqrt(ux * ux + uy * uy + uz * uz);
+                if (ul2 < 1.0e-9) {
+                    ux = 0;
+                    uy = 1;
+                    uz = 0;
+                } else {
+                    ux /= ul2;
+                    uy /= ul2;
+                    uz /= ul2;
+                }
+                text = text == null ? "" : text;
+                w = Math.max(0.05, Math.abs(w));
+                h = Math.max(0.05, Math.abs(h));
+                scale = Math.max(0.1, Math.min(8.0, scale));
+            }
+        }
     }
 
     public Solid {
@@ -631,6 +692,31 @@ public record Solid(UUID id, UUID body, UUID sketchId, int index, Solid.Shape sh
         return this.shape instanceof final Shape.TriggerPoint t ? t : null;
     }
 
+    /** 是不是文字特征 ✓ */
+    public boolean isText() {
+        return this.shape instanceof Shape.Text;
+    }
+
+    /** 文字参数（不是文字返回 null）。 */
+    public Shape.Text textShape() {
+        return this.shape instanceof final Shape.Text t ? t : null;
+    }
+
+    /** 新建一个**文字特征**（占位 sketch id，同基准面/触发点）。 */
+    public static Solid createText(final UUID body, final UUID sketchId, final int index,
+                                   final double ox, final double oy, final double oz,
+                                   final double nx, final double ny, final double nz,
+                                   final double ux, final double uy, final double uz,
+                                   final double w, final double h,
+                                   final String text, final int argb,
+                                   final double scale, final double rotationDeg,
+                                   final UUID sourceSolid, final int sourceFace) {
+        return new Solid(UUID.randomUUID(), body, sketchId, index,
+                new Shape.Text(ox, oy, oz, nx, ny, nz, ux, uy, uz, w, h,
+                        text, argb, scale, rotationDeg, sourceSolid, sourceFace),
+                SolidAppearance.EMPTY);
+    }
+
     /** 新建一个**功能触发点**（与基准面一样用确定性占位草图 id）✓。 */
     public static Solid createTrigger(final UUID body, final UUID sketchId, final int index,
                                       final double ox, final double oy, final double oz,
@@ -767,6 +853,7 @@ public record Solid(UUID id, UUID body, UUID sketchId, int index, Solid.Shape sh
             case Shape.RevolutionCut c -> List.of(); // 旋转切割同样不提供碰撞 ✓
             case Shape.Plane p -> List.of(); // 基准面不是材料 ✓
             case Shape.TriggerPoint tp -> List.of(); // 触发点不是材料 ✓
+            case Shape.Text tx -> List.of(); // 文字不是材料 ✓
             case Shape.Fillet f -> List.of(); // 圆角本身不产生材料（它产生"要挖掉的盒子"）✓
             case Shape.Mirror m -> List.of(); // 镜像的材料由反射得出 ✓
             case Shape.Pattern pt -> List.of(); // 阵列材料由平移得出 ✓
@@ -868,6 +955,7 @@ public record Solid(UUID id, UUID body, UUID sketchId, int index, Solid.Shape sh
             case Shape.RevolutionCut c -> 0.0; // 旋转切割不提供材料体积 ✓
             case Shape.Plane p -> 0.0; // 基准面不是材料 ✓
             case Shape.TriggerPoint tp -> 0.0; // 触发点不是材料 ✓
+            case Shape.Text tx -> 0.0; // 文字不是材料 ✓
             case Shape.Fillet f -> 0.0; // 圆角本身不产生材料（它产生"要挖掉的盒子"）✓
             case Shape.Mirror m -> 0.0; // 镜像的材料由反射得出 ✓
             case Shape.Pattern pt -> 0.0; // 阵列材料由平移得出 ✓
@@ -984,6 +1072,7 @@ public record Solid(UUID id, UUID body, UUID sketchId, int index, Solid.Shape sh
             case Shape.RevolutionCut c -> EMPTY_MESH; // 旋转切割不渲染 ✓
             case Shape.Plane p -> EMPTY_MESH; // 基准面不是材料 ✓
             case Shape.TriggerPoint tp -> EMPTY_MESH; // 触发点不是材料 ✓
+            case Shape.Text tx -> EMPTY_MESH; // 文字不是材料 ✓
             case Shape.Fillet f -> EMPTY_MESH; // 圆角本身不产生材料（它产生"要挖掉的盒子"）✓
             case Shape.Mirror m -> EMPTY_MESH; // 镜像的材料由反射得出 ✓
             case Shape.Pattern pt -> EMPTY_MESH; // 阵列材料由平移得出 ✓
@@ -1008,6 +1097,7 @@ public record Solid(UUID id, UUID body, UUID sketchId, int index, Solid.Shape sh
             case Shape.RevolutionCut c -> List.of(); // 旋转切割不画线框 ✓
             case Shape.Plane p -> List.of(); // 基准面不是材料 ✓
             case Shape.TriggerPoint tp -> List.of(); // 触发点不是材料 ✓
+            case Shape.Text tx -> List.of(); // 文字不是材料 ✓
             case Shape.Fillet f -> List.of(); // 圆角本身不产生材料（它产生"要挖掉的盒子"）✓
             case Shape.Mirror m -> List.of(); // 镜像的材料由反射得出 ✓
             case Shape.Pattern pt -> List.of(); // 阵列材料由平移得出 ✓
@@ -1728,8 +1818,10 @@ public record Solid(UUID id, UUID body, UUID sketchId, int index, Solid.Shape sh
                     || solid.shape() instanceof Shape.RevolutionCut) {
                 continue; // 切割体本身不产生材料/线框/网格 ✓
             }
-            if (solid.shape() instanceof Shape.Plane) {
-                continue; // 基准面不是材料 ✓（它由渲染侧单独画一个面片）
+            if (solid.shape() instanceof Shape.Plane
+                    || solid.shape() instanceof Shape.TriggerPoint
+                    || solid.shape() instanceof Shape.Text) {
+                continue; // 基准面/触发点/文字不是材料（由渲染侧单独画）
             }
             if (solid.shape() instanceof Shape.Fillet) {
                 continue; // 圆角特征本身不产生材料（它的作用是"挖盒子"）✓

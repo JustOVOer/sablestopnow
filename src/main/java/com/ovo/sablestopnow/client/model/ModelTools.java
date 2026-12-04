@@ -48,6 +48,9 @@ public final class ModelTools {
      */
     public static final String ANIMATION = "animation";
 
+    /** **文字特征**：点第一下定原点/面，第二下框定范围。 */
+    public static final String TEXT = "text";
+
     /** **圆角特征**（item 8）：点一条棱 + 设半径 ⇒ 新建圆角 ✓ */
     public static final String FILLET = "fillet";
 
@@ -87,6 +90,7 @@ public final class ModelTools {
             case EXTRUDE -> "model.tool.extrude";
             case TRIGGER -> "model.tool.trigger";
             case ANIMATION -> "model.tool.animation";
+            case TEXT -> "model.tool.text";
             case CLONE -> "model.tool.clone";
             default -> "model.tool.none";
         };
@@ -103,6 +107,7 @@ public final class ModelTools {
             case EXTRUDE -> "model.tool.extrude.hint";
             case TRIGGER -> "model.tool.trigger.hint";
             case ANIMATION -> "model.tool.animation.hint";
+            case TEXT -> "model.tool.text.hint";
             case CLONE -> "model.tool.clone.hint";
             default -> "model.tool.none.hint";
         };

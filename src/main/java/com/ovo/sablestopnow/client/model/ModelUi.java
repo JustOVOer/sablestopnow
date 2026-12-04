@@ -326,6 +326,9 @@ public final class ModelUi {
                 pager.addItem(featureIconButton("model.tool.animation", "animation",
                         ModelUi::startAnimationTool, "model.tool.animation.hint",
                         ModelTools.ANIMATION.equals(tool)));
+                pager.addItem(featureIconButton("model.tool.text", "text",
+                        ModelUi::startTextTool, "model.tool.text.hint",
+                        ModelTools.TEXT.equals(tool)));
                 pager.addItem(featureIconButton("model.tool.cut", "cut",
                         () -> {
                             cutMode = true;    // 进来就是切割模式 ✓
@@ -3582,6 +3585,15 @@ public final class ModelUi {
     /** 面内触发（视线落在触发点所在的那个面上）✓ 默认关；两个可同时开。 */
     private static boolean triggerFaceOn;
 
+    // ============ 文字特征工具 ============
+    /** 第一次点击：原点 + 面法线 + 面内 U 轴（局部坐标）；null = 还没点。 */
+    private static double[] textOrigin;
+    private static double[] textNormal;
+    private static double[] textU;
+    private static java.util.UUID textBody;
+    private static java.util.UUID textSourceSolid;
+    private static int textSourceFace = -1;
+
     /** 拾取到的那条棱/那个面**属于哪个实体**（用于把新特征挂到它的真实草图上）✓ */
     private static java.util.UUID planeSolidId;
     /** 当前在树里选中的实体（左栏据此显示"特征操作"：上移/下移/删除/贴图）✓ */
@@ -3775,6 +3787,82 @@ public final class ModelUi {
         }
         cutMode = false;
         com.ovo.sablestopnow.client.anim.AnimUi.beginNew(body);
+    }
+
+    /** 上边栏「文字」：第一下点面定原点/平面，第二下框范围。 */
+    private static void startTextTool() {
+        cutMode = false;
+        textOrigin = null;
+        textNormal = null;
+        textU = null;
+        textBody = null;
+        textSourceSolid = null;
+        textSourceFace = -1;
+        com.ovo.sablestopnow.client.model.FeaturePreview.clear();
+        startTool(ModelTools.TEXT);
+        lastLeftSignature = null;
+        refreshLeftPanel();
+    }
+
+    /** 文字工具的两次点击。 */
+    public static boolean textPickFace(final com.ovo.sablestopnow.client.model.FeatureHover.Hit hit) {
+        if (hit == null || hit.localHit() == null || hit.localNormal() == null
+                || hit.face() == null) {
+            return false;
+        }
+        if (textOrigin == null) {
+            textOrigin = new double[] {hit.localHit().x, hit.localHit().y, hit.localHit().z};
+            textNormal = new double[] {hit.localNormal().x, hit.localNormal().y,
+                    hit.localNormal().z};
+            final org.joml.Vector3d u = hit.localU() == null
+                    ? new org.joml.Vector3d(1, 0, 0) : new org.joml.Vector3d(hit.localU());
+            textU = new double[] {u.x, u.y, u.z};
+            textBody = hit.body();
+            textSourceSolid = hit.solidId();
+            textSourceFace = hit.face().id();
+            ModelMode.prompt("model.text.second");
+            lastLeftSignature = null;
+            refreshLeftPanel();
+            return true;
+        }
+        if (hit.body() == null || !hit.body().equals(textBody)) {
+            ModelMode.prompt("model.text.same_body");
+            return true;
+        }
+        final org.joml.Vector3d origin = new org.joml.Vector3d(textOrigin);
+        final org.joml.Vector3d n = new org.joml.Vector3d(textNormal).normalize();
+        final org.joml.Vector3d u = new org.joml.Vector3d(textU);
+        // 去掉法线分量并归一化
+        u.fma(-u.dot(n), n).normalize();
+        final org.joml.Vector3d v = new org.joml.Vector3d(n).cross(u).normalize();
+        final org.joml.Vector3d d = new org.joml.Vector3d(hit.localHit()).sub(origin);
+        final double w = Math.max(0.05, Math.abs(d.dot(u)));
+        final double h = Math.max(0.05, Math.abs(d.dot(v)));
+        final net.minecraft.client.Minecraft mc = net.minecraft.client.Minecraft.getInstance();
+        if (mc.level == null || textBody == null) {
+            return true;
+        }
+        final int index = com.ovo.sablestopnow.sketch.Solid.nextIndex(
+                com.ovo.sablestopnow.sketch.SolidClientState.current(mc.level), textBody);
+        final java.util.UUID sketchId = java.util.UUID.nameUUIDFromBytes(
+                ("text:" + textBody + ":" + index)
+                        .getBytes(java.nio.charset.StandardCharsets.UTF_8));
+        final com.ovo.sablestopnow.sketch.Solid text =
+                com.ovo.sablestopnow.sketch.Solid.createText(textBody, sketchId, index,
+                        origin.x, origin.y, origin.z, n.x, n.y, n.z, u.x, u.y, u.z, w, h,
+                        "文字", 0xFFFFFFFF, 1.0, 0.0, textSourceSolid, textSourceFace);
+        com.ovo.sablestopnow.network.SolidNetworking.sendSave(text);
+        com.ovo.sablestopnow.SablestopNow.LOGGER.info(
+                "[text] create body={} size={}x{} feature={}", textBody, w, h, text.id());
+        textOrigin = null;
+        textNormal = null;
+        textU = null;
+        textBody = null;
+        ModelMode.setTool(ModelTools.NONE);
+        ModelMode.clearPicks();
+        ModelMode.prompt("model.text.created");
+        afterEdit();
+        return true;
     }
 
     /**
@@ -5453,6 +5541,11 @@ public final class ModelUi {
           // ★ 已移除：选中实体后左栏弹出「上移/下移/贴图/删除」的旧方案。
           //   它会在任何工具下抢占左栏（且一直占着），与树上每行的操作行重复；
           //   现在的入口只在右侧树的行上。保留代码只会再犯同样的抢占问题。
+          if (ModelTools.TEXT.equals(tool)) {
+              body.add(new Label(Component.translatable(textOrigin == null
+                      ? "model.text.step1" : "model.text.step2")).color(0xFFCFD8FF));
+              return;
+          }
           if (ModelTools.TRIGGER.equals(tool)) {
               buildTriggerControls(body);
               return;

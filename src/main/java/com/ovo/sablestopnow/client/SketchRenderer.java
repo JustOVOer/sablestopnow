@@ -488,6 +488,8 @@ public final class SketchRenderer {
                 }
             }
         }
+        // 文字特征：贴在面上的多行文字（不是材料，单独画）
+        drawn += drawTextFeatures(pose, cameraPos, level, byId);
         // 两条独立管线各自收尾（它们用的是自己的 immediate 源，不会和上面的 buffers 互相影响）
         texBuf.endBatch();
         if (dbgBuf != null) {
@@ -2824,6 +2826,76 @@ public final class SketchRenderer {
             drawn++;
         }
         quadBuf.endBatch();
+        buf.endBatch();
+        return drawn;
+    }
+
+    /**
+     * 画**文字特征**（`Solid.Shape.Text`）：贴在它自己记录的平面上。
+     *
+     * <p>原点 + U/V + 法线都在 plot 局部系；动画（attachedTexts）先作用，
+     * 再乘 sublevel pose。文字与草图文字同一套防 z-fighting：沿法线两侧各画一遍。
+     */
+    private static int drawTextFeatures(final PoseStack.Pose pose, final Vec3 cameraPos,
+                                        final Level level,
+                                        final Map<UUID, ClientSubLevel> byId) {
+        final Minecraft mc = Minecraft.getInstance();
+        final MultiBufferSource.BufferSource buf = mc.renderBuffers().bufferSource();
+        int drawn = 0;
+        for (final Solid solid : SolidClientState.current(level)) {
+            final Solid.Shape.Text t = solid.textShape();
+            if (t == null) {
+                continue;
+            }
+            final ClientSubLevel sub = byId.get(solid.body());
+            if (sub == null || sub.renderPose() == null) {
+                continue;
+            }
+            final Pose3dc rp = sub.renderPose();
+            final org.joml.Matrix4d anim =
+                    com.ovo.sablestopnow.anim.AnimationClientState.attachedMatrix(solid.id(), false);
+            final Vector3d o = new Vector3d(t.ox(), t.oy(), t.oz());
+            final Vector3d u = new Vector3d(t.ux(), t.uy(), t.uz());
+            final Vector3d n = new Vector3d(t.nx(), t.ny(), t.nz());
+            if (anim != null) {
+                anim.transformPosition(o);
+                anim.transformDirection(u).normalize();
+                anim.transformDirection(n).normalize();
+            }
+            final Vector3d v = new Vector3d(n).cross(u).normalize();
+            // 左上角 = 原点 + V * h
+            final Vector3d at = new Vector3d(o).fma(t.h(), v);
+            final Vector3d atW = rp.transformPosition(at, new Vector3d());
+            final Vector3d uW = rp.transformPosition(new Vector3d(at).add(u), new Vector3d())
+                    .sub(atW).normalize();
+            final Vector3d vW = rp.transformPosition(new Vector3d(at).add(v), new Vector3d())
+                    .sub(atW).normalize();
+            final Vector3d nW = new Vector3d(uW).cross(vW).normalize();
+            final Vec3 atCam = new Vec3(atW.x - cameraPos.x, atW.y - cameraPos.y,
+                    atW.z - cameraPos.z);
+            final org.joml.Matrix4f m = new org.joml.Matrix4f(pose.pose())
+                    .translate((float) atCam.x, (float) atCam.y, (float) atCam.z)
+                    .mul(new org.joml.Matrix4f()
+                            .set((float) uW.x, (float) uW.y, (float) uW.z, 0.0f,
+                                    (float) -vW.x, (float) -vW.y, (float) -vW.z, 0.0f,
+                                    (float) -nW.x, (float) -nW.y, (float) -nW.z, 0.0f,
+                                    0.0f, 0.0f, 0.0f, 1.0f))
+                    .rotateZ((float) Math.toRadians(-t.rotationDeg()))
+                    .scale(0.022f * (float) Math.max(0.1, Math.min(8.0, t.scale())));
+            final String[] lines = (t.text() == null ? "" : t.text()).split("\n", -1);
+            final int colour = (t.argb() & 0xFFFFFF) | 0xFF000000;
+            for (final int side : new int[] {-1, 1}) {
+                final org.joml.Matrix4f m2 = new org.joml.Matrix4f(m)
+                        .translate((float) (side * 0.012f * nW.x),
+                                (float) (side * 0.012f * nW.y),
+                                (float) (side * 0.012f * nW.z));
+                for (int li = 0; li < lines.length; li++) {
+                    mc.font.drawInBatch(lines[li], 0, li * 9, colour, false, m2, buf,
+                            net.minecraft.client.gui.Font.DisplayMode.NORMAL, 0, 0xF000F0);
+                }
+            }
+            drawn++;
+        }
         buf.endBatch();
         return drawn;
     }

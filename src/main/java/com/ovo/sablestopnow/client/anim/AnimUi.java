@@ -484,6 +484,15 @@ public final class AnimUi {
         addNumber(body, "model.anim.curve.y1", CMD_BY1, P_BY1, -2, 3, 0.01, v -> by1 = v);
         addNumber(body, "model.anim.curve.x2", CMD_BX2, P_BX2, 0, 1, 0.01, v -> bx2 = v);
         addNumber(body, "model.anim.curve.y2", CMD_BY2, P_BY2, -2, 3, 0.01, v -> by2 = v);
+        final com.ovo.sablestopnow.client.gui.lib.BezierEditor curveEditor =
+                new com.ovo.sablestopnow.client.gui.lib.BezierEditor(P_BX1, P_BY1, P_BX2, P_BY2);
+        curveEditor.onChanged = () -> {
+            bx1 = P_BX1.get();
+            by1 = P_BY1.get();
+            bx2 = P_BX2.get();
+            by2 = P_BY2.get();
+        };
+        body.add(curveEditor);
         body.add(new Label(Component.translatable("model.anim.curve_hint")).color(0xFF9FB0E8));
 
         body.add(new Separator());
@@ -582,6 +591,46 @@ public final class AnimUi {
             return null;
         }
         return matrix();
+    }
+
+    /** 状态2（t=1）的线框幽灵矩阵；只对选中的组返回。 */
+    @Nullable
+    public static Matrix4d state2Matrix(final UUID bodyId, final int componentId) {
+        if (!editing || body == null || !body.equals(bodyId) || groups == null
+                || componentId < 0 || componentId >= groups.componentCount()) {
+            return null;
+        }
+        if (!selected.contains(groups.components().get(componentId).fingerprint())) {
+            return null;
+        }
+        return AnimationMath.stateMatrix(pivotX, pivotY, pivotZ, frame,
+                rx, ry, rz, tx, ty, tz, sx, sy, sz, 1.0);
+    }
+
+    @Nullable
+    public static UUID editedBody() {
+        return editing ? body : null;
+    }
+
+    public static double[] pivot() {
+        return new double[] {pivotX, pivotY, pivotZ};
+    }
+
+    public static double[] frame() {
+        return frame.clone();
+    }
+
+    /** 预览进度（0=状态1，1=状态2）。 */
+    public static double previewT() {
+        return previewT;
+    }
+
+    public static int componentOfEdge(final Solid.Placed placed, final int edgeIndex) {
+        return groups == null ? -1 : groups.componentOfEdge(placed, edgeIndex);
+    }
+
+    public static int componentOfPoint(final Solid.Placed placed, final Vector3d point) {
+        return groups == null ? -1 : groups.componentOfPoint(placed, point);
     }
 
     private static Matrix4d matrix() {

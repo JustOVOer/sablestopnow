@@ -256,6 +256,8 @@ public final class SketchRenderer {
         if (event.getStage() != RenderLevelStageEvent.Stage.AFTER_ENTITIES) {
             return;
         }
+        // 动画矩阵的每帧缓存在这里清（P2 的 Source 用；未安装时是空操作）
+        AnimationRender.beginFrame();
         final Minecraft mc = Minecraft.getInstance();
         final Level level = mc.level;
         if (level == null) {
@@ -462,7 +464,7 @@ public final class SketchRenderer {
             }
             if (vcDebug != null) {
                 debugLines += drawCollisionBoxes(vcDebug, pose, cameraPos, sPose,
-                        placed.solid(), sketches, DEBUG_BOX_COLOR);
+                        placed, sketches, DEBUG_BOX_COLOR);
             }
             // ⚠ **有贴图时就不画线框**（用户 2026-10 的要求：方便观察贴图是否成功）。
             //   线框压在贴图上会让人看不清"到底贴上没有、贴得对不对"。
@@ -471,8 +473,7 @@ public final class SketchRenderer {
             if (!placed.solid().appearance().hasTexture()) {
                 for (final Vector3d[] seg : placed.edges()) {
                     // 动画：线段用中点所在分量的矩阵（一条线不会跨两个分量）
-                    final Matrix4d segAnim = AnimationRender.forPoint(
-                            placed.solid().body(), placed.solid().id(),
+                    final Matrix4d segAnim = AnimationRender.forPoint(placed,
                             (seg[0].x + seg[1].x) * 0.5,
                             (seg[0].y + seg[1].y) * 0.5,
                             (seg[0].z + seg[1].z) * 0.5);
@@ -885,8 +886,6 @@ public final class SketchRenderer {
         final java.util.List<com.ovo.sablestopnow.sketch.SolidMesh.Vertex> verts = mesh.vertices();
         final int[] idx = mesh.indices();
         final org.joml.Quaterniondc rot = renderPose.orientation();
-        final UUID bodyId = placed.solid().body();
-        final UUID solidId = placed.solid().id();
         // ⚠⚠ **每 4 个顶点一个面**，不是 3 个。
         //   贴图用的 RenderType（entityCutoutNoCull）是 **QUADS 模式**，顶点流按 4 个一组消费；
         //   按 3 个喂会**错位**，表现是"每个四边形只有一个三角形被填上"（用户实测）。
@@ -894,7 +893,7 @@ public final class SketchRenderer {
         int face = 0;
         for (int i = 0; i + 3 < idx.length; i += 4, face++) {
             // 动画矩阵按**面**取（同一个特征可能被拆成多个连通分量）
-            final Matrix4d anim = AnimationRender.forFace(bodyId, solidId, face);
+            final Matrix4d anim = AnimationRender.forFace(placed, face);
             final Matrix3d animN = anim == null ? null : AnimationMath.normalMatrix(anim);
             for (int k = 0; k < 4; k++) {
                 final com.ovo.sablestopnow.sketch.SolidMesh.Vertex v = verts.get(idx[i + k]);
@@ -982,13 +981,11 @@ public final class SketchRenderer {
         }
         final com.ovo.sablestopnow.sketch.SolidUv.SpriteRect sprite = faces.side();
         final org.joml.Quaterniondc rot = renderPose.orientation();
-        final UUID bodyId = placed.solid().body();
-        final UUID solidId = placed.solid().id();
         for (final com.ovo.sablestopnow.sketch.Features.Face face : graph.faces()) {
             for (final com.ovo.sablestopnow.sketch.CtmBorder.Strip strip
                     : com.ovo.sablestopnow.sketch.CtmBorder.stripsOf(face, width)) {
                 // 动画：一条边框属于某一个连通分量，按 strip 中点取矩阵
-                final Matrix4d anim = AnimationRender.forPoint(bodyId, solidId,
+                final Matrix4d anim = AnimationRender.forPoint(placed,
                         (strip.outer0().x + strip.inner1().x) * 0.5,
                         (strip.outer0().y + strip.inner1().y) * 0.5,
                         (strip.outer0().z + strip.inner1().z) * 0.5);
@@ -1089,15 +1086,16 @@ public final class SketchRenderer {
      */
     private static int drawCollisionBoxes(final VertexConsumer vc, final PoseStack.Pose pose,
                                           final Vec3 cameraPos, final Pose3dc renderPose,
-                                          final Solid solid, final List<Sketch> sketches,
+                                          final Solid.Placed placed, final List<Sketch> sketches,
                                           final float[] color) {
+        final Solid solid = placed.solid();
         final Sketch sketch = solid.resolve(sketches);
         final List<com.ovo.sablestopnow.sketch.SolidCollision.OrientedBox> boxes =
                 solid.orientedBoxes(sketch);
         int lines = 0;
         for (final com.ovo.sablestopnow.sketch.SolidCollision.OrientedBox box : boxes) {
             // 动画：整盒按盒心取分量矩阵（调试可视化，允许近似）
-            final Matrix4d boxAnim = AnimationRender.forPoint(solid.body(), solid.id(),
+            final Matrix4d boxAnim = AnimationRender.forPoint(placed,
                     box.centre().x, box.centre().y, box.centre().z);
             // 8 个角：中心 + 朝向 × (±hx, ±hy, ±hz)
             final Vec3[] corners = new Vec3[8];

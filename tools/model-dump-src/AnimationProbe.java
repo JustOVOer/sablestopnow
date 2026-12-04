@@ -5,11 +5,16 @@ import com.ovo.sablestopnow.anim.AnimationInput;
 import com.ovo.sablestopnow.anim.AnimationMath;
 import com.ovo.sablestopnow.anim.AnimationMode;
 import com.ovo.sablestopnow.anim.AnimationRuntime;
+import com.ovo.sablestopnow.anim.ModelGroups;
+import com.ovo.sablestopnow.sketch.Solid;
+import com.ovo.sablestopnow.sketch.SolidAppearance;
+import com.ovo.sablestopnow.sketch.SolidMesh;
 import net.minecraft.nbt.CompoundTag;
 import org.joml.Matrix3d;
 import org.joml.Matrix4d;
 import org.joml.Vector3d;
 
+import java.util.ArrayList;
 import java.util.List;
 import java.util.UUID;
 
@@ -41,6 +46,7 @@ public final class AnimationProbe {
         runtimeToggleReverse();
         runtimeAnalog();
         dataRoundTrip();
+        modelGroups();
         if (failures == 0) {
             System.out.println("ANIM_MATH_CHECK=OK");
             System.out.println("ANIM_PROBE=OK");
@@ -340,6 +346,100 @@ public final class AnimationProbe {
         expect("nbt valid", b.valid(), true);
         expect("nbt savedT", b.savedT(), 0.4, 1e-12);
         log("nbt tag bytes~=" + tag.sizeInBytes());
+    }
+
+    // ================================================================
+    // 三角面级模型组
+    // ================================================================
+
+    private static void modelGroups() {
+        final UUID body = UUID.randomUUID();
+        final Solid.Placed a = twoQuads(body, 0);
+        final Solid.Placed c = oneQuad(body, 5);
+        final ModelGroups.Body groups = ModelGroups.build(List.of(a, c));
+        expect("groups count", groups.componentCount(), 2, 0.0);
+        expect("group0 tris", groups.components().get(0).tris(), 4, 0.0);
+        expect("group1 tris", groups.components().get(1).tris(), 2, 0.0);
+        expect("face A0", groups.componentOfFace(a, 0), 0, 0.0);
+        expect("face A1", groups.componentOfFace(a, 1), 0, 0.0);
+        expect("face C0", groups.componentOfFace(c, 0), 1, 0.0);
+        expect("point A", groups.componentOfPoint(a, new Vector3d(1.05, 0.5, 0)),
+                groups.componentOfFace(a, 0), 0.0);
+        expect("point C", groups.componentOfPoint(c, new Vector3d(5.5, 0.5, 0)), 1, 0.0);
+        final double[] pivot = groups.pivotOf(new int[] {0, 1});
+        expect("pivot x", pivot[0], 3.0, 1e-9);
+        expect("pivot y", pivot[1], 0.5, 1e-9);
+
+        // 指纹匹配：刚保存的引用应全部命中
+        final List<AnimGroupRef> refs = new ArrayList<>();
+        for (final ModelGroups.Component comp : groups.components()) {
+            refs.add(new AnimGroupRef(comp.fingerprint(), comp.tris(), comp.bbox(),
+                    comp.featureIds(), comp.centroid()));
+        }
+        final int[] match = groups.match(refs);
+        expect("match size", match.length, refs.size(), 0.0);
+        for (int i = 0; i < match.length; i++) {
+            expect("match " + i, match[i] >= 0, true);
+        }
+        // 改一位指纹 ⇒ 失效
+        final int[] bad = groups.match(List.of(new AnimGroupRef(
+                refs.get(0).fingerprint() ^ 1L, refs.get(0).tris(), refs.get(0).bbox(),
+                refs.get(0).featureIds(), refs.get(0).anchor())));
+        expect("bad fingerprint invalid", bad[0], -1, 0.0);
+        // 同一几何重建 ⇒ 指纹必须一致（排序/遍历顺序无关）
+        final ModelGroups.Body again = ModelGroups.build(List.of(a, c));
+        for (int i = 0; i < groups.componentCount(); i++) {
+            expect("fingerprint stable " + i,
+                    again.components().get(i).fingerprint() == groups.components().get(i).fingerprint(),
+                    true);
+        }
+        log("groups comps=" + groups.componentCount() + " ms=" + groups.millis());
+    }
+
+    private static Solid.Placed twoQuads(final UUID body, final double z) {
+        final List<SolidMesh.Vertex> verts = new ArrayList<>();
+        final List<Integer> idx = new ArrayList<>();
+        addQuad(verts, idx, 0, 0, z, 1, 1, z);
+        addQuad(verts, idx, 1, 0, z, 2, 1, z);
+        return placed(body, verts, idx);
+    }
+
+    private static Solid.Placed oneQuad(final UUID body, final double x) {
+        final List<SolidMesh.Vertex> verts = new ArrayList<>();
+        final List<Integer> idx = new ArrayList<>();
+        addQuad(verts, idx, x, 0, 0, x + 1, 1, 0);
+        return placed(body, verts, idx);
+    }
+
+    private static void addQuad(final List<SolidMesh.Vertex> verts, final List<Integer> idx,
+                                final double x0, final double y0, final double z0,
+                                final double x1, final double y1, final double z1) {
+        final int base = verts.size();
+        verts.add(vertex(x0, y0, z0));
+        verts.add(vertex(x1, y0, z0));
+        verts.add(vertex(x1, y1, z1));
+        verts.add(vertex(x0, y1, z1));
+        // 与 SolidUv 一致的四边形： [0,1,2, 0,2,3]
+        idx.add(base);
+        idx.add(base + 1);
+        idx.add(base + 2);
+        idx.add(base);
+        idx.add(base + 2);
+        idx.add(base + 3);
+    }
+
+    private static SolidMesh.Vertex vertex(final double x, final double y, final double z) {
+        return new SolidMesh.Vertex(new Vector3d(x, y, z), new Vector3d(0, 0, 1), x, y);
+    }
+
+    private static Solid.Placed placed(final UUID body, final List<SolidMesh.Vertex> verts,
+                                       final List<Integer> idx) {
+        final int[] indices = idx.stream().mapToInt(Integer::intValue).toArray();
+        final Solid solid = new Solid(UUID.randomUUID(), body, UUID.randomUUID(), 1,
+                new Solid.Shape.Plane(0, 0, 0, 0, 0, 1, 0, null, -1),
+                SolidAppearance.EMPTY);
+        return new Solid.Placed(solid, List.of(), List.of(),
+                new SolidMesh.Mesh(List.copyOf(verts), indices), new Vector3d(0, 0, 1));
     }
 
     // ================================================================

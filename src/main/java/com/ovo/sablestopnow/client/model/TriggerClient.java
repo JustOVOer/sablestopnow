@@ -111,7 +111,9 @@ public final class TriggerClient {
                 continue;
             }
             final Pose3dc pose = sub.renderPose();
-            final Vec3 center = toWorld(pose, tp.ox(), tp.oy(), tp.oz());
+            final org.joml.Matrix4d anim =
+                    com.ovo.sablestopnow.anim.AnimationClientState.attachedMatrix(solid.id(), true);
+            final Vec3 center = toWorld(pose, anim, tp.ox(), tp.oy(), tp.oz());
             // 粗筛：玩家得够得着（面可能很大，给 6 格余量）
             if (player.position().distanceTo(center) > reach + Math.max(tp.radius(), 6.0)) {
                 continue;
@@ -119,8 +121,10 @@ public final class TriggerClient {
             boolean hitRadius = false;
             double tMin = Double.MAX_VALUE;
             if (tp.radiusOn()) {
+                final Vector3d localN = new Vector3d(tp.nx(), tp.ny(), tp.nz());
                 final Vector3d n = pose.orientation().transform(
-                        new Vector3d(tp.nx(), tp.ny(), tp.nz()), new Vector3d());
+                        com.ovo.sablestopnow.anim.AnimationMath.transformNormal(anim, localN),
+                        new Vector3d());
                 final double denom = look.x * n.x + look.y * n.y + look.z * n.z;
                 if (Math.abs(denom) > 1.0e-6) {
                     final double t = ((center.x - eye.x) * n.x + (center.y - eye.y) * n.y
@@ -146,7 +150,7 @@ public final class TriggerClient {
                                     + (face.segments() == null ? 0 : face.segments().size()) + " segs"));
                 }
                 if (face != null) {
-                    final double tf = rayFace(eye, look, pose, face, Math.max(reach, 32.0));
+                    final double tf = rayFace(eye, look, pose, face, Math.max(reach, 32.0), anim);
                     if (tf > 0.0) {
                         // 面命中和半径命中是**两个独立开关**：同时开时两个表现都要出
                         hitFace = true;
@@ -365,15 +369,22 @@ public final class TriggerClient {
 
     /** 射线打这个面：返回最近命中距离（>maxDist 或没打中返回 -1）。 */
     private static double rayFace(final Vec3 eye, final Vec3 look, final Pose3dc pose,
-                                  final Features.Face face, final double maxDist) {
+                                  final Features.Face face, final double maxDist,
+                                  @Nullable final org.joml.Matrix4d anim) {
         double best = Double.MAX_VALUE;
         for (final Vector3d[] tri : face.triangles()) {
             if (tri == null || tri.length < 3) {
                 continue;
             }
-            final Vec3 a = toWorldVec(pose, tri[0]);
-            final Vec3 b = toWorldVec(pose, tri[1]);
-            final Vec3 c = toWorldVec(pose, tri[2]);
+            final Vector3d l0 = anim == null ? tri[0]
+                    : anim.transformPosition(new Vector3d(tri[0]));
+            final Vector3d l1 = anim == null ? tri[1]
+                    : anim.transformPosition(new Vector3d(tri[1]));
+            final Vector3d l2 = anim == null ? tri[2]
+                    : anim.transformPosition(new Vector3d(tri[2]));
+            final Vec3 a = toWorldVec(pose, l0);
+            final Vec3 b = toWorldVec(pose, l1);
+            final Vec3 c = toWorldVec(pose, l2);
             final double t = rayTriangle(eye, look, a, b, c);
             if (t > 1.0e-4 && t < best) {
                 best = t;
@@ -416,6 +427,16 @@ public final class TriggerClient {
         return new Vec3(w.x, w.y, w.z);
     }
 
+    /** 先过动画矩阵（attachedTriggers 的复合），再过 sublevel pose。 */
+    private static Vec3 toWorld(final Pose3dc pose, @Nullable final org.joml.Matrix4d anim,
+                                final double x, final double y, final double z) {
+        if (anim == null) {
+            return toWorld(pose, x, y, z);
+        }
+        final Vector3d p = anim.transformPosition(new Vector3d(x, y, z));
+        return toWorld(pose, p.x, p.y, p.z);
+    }
+
     private static Vec3 toWorldVec(final Pose3dc pose, final Vector3d v) {
         return toWorld(pose, v.x, v.y, v.z);
     }
@@ -456,13 +477,15 @@ public final class TriggerClient {
                 continue;
             }
             final Pose3dc rp = sub.renderPose();
+            final org.joml.Matrix4d animM =
+                    com.ovo.sablestopnow.anim.AnimationClientState.attachedMatrix(solid.id(), true);
             // 半径模式（或编辑时）：圆的展开动画
             if (editing || activeByRadius || !activeByFace) {
                 final double grow = active ? 0.35 + 0.65 * anim : 1.0;
                 final double r = Math.max(0.02, tp.radius() * grow);
                 final int a = active ? (int) (80 + 175 * anim) : 200;
-                drawCircle(vc, pose, cam, rp, tp, r, 1.0f, 1.0f, 1.0f, a);
-                drawCross(vc, pose, cam, rp, tp, 0.12, 1.0f, 1.0f, 1.0f, a);
+                drawCircle(vc, pose, cam, rp, tp, r, 1.0f, 1.0f, 1.0f, a, animM);
+                drawCross(vc, pose, cam, rp, tp, 0.12, 1.0f, 1.0f, 1.0f, a, animM);
             }
             // 面内触发：白色高亮这个面的边缘
             if (active && activeByFace) {
@@ -471,8 +494,8 @@ public final class TriggerClient {
                     if (seg == null || seg.length < 6) {
                         continue;
                     }
-                    final Vec3 a = toWorld(rp, seg[0], seg[1], seg[2]);
-                    final Vec3 b = toWorld(rp, seg[3], seg[4], seg[5]);
+                    final Vec3 a = toWorld(rp, animM, seg[0], seg[1], seg[2]);
+                    final Vec3 b = toWorld(rp, animM, seg[3], seg[4], seg[5]);
                     addLine(vc, pose, cam, a, b, 1.0f, 1.0f, 1.0f, alpha);
                 }
             }
@@ -490,9 +513,9 @@ public final class TriggerClient {
                             ModelUi.triggerPlacedRadius(),
                             Solid.Shape.TriggerPoint.ACTION_SIT, null, -1);
                     drawCircle(vc, pose, cam, sub.renderPose(), tmp, tmp.radius(),
-                            1.0f, 1.0f, 1.0f, 230);
+                            1.0f, 1.0f, 1.0f, 230, null);
                     drawCross(vc, pose, cam, sub.renderPose(), tmp, 0.12,
-                            1.0f, 1.0f, 1.0f, 230);
+                            1.0f, 1.0f, 1.0f, 230, null);
                 }
             }
         }
@@ -503,7 +526,7 @@ public final class TriggerClient {
                                    final Vec3 cam, final Pose3dc rp,
                                    final Solid.Shape.TriggerPoint tp, final double r,
                                    final float red, final float green, final float blue,
-                                   final int alpha) {
+                                   final int alpha, @Nullable final org.joml.Matrix4d anim) {
         final Vector3d n = new Vector3d(tp.nx(), tp.ny(), tp.nz());
         Vector3d u = n.cross(new Vector3d(0, 1, 0), new Vector3d());
         if (u.lengthSquared() < 1.0e-9) {
@@ -515,10 +538,12 @@ public final class TriggerClient {
         for (int i = 0; i < segs; i++) {
             final double a0 = Math.PI * 2.0 * i / segs;
             final double a1 = Math.PI * 2.0 * (i + 1) / segs;
-            final Vec3 p0 = toWorld(rp, tp.ox() + u.x * Math.cos(a0) * r + v.x * Math.sin(a0) * r,
+            final Vec3 p0 = toWorld(rp, anim,
+                    tp.ox() + u.x * Math.cos(a0) * r + v.x * Math.sin(a0) * r,
                     tp.oy() + u.y * Math.cos(a0) * r + v.y * Math.sin(a0) * r,
                     tp.oz() + u.z * Math.cos(a0) * r + v.z * Math.sin(a0) * r);
-            final Vec3 p1 = toWorld(rp, tp.ox() + u.x * Math.cos(a1) * r + v.x * Math.sin(a1) * r,
+            final Vec3 p1 = toWorld(rp, anim,
+                    tp.ox() + u.x * Math.cos(a1) * r + v.x * Math.sin(a1) * r,
                     tp.oy() + u.y * Math.cos(a1) * r + v.y * Math.sin(a1) * r,
                     tp.oz() + u.z * Math.cos(a1) * r + v.z * Math.sin(a1) * r);
             addLine(vc, pose, cam, p0, p1, red, green, blue, alpha);
@@ -529,10 +554,11 @@ public final class TriggerClient {
                                   final Vec3 cam, final Pose3dc rp,
                                   final Solid.Shape.TriggerPoint tp, final double t,
                                   final float red, final float green, final float blue,
-                                  final int alpha) {
-        final Vec3 c = toWorld(rp, tp.ox(), tp.oy(), tp.oz());
-        final Vector3d n = rp.orientation().transform(
-                new Vector3d(tp.nx(), tp.ny(), tp.nz()), new Vector3d());
+                                  final int alpha, @Nullable final org.joml.Matrix4d anim) {
+        final Vec3 c = toWorld(rp, anim, tp.ox(), tp.oy(), tp.oz());
+        final Vector3d localN = com.ovo.sablestopnow.anim.AnimationMath.transformNormal(
+                anim, new Vector3d(tp.nx(), tp.ny(), tp.nz()));
+        final Vector3d n = rp.orientation().transform(localN, new Vector3d());
         final Vec3 nn = new Vec3(n.x, n.y, n.z);
         addLine(vc, pose, cam, c.add(nn.scale(-t)), c.add(nn.scale(t)), red, green, blue, alpha);
         final Vec3 u = new Vec3(0, 1, 0).cross(nn);

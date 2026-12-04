@@ -1,0 +1,402 @@
+package com.ovo.sablestopnow.anim;
+
+import com.ovo.sablestopnow.SablestopNow;
+import net.minecraft.core.BlockPos;
+import net.minecraft.core.component.DataComponents;
+import net.minecraft.core.registries.BuiltInRegistries;
+import net.minecraft.resources.ResourceLocation;
+import net.minecraft.server.level.ServerLevel;
+import net.minecraft.world.item.Item;
+import net.minecraft.world.item.ItemStack;
+import net.minecraft.world.level.LevelAccessor;
+import org.jetbrains.annotations.Nullable;
+
+import java.lang.reflect.Field;
+import java.lang.reflect.InvocationHandler;
+import java.lang.reflect.Method;
+import java.lang.reflect.Proxy;
+import java.util.HashMap;
+import java.util.IdentityHashMap;
+import java.util.Map;
+import java.util.Set;
+import java.util.UUID;
+
+/**
+ * 模型动画 ⇄ Create 无线红石（设计文档 §8.4/§8.5）。
+ *
+ * <p>为什么整个类都用反射拿 Create：Create 的链接接口引用 catnip 的
+ * {@code Couple}，而 catnip 不在本项目的编译类路径上（build.gradle 对 Create
+ * 是 {@code transitive = false}）。{@code IRedstoneLinkable} 用**动态代理**实现，
+ * `Couple` 用反射构造 —— 这样编译期完全不依赖 catnip。
+ *
+ * <p>输入：每 tick 读频道网络里的最大 {@code getTransmittedStrength()}。
+ * 输出：一个只发不收的代理，注册进 Create 网络；每 tick 调一次
+ * {@code addToNetwork}（内部会 update），这样结构移动时距离也会重新算。
+ */
+public final class AnimationLink {
+
+    private static final String HANDLER_CLASS =
+            "com.simibubi.create.content.redstone.link.RedstoneLinkNetworkHandler";
+    private static final String LINKABLE_CLASS =
+            "com.simibubi.create.content.redstone.link.IRedstoneLinkable";
+    private static final String FREQUENCY_CLASS = HANDLER_CLASS + "$Frequency";
+
+    @Nullable
+    private static Object handler;
+    @Nullable
+    private static Class<?> linkableClass;
+    @Nullable
+    private static Method addToNetwork;
+    @Nullable
+    private static Method removeFromNetwork;
+    @Nullable
+    private static Method networksIn;
+    @Nullable
+    private static Method frequencyOf;
+    @Nullable
+    private static Method coupleCreate;
+    @Nullable
+    private static Method getStrength;
+    @Nullable
+    private static Method isAlive;
+    @Nullable
+    private static Field connectionsField;
+    private static boolean reflected;
+    private static boolean warned;
+
+    private static final Map<String, Object> COUPLES = new HashMap<>();
+    /** key = 维度 + "|" + 动画 id（不同维度的同 id 不可能，但分开清理更稳）。 */
+    private static final Map<String, Output> OUTPUTS = new HashMap<>();
+    private static final Map<String, Integer> SIGNAL_CACHE = new HashMap<>();
+    private static long signalCacheTick = -1L;
+
+    private AnimationLink() {
+    }
+
+    // ================================================================
+    // 反射准备
+    // ================================================================
+
+    private static synchronized boolean ensure() {
+        if (reflected) {
+            return handler != null;
+        }
+        reflected = true;
+        try {
+            final Class<?> handlerClass = Class.forName(HANDLER_CLASS);
+            linkableClass = Class.forName(LINKABLE_CLASS);
+            final Class<?> frequency = Class.forName(FREQUENCY_CLASS);
+            final Class<?> couple = Class.forName("net.createmod.catnip.data.Couple");
+            handler = Class.forName("com.simibubi.create.Create")
+                    .getField("REDSTONE_LINK_NETWORK_HANDLER").get(null);
+            addToNetwork = handlerClass.getMethod("addToNetwork", LevelAccessor.class,
+                    linkableClass);
+            removeFromNetwork = handlerClass.getMethod("removeFromNetwork", LevelAccessor.class,
+                    linkableClass);
+            networksIn = handlerClass.getMethod("networksIn", LevelAccessor.class);
+            frequencyOf = frequency.getMethod("of", ItemStack.class);
+            coupleCreate = couple.getMethod("create", Object.class, Object.class);
+            getStrength = linkableClass.getMethod("getTransmittedStrength");
+            isAlive = linkableClass.getMethod("isAlive");
+            try {
+                connectionsField = handlerClass.getDeclaredField("connections");
+                connectionsField.setAccessible(true);
+            } catch (final Throwable ignored) {
+                connectionsField = null;
+            }
+            SablestopNow.LOGGER.info("[anim-link] Create redstone-link API ready");
+            return true;
+        } catch (final Throwable t) {
+            if (!warned) {
+                warned = true;
+                SablestopNow.LOGGER.info("[anim-link] Create link API unavailable: {}",
+                        t.toString());
+            }
+            handler = null;
+            return false;
+        }
+    }
+
+    private static boolean worldReady(final ServerLevel level) {
+        if (connectionsField == null) {
+            return true;
+        }
+        try {
+            final Object map = connectionsField.get(null);
+            return map instanceof Map<?, ?> m && m.containsKey(level);
+        } catch (final Throwable t) {
+            return true;
+        }
+    }
+
+    // ================================================================
+    // 输入
+    // ================================================================
+
+    /** 频道当前强度 0–15（不可用时 0）。 */
+    public static int signal(final ServerLevel level, final Animation animation) {
+        if (animation.input() != AnimationInput.LINK || !animation.valid()) {
+            return 0;
+        }
+        if (!ensure() || !worldReady(level)) {
+            return 0;
+        }
+        final Object couple = coupleOf(animation);
+        if (couple == null || networksIn == null) {
+            return 0;
+        }
+        final long now = level.getGameTime();
+        if (now != signalCacheTick) {
+            signalCacheTick = now;
+            SIGNAL_CACHE.clear();
+        }
+        final String key = level.dimension().location() + "|" + animation.channelItem() + "|"
+                + animation.channelItem2() + "|" + animation.channelName();
+        final Integer cached = SIGNAL_CACHE.get(key);
+        if (cached != null) {
+            return cached;
+        }
+        int value = 0;
+        try {
+            final Object networks = networksIn.invoke(handler, level);
+            if (networks instanceof Map<?, ?> map) {
+                final Object members = map.get(couple);
+                if (members instanceof Set<?> set) {
+                    for (final Object member : set) {
+                        try {
+                            final Object alive = isAlive.invoke(member);
+                            if (Boolean.TRUE.equals(alive)) {
+                                final Object strength = getStrength.invoke(member);
+                                if (strength instanceof Integer i) {
+                                    value = Math.max(value, i);
+                                }
+                            }
+                        } catch (final Throwable ignored) {
+                            // 单个成员坏了不影响其它
+                        }
+                    }
+                }
+            }
+        } catch (final Throwable t) {
+            value = 0;
+        }
+        SIGNAL_CACHE.put(key, value);
+        return value;
+    }
+
+    // ================================================================
+    // 输出
+    // ================================================================
+
+    private static final class Output {
+        final UUID animationId;
+        final Object couple;
+        final Object proxy;
+        final Handler handler;
+        int strength;
+        int lastSent = -1;
+
+        Output(final UUID animationId, final Object couple, final Object proxy,
+               final Handler handler) {
+            this.animationId = animationId;
+            this.couple = couple;
+            this.proxy = proxy;
+            this.handler = handler;
+        }
+    }
+
+    private static final class Handler implements InvocationHandler {
+        private final UUID animationId;
+        private final Object couple;
+        private final BlockPos location;
+        volatile int strength;
+        volatile boolean alive = true;
+
+        Handler(final UUID animationId, final Object couple, final BlockPos location) {
+            this.animationId = animationId;
+            this.couple = couple;
+            this.location = location;
+        }
+
+        @Override
+        public Object invoke(final Object proxy, final Method method, final Object[] args) {
+            return switch (method.getName()) {
+                case "getTransmittedStrength" -> this.strength;
+                case "setReceivedStrength" -> null;
+                case "isListening" -> false;
+                case "isAlive" -> this.alive;
+                case "getNetworkKey" -> this.couple;
+                case "getLocation" -> this.location;
+                case "equals" -> proxy == (args == null || args.length == 0 ? null : args[0]);
+                case "hashCode" -> System.identityHashCode(proxy);
+                case "toString" -> "SableStopAnimLink[" + animationId + "]";
+                default -> null;
+            };
+        }
+    }
+
+    /** 每 tick：把输出启用/禁用的代理与强度同步到 Create 网络。 */
+    public static void tick(final ServerLevel level) {
+        if (!ensure()) {
+            return;
+        }
+        if (OUTPUTS.isEmpty()) {
+            // 仍然要处理“输入/输出”切换后的新连接
+        }
+        final AnimationData data = AnimationData.get(level);
+        final String prefix = level.dimension().location() + "|";
+        final java.util.Set<String> seen = new java.util.HashSet<>();
+        for (final Animation animation : data.all().values()) {
+            if (animation.input() != AnimationInput.MANUAL || !animation.output()
+                    || !animation.valid() || animation.channelItem().isEmpty()) {
+                continue;
+            }
+            final AnimationRuntime runtime = AnimationService.runtime(level, animation.id());
+            if (runtime == null) {
+                continue;
+            }
+            final String key = prefix + animation.id();
+            seen.add(key);
+            final Object couple = coupleOf(animation);
+            if (couple == null) {
+                continue;
+            }
+            Output out = OUTPUTS.get(key);
+            if (out == null || out.couple == null || !out.couple.equals(couple)) {
+                if (out != null) {
+                    remove(level, out);
+                }
+                out = create(level, animation, couple);
+                if (out == null) {
+                    continue;
+                }
+                OUTPUTS.put(key, out);
+            }
+            out.strength = runtime.output();
+            if (!worldReady(level)) {
+                continue;
+            }
+            try {
+                addToNetwork.invoke(handler, level, out.proxy);
+                out.lastSent = out.strength;
+            } catch (final Throwable ignored) {
+                // Create 世界还没准备好 / 版本不匹配：下 tick 再试
+            }
+        }
+        // 删除/关掉输出/改手动的动画：把旧代理摘掉（只清理当前维度）
+        final java.util.Iterator<Map.Entry<String, Output>> it = OUTPUTS.entrySet().iterator();
+        while (it.hasNext()) {
+            final Map.Entry<String, Output> entry = it.next();
+            if (!entry.getKey().startsWith(prefix)) {
+                continue;
+            }
+            if (!seen.contains(entry.getKey())) {
+                remove(level, entry.getValue());
+                it.remove();
+            }
+        }
+    }
+
+    @Nullable
+    private static Output create(final ServerLevel level, final Animation animation,
+                                 final Object couple) {
+        if (linkableClass == null || couple == null) {
+            return null;
+        }
+        final Handler h = new Handler(animation.id(), couple,
+                BlockPos.containing(animation.px(), animation.py(), animation.pz()));
+        final Object proxy = Proxy.newProxyInstance(linkableClass.getClassLoader(),
+                new Class<?>[] {linkableClass}, h);
+        return new Output(animation.id(), couple, proxy, h);
+    }
+
+    private static void remove(final ServerLevel level, final Output out) {
+        out.handler.alive = false;
+        try {
+            if (removeFromNetwork != null) {
+                removeFromNetwork.invoke(handler, level, out.proxy);
+            }
+        } catch (final Throwable ignored) {
+            // 世界已卸载等
+        }
+    }
+
+    public static void clear() {
+        OUTPUTS.clear();
+        COUPLES.clear();
+        SIGNAL_CACHE.clear();
+    }
+
+    // ================================================================
+    // 频道
+    // ================================================================
+
+    @Nullable
+    private static Object coupleOf(final Animation animation) {
+        final String key = animation.channelItem() + "|" + animation.channelItem2() + "|"
+                + animation.channelName();
+        if (COUPLES.containsKey(key)) {
+            return COUPLES.get(key);
+        }
+        final ItemStack first = stack(animation.channelItem(), animation.channelName());
+        if (first == null) {
+            COUPLES.put(key, null);
+            return null;
+        }
+        final ItemStack second = animation.channelItem2().isEmpty()
+                ? first : stack(animation.channelItem2(), animation.channelName());
+        if (second == null) {
+            COUPLES.put(key, null);
+            return null;
+        }
+        try {
+            final Object f1 = frequencyOf.invoke(null, first);
+            final Object f2 = frequencyOf.invoke(null, second);
+            final Object couple = coupleCreate.invoke(null, f1, f2);
+            COUPLES.put(key, couple);
+            return couple;
+        } catch (final Throwable t) {
+            COUPLES.put(key, null);
+            return null;
+        }
+    }
+
+    @Nullable
+    private static ItemStack stack(@Nullable final String itemId, @Nullable final String name) {
+        if (itemId == null || itemId.isEmpty()) {
+            return null;
+        }
+        final ResourceLocation id = ResourceLocation.tryParse(itemId);
+        if (id == null || !BuiltInRegistries.ITEM.containsKey(id)) {
+            return null;
+        }
+        final Item item = BuiltInRegistries.ITEM.get(id);
+        if (item == null || item == net.minecraft.world.item.Items.AIR) {
+            return null;
+        }
+        final ItemStack stack = new ItemStack(item);
+        if (name != null && !name.isBlank()) {
+            stack.set(DataComponents.CUSTOM_NAME,
+                    net.minecraft.network.chat.Component.literal(name));
+        }
+        return stack;
+    }
+
+    /** 供 UI 的候选列表用（与施力点一致：常用命名空间优先）。 */
+    public static java.util.List<String> itemSuggestions() {
+        final java.util.List<String> preferred = new java.util.ArrayList<>();
+        final java.util.List<String> rest = new java.util.ArrayList<>();
+        for (final ResourceLocation id : BuiltInRegistries.ITEM.keySet()) {
+            final String name = id.toString();
+            if (id.getNamespace().equals("minecraft") || id.getNamespace().equals("create")) {
+                preferred.add(name);
+            } else {
+                rest.add(name);
+            }
+        }
+        preferred.sort(String::compareTo);
+        rest.sort(String::compareTo);
+        preferred.addAll(rest);
+        return preferred;
+    }
+}

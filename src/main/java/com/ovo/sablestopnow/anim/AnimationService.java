@@ -50,6 +50,8 @@ public final class AnimationService {
     public static void tick(final ServerLevel level) {
         final AnimationData data = AnimationData.get(level);
         if (data.all().isEmpty()) {
+            // 删光动画后也要把 Create 网络里的输出代理摘掉
+            AnimationLink.tick(level);
             return;
         }
         final Map<UUID, AnimationRuntime> map = RUNTIMES.computeIfAbsent(
@@ -98,6 +100,8 @@ public final class AnimationService {
                 }
             }
         }
+        // Create 无线红石输出（输入在 linkSignal 里按动画读取）
+        AnimationLink.tick(level);
     }
 
     /** 数据变化（新建/改参数/删除）后调用：清掉不存在的运行期，广播全量。 */
@@ -112,6 +116,7 @@ public final class AnimationService {
 
     public static void clear() {
         RUNTIMES.clear();
+        AnimationLink.clear();
     }
 
     // ================================================================
@@ -219,9 +224,9 @@ public final class AnimationService {
     // 工具
     // ================================================================
 
-    /** 该动画的红石信号（P4 实现；现在只返回 0）。 */
+    /** 该动画的红石信号（Create 无线红石；不可用时 0）。 */
     public static int linkSignal(final ServerLevel level, final Animation animation) {
-        return 0;
+        return AnimationLink.signal(level, animation);
     }
 
     public static ServerSubLevel bodyOf(final ServerLevel level, final UUID body) {

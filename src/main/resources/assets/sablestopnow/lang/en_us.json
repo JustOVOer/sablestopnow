@@ -916,5 +916,10 @@
   "model.anim.hud.analog": "Animation · Analog",
   "model.anim.hud.hint.pulse": "Right-click: pulse",
   "model.anim.hud.hint.toggle": "Right-click: toggle",
-  "model.anim.hud.hint.analog": "Hold right-click and drag; WASD to look"
+  "model.anim.hud.hint.analog": "Hold right-click and drag; WASD to look",
+  "model.anim.channel": "Wireless redstone channel",
+  "model.anim.channel.slot1": "Channel item 1",
+  "model.anim.channel.slot2": "Channel item 2 (optional)",
+  "model.anim.channel.name": "Custom name (optional)",
+  "model.anim.channel.name_hint": "Must match the item name on the Redstone Link"
 }

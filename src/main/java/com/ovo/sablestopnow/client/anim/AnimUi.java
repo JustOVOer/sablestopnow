@@ -86,6 +86,9 @@ public final class AnimUi {
     private static final Prop<Double> P_BX2 = Prop.of(CMD_BX2, 0.58);
     private static final Prop<Double> P_BY2 = Prop.of(CMD_BY2, 1.0);
     private static final Prop<Double> P_PREVIEW = Prop.of(CMD_PREVIEW, 1.0);
+    private static final Prop<String> P_CH1 = Prop.of("anim.ch1", "");
+    private static final Prop<String> P_CH2 = Prop.of("anim.ch2", "");
+    private static final Prop<String> P_CHNAME = Prop.of("anim.chName", "");
 
     private static boolean editing;
     @Nullable
@@ -375,6 +378,21 @@ public final class AnimUi {
             body.add(out);
         }
 
+        // Create 无线红石频道：输入或（手动+输出）时显示；一对物品 = 一个频率
+        if (input == AnimationInput.LINK || (input == AnimationInput.MANUAL && output)) {
+            body.add(new Label(Component.translatable("model.anim.channel")).color(0xFF8FA0D8));
+            addChannel(body, "model.anim.channel.slot1", P_CH1, "anim.ch1", v -> channel1 = v);
+            addChannel(body, "model.anim.channel.slot2", P_CH2, "anim.ch2", v -> channel2 = v);
+            body.add(new Label(Component.translatable("model.anim.channel.name"))
+                    .color(0xFF8FA0D8));
+            final com.ovo.sablestopnow.client.gui.lib.TextField name =
+                    new com.ovo.sablestopnow.client.gui.lib.TextField().bind(P_CHNAME);
+            name.placeholder("model.anim.channel.name_hint");
+            name.command("anim.chName");
+            name.commit(text -> channelName = text.trim());
+            body.add(name);
+        }
+
         body.add(new Separator());
         // 模型组
         body.add(new Label(Component.translatable("model.anim.groups")).color(0xFF8FA0D8));
@@ -504,6 +522,19 @@ public final class AnimUi {
         body.add(slider);
         body.add(new Label(() -> Component.translatable("model.anim.finish_hint"))
                 .color(0xFF8FA0D8));
+    }
+
+    private static void addChannel(final Container body, final String labelKey,
+                                   final Prop<String> prop, final String command,
+                                   final Consumer<String> setter) {
+        body.add(new Label(Component.translatable(labelKey)).color(0xFF8FA0D8));
+        Cmd.declare(command);
+        final com.ovo.sablestopnow.client.gui.lib.ComboBox box =
+                new com.ovo.sablestopnow.client.gui.lib.ComboBox(Widget.FILL, prop);
+        box.suggestionSource(() -> com.ovo.sablestopnow.anim.AnimationLink.itemSuggestions());
+        box.command(command);
+        box.onCommit(text -> setter.accept(text == null ? "" : text.trim()));
+        body.add(box);
     }
 
     private static void addNumber(final Container body, final String labelKey, final String command,
@@ -726,6 +757,9 @@ public final class AnimUi {
         P_BX2.set(bx2);
         P_BY2.set(by2);
         P_PREVIEW.set(previewT);
+        P_CH1.set(channel1);
+        P_CH2.set(channel2);
+        P_CHNAME.set(channelName);
     }
 
     private static String fmt(final double value) {

@@ -51,8 +51,20 @@ public final class TriggerService {
         if (body == null) {
             return;
         }
-        final Vec3 center = body.logicalPose().transformPosition(
-                new Vec3(tp.ox(), tp.oy(), tp.oz()));
+        double px = tp.ox();
+        double py = tp.oy();
+        double pz = tp.oz();
+        // P6：触发点随所属动画组移动 → 坐下位置也用动画后的局部点
+        final org.joml.Matrix4d anim =
+                com.ovo.sablestopnow.anim.AnimationService.triggerMatrix(level, triggerId);
+        if (anim != null) {
+            final org.joml.Vector3d p = anim.transformPosition(
+                    new org.joml.Vector3d(px, py, pz));
+            px = p.x;
+            py = p.y;
+            pz = p.z;
+        }
+        final Vec3 center = body.logicalPose().transformPosition(new Vec3(px, py, pz));
         // 可触及范围校验（+2 格余量：座位在圆内、玩家可能够到边缘）
         final double reach = player.blockInteractionRange() + 2.0;
         if (player.position().distanceTo(center) > reach) {

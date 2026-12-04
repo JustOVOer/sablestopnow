@@ -8,6 +8,7 @@ import net.minecraft.nbt.CompoundTag;
 import net.minecraft.server.level.ServerLevel;
 import net.minecraft.server.level.ServerPlayer;
 import net.minecraft.world.phys.Vec3;
+import org.jetbrains.annotations.Nullable;
 
 import java.util.HashMap;
 import java.util.Map;
@@ -229,8 +230,31 @@ public final class AnimationService {
         return AnimationLink.signal(level, animation);
     }
 
-    public static ServerSubLevel bodyOf(final ServerLevel level, final UUID body) {
-        if (body == null || !(SubLevelContainer.getContainer(level) instanceof final ServerSubLevelContainer container)) {
+    /**
+     * 某个触发点被哪些有效动画引用 → 复合矩阵（按 order 从下往上应用）。
+     * 服务端坐下位置用；不需要几何标注。
+     */
+    @Nullable
+    public static org.joml.Matrix4d triggerMatrix(final ServerLevel level, final UUID triggerId) {
+        final AnimationData data = AnimationData.get(level);
+        final java.util.List<Animation> list = new java.util.ArrayList<>(data.all().values());
+        list.sort(java.util.Comparator.comparingInt(Animation::order));
+        org.joml.Matrix4d out = null;
+        for (final Animation animation : list) {
+            if (!animation.valid() || !animation.attachedTriggers().contains(triggerId)) {
+                continue;
+            }
+            final AnimationRuntime runtime = runtime(level, animation.id());
+            if (runtime == null) {
+                continue;
+            }
+            final org.joml.Matrix4d m = animation.matrixAt(runtime.t());
+            out = out == null ? m : new org.joml.Matrix4d(m).mul(out);
+        }
+        return out;
+    }
+
+    public static ServerSubLevel bodyOf(final ServerLevel level, final UUID body) {        if (body == null || !(SubLevelContainer.getContainer(level) instanceof final ServerSubLevelContainer container)) {
             return null;
         }
         for (final ServerSubLevel sub : container.getAllSubLevels()) {

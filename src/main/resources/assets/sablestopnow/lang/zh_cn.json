@@ -911,5 +911,11 @@
   "model.anim.groups_not_ready": "模型组还没计算好",
   "model.anim.pick_group_first": "至少勾选一个模型组",
   "model.anim.name": "动画%s",
-  "model.anim.group_label": "组%s · %s 三角面"
+  "model.anim.group_label": "组%s · %s 三角面",
+  "model.anim.hud.pulse": "动画 · 脉冲",
+  "model.anim.hud.toggle": "动画 · 切换",
+  "model.anim.hud.analog": "动画 · 模拟",
+  "model.anim.hud.hint.pulse": "右键：脉冲一次",
+  "model.anim.hud.hint.toggle": "右键：切换状态",
+  "model.anim.hud.hint.analog": "按住右键上下拖动；WASD 转视角"
 }

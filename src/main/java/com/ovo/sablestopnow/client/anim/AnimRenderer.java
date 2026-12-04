@@ -2,6 +2,9 @@ package com.ovo.sablestopnow.client.anim;
 
 import com.mojang.blaze3d.vertex.PoseStack;
 import com.mojang.blaze3d.vertex.VertexConsumer;
+import com.ovo.sablestopnow.anim.Animation;
+import com.ovo.sablestopnow.anim.AnimationClientState;
+import com.ovo.sablestopnow.anim.ModelGroups;
 import com.ovo.sablestopnow.client.model.BoxPick;
 import com.ovo.sablestopnow.client.model.FeatureHover;
 import com.ovo.sablestopnow.client.model.ModelMode;
@@ -46,30 +49,117 @@ public final class AnimRenderer {
         if (event.getStage() != RenderLevelStageEvent.Stage.AFTER_ENTITIES) {
             return;
         }
-        if (!ModelMode.isOn() || !AnimUi.isEditing()) {
-            return;
-        }
         final Minecraft mc = Minecraft.getInstance();
         final Level level = mc.level;
-        final UUID body = AnimUi.editedBody();
-        if (level == null || body == null) {
+        if (level == null) {
             return;
         }
-        final ClientSubLevel sub = BoxPick.sub(level, body);
-        if (sub == null || sub.renderPose() == null) {
-            return;
-        }
-        final Pose3dc pose = sub.renderPose();
         final Vec3 cam = event.getCamera().getPosition();
         final PoseStack.Pose ps = event.getPoseStack().last();
         final var buffers = mc.renderBuffers().bufferSource();
         final VertexConsumer vc = buffers.getBuffer(RenderType.lines());
+        boolean drew = false;
 
-        drawGizmo(vc, ps, cam, pose);
-        drawState2Ghost(vc, ps, cam, pose, level, body);
-        drawHoveredFace(vc, ps, cam, body);
+        if (ModelMode.isOn()) {
+            if (AnimUi.isEditing()) {
+                final UUID body = AnimUi.editedBody();
+                final ClientSubLevel sub = body == null ? null : BoxPick.sub(level, body);
+                if (body != null && sub != null && sub.renderPose() != null) {
+                    final Pose3dc pose = sub.renderPose();
+                    drawGizmo(vc, ps, cam, pose);
+                    drawState2Ghost(vc, ps, cam, pose, level, body);
+                    drawHoveredFace(vc, ps, cam, body);
+                    drew = true;
+                }
+            }
+        } else {
+            // 正常游玩：高亮命中的可手动动画 + 拖拽轨迹
+            final UUID active = AnimClient.activeId();
+            if (active != null) {
+                drew |= drawActiveHighlight(vc, ps, cam, level, active,
+                        AnimClient.activeComponent());
+            }
+            if (AnimClient.dragging() && AnimClient.dragId() != null) {
+                drew |= drawDragTrajectory(vc, ps, cam, level, AnimClient.dragId(),
+                        AnimClient.dragGrab());
+            }
+        }
+        if (drew) {
+            buffers.endBatch(RenderType.lines());
+        }
+    }
 
-        buffers.endBatch(RenderType.lines());
+    // ================================================================
+
+    private static boolean drawActiveHighlight(final VertexConsumer vc, final PoseStack.Pose ps,
+                                               final Vec3 cam, final Level level,
+                                               final UUID animationId, final int component) {
+        final Animation animation = AnimationClientState.byId(animationId);
+        if (animation == null || component < 0) {
+            return false;
+        }
+        final ClientSubLevel sub = BoxPick.sub(level, animation.body());
+        if (sub == null || sub.renderPose() == null) {
+            return false;
+        }
+        final Pose3dc pose = sub.renderPose();
+        final Matrix4d m = animation.matrixAt(AnimationClientState.t(animationId));
+        final ModelGroups.Body groups = ModelGroups.cached(
+                SolidClientState.placedOfBody(level, animation.body()));
+        for (final Solid.Placed placed : SolidClientState.placedOfBody(level, animation.body())) {
+            final List<Vector3d[]> edges = placed.edges();
+            if (edges == null) {
+                continue;
+            }
+            for (int i = 0; i < edges.size(); i++) {
+                if (groups.componentOfEdge(placed, i) != component) {
+                    continue;
+                }
+                final Vector3d[] seg = edges.get(i);
+                if (seg == null || seg.length < 2) {
+                    continue;
+                }
+                final Vec3 a = world(cam, pose, m.transformPosition(new Vector3d(seg[0])));
+                final Vec3 b = world(cam, pose, m.transformPosition(new Vector3d(seg[1])));
+                line(vc, ps, a, b, 1.0f, 0.95f, 0.45f, 230);
+            }
+        }
+        return true;
+    }
+
+    private static boolean drawDragTrajectory(final VertexConsumer vc, final PoseStack.Pose ps,
+                                              final Vec3 cam, final Level level,
+                                              final UUID animationId, final Vector3d grab) {
+        if (grab == null) {
+            return false;
+        }
+        final Animation animation = AnimationClientState.byId(animationId);
+        if (animation == null) {
+            return false;
+        }
+        final ClientSubLevel sub = BoxPick.sub(level, animation.body());
+        if (sub == null || sub.renderPose() == null) {
+            return false;
+        }
+        final Pose3dc pose = sub.renderPose();
+        Vec3 previous = null;
+        for (int i = 0; i <= 32; i++) {
+            final double t = i / 32.0;
+            final Vec3 p = world(cam, pose,
+                    animation.matrixAt(t).transformPosition(new Vector3d(grab)));
+            if (previous != null) {
+                line(vc, ps, previous, p, 1.0f, 1.0f, 1.0f, 170);
+            }
+            previous = p;
+        }
+        final Vec3 current = world(cam, pose,
+                animation.matrixAt(AnimationClientState.t(animationId))
+                        .transformPosition(new Vector3d(grab)));
+        final double d = 0.06;
+        line(vc, ps, current.add(-d, 0, 0), current.add(d, 0, 0), 1.0f, 1.0f, 0.2f, 255);
+        line(vc, ps, current.add(0, -d, 0), current.add(0, d, 0), 1.0f, 1.0f, 0.2f, 255);
+        line(vc, ps, current.add(0, 0, -d), current.add(0, 0, d), 1.0f, 1.0f, 0.2f, 255);
+        return true;
     }
 
     // ================================================================

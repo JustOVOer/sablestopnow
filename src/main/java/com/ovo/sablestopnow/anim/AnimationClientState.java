@@ -164,6 +164,18 @@ public final class AnimationClientState {
         }
     }
 
+    /** 手动拖拽的本地预览：直接把渲染值写到目标（等下一次服务端回声再平滑）。 */
+    public static void previewT(final UUID id, final double t) {
+        final Minecraft mc = Minecraft.getInstance();
+        if (mc.level == null) {
+            return;
+        }
+        final ResourceLocation dim = mc.level.dimension().location();
+        final double clamped = AnimationMath.clamp01(t);
+        map(TARGET, dim).put(id, clamped);
+        map(RENDER, dim).put(id, clamped);
+    }
+
     private static <V> Map<UUID, V> map(final Map<ResourceLocation, Map<UUID, V>> source,
                                         final ResourceLocation dimension) {
         return source.computeIfAbsent(dimension, k -> new HashMap<>());

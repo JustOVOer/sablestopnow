@@ -42,6 +42,11 @@ public class MouseHandlerStaffEnhanceMixin {
                 ci.cancel();
                 return;
             }
+            // 动画：手动右键（脉冲/切换/模拟拖拽）—— 在这里吞掉，避免原版“使用物品”
+            if (com.ovo.sablestopnow.client.anim.AnimClient.onPress(button, action)) {
+                ci.cancel();
+                return;
+            }
             if (StaffEnhanceClientHandler.handleMouse(button, action, modifiers)) {
                 ci.cancel();
             }
@@ -83,6 +88,11 @@ public class MouseHandlerStaffEnhanceMixin {
                                                @Local(ordinal = 5) final double pitch,
                                                @Local(ordinal = 0) final int pitchScale) {
         try {
+            // 动画模拟拖拽：锁鼠标视角并累计角度
+            if (com.ovo.sablestopnow.client.anim.AnimClient.handleLook(yaw, pitch * pitchScale)) {
+                ci.cancel();
+                return;
+            }
             if (StaffEnhanceClientHandler.handleLookMove(yaw, pitch * pitchScale)) {
                 ci.cancel();
             }

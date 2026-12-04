@@ -910,5 +910,11 @@
   "model.anim.groups_not_ready": "Model groups are not ready yet",
   "model.anim.pick_group_first": "Select at least one model group",
   "model.anim.name": "Animation %s",
-  "model.anim.group_label": "Group %s · %s tris"
+  "model.anim.group_label": "Group %s · %s tris",
+  "model.anim.hud.pulse": "Animation · Pulse",
+  "model.anim.hud.toggle": "Animation · Toggle",
+  "model.anim.hud.analog": "Animation · Analog",
+  "model.anim.hud.hint.pulse": "Right-click: pulse",
+  "model.anim.hud.hint.toggle": "Right-click: toggle",
+  "model.anim.hud.hint.analog": "Hold right-click and drag; WASD to look"
 }

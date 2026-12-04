@@ -323,6 +323,9 @@ public final class ModelUi {
                 pager.addItem(featureIconButton("model.tool.trigger", "trigger",
                         ModelUi::startTriggerTool, "model.tool.trigger.hint",
                         ModelTools.TRIGGER.equals(tool)));
+                pager.addItem(featureIconButton("model.tool.animation", "animation",
+                        ModelUi::startAnimationTool, "model.tool.animation.hint",
+                        ModelTools.ANIMATION.equals(tool)));
                 pager.addItem(featureIconButton("model.tool.cut", "cut",
                         () -> {
                             cutMode = true;    // 进来就是切割模式 ✓
@@ -1341,6 +1344,19 @@ public final class ModelUi {
                     startTool(ModelTools.FORCE);
                     return;
                 }
+            } else if (item.data instanceof com.ovo.sablestopnow.anim.Animation animation) {
+                final String[] parts = item.key.split(":");
+                final String action = parts.length >= 2 ? parts[1] : "edit";
+                switch (action) {
+                    case "up" -> com.ovo.sablestopnow.anim.AnimationNetworking.sendMove(
+                            animation.id(), true);
+                    case "down" -> com.ovo.sablestopnow.anim.AnimationNetworking.sendMove(
+                            animation.id(), false);
+                    case "del" -> com.ovo.sablestopnow.anim.AnimationNetworking.sendDelete(
+                            animation.id());
+                    default -> com.ovo.sablestopnow.client.anim.AnimUi.edit(animation);
+                }
+                return;
             } else if (item.data instanceof Mate mate) {
                 textureSolidId = null;
                 textureBlockQuery.set("");
@@ -1552,6 +1568,7 @@ public final class ModelUi {
                     root.child(mateBranch(id));
                     root.child(sketchBranch(id));
                     root.child(solidsBranch(id));
+                    root.child(animationBranch(id));
                     root.child(propertyBranch(id));
                     root.child(forceBranch(id));
                     roots.add(root);
@@ -3749,6 +3766,17 @@ public final class ModelUi {
         refreshLeftPanel();
     }
 
+    /** 上边栏「模型动画」：选中结构 → 打开新建动画草稿。 */
+    private static void startAnimationTool() {
+        final java.util.UUID body = ModelMode.selectedModel();
+        if (body == null) {
+            ModelMode.prompt("model.anim.no_body");
+            return;
+        }
+        cutMode = false;
+        com.ovo.sablestopnow.client.anim.AnimUi.beginNew(body);
+    }
+
     /**
      * 每帧调用：还没落下时，把鼠标下的点做成**黄色预览**——
      * 一个点 + 该点所在平面上以它为圆心的圆（半径 = 当前触发半径）。
@@ -4538,6 +4566,8 @@ public final class ModelUi {
         sb.append('#').append(workingSketch == null ? "-" : workingSketch.constraints().size());
         // 图元数量也要进指纹：实时闭合轮廓状态/一键闭合结果需要重建左栏。
         sb.append('#').append(workingSketch == null ? -1 : workingSketch.entities().size());
+        // 动画编辑器：编辑/新建、失效、模式/输入、选面状态、展开的组 —— 会改变左栏结构
+        sb.append('#').append(com.ovo.sablestopnow.client.anim.AnimUi.signature());
         return sb.toString();
     }
     /** 上次建树时的内容签名：内容没变就不重建（重建会重置展开动画，表现为反复抽动）。 */
@@ -5056,6 +5086,52 @@ public final class ModelUi {
         return node;
     }
 
+    /**
+     * 右树的「动画」分支：动画不是特征，单独挂一类；行上带编辑/上移/下移/删除。
+     * 失效的动画整行标红并追加“需重选”（Q1）。
+     */
+    private static TreeView.TreeItem animationBranch(final UUID bodyId) {
+        final TreeView.TreeItem node = new TreeView.TreeItem("anims:" + bodyId)
+                .label(Component.translatable("model.node.animations"));
+        final java.util.List<com.ovo.sablestopnow.anim.Animation> list =
+                com.ovo.sablestopnow.anim.AnimationClientState.ofBody(bodyId);
+        for (final com.ovo.sablestopnow.anim.Animation animation : list) {
+            Component label = Component.translatable("model.anim.name", animation.nameNo());
+            if (!animation.valid()) {
+                label = label.copy().withStyle(net.minecraft.ChatFormatting.RED)
+                        .append(Component.translatable("model.anim.needs_repick"));
+            } else {
+                label = label.copy().append(Component.literal(" · "))
+                        .append(Component.translatable("model.anim.mode." + animation.mode().id()));
+            }
+            final TreeView.TreeItem row = new TreeView.TreeItem(
+                    "anim:" + bodyId + ":" + animation.id()).label(label);
+            row.data = animation;
+            final TreeView.TreeItem edit = new TreeView.TreeItem(
+                    "anim:edit:" + bodyId + ":" + animation.id())
+                    .label(Component.translatable("model.feature.edit"));
+            edit.data = animation;
+            row.child(edit);
+            final TreeView.TreeItem up = new TreeView.TreeItem(
+                    "anim:up:" + bodyId + ":" + animation.id())
+                    .label(Component.translatable("model.order.up"));
+            up.data = animation;
+            row.child(up);
+            final TreeView.TreeItem down = new TreeView.TreeItem(
+                    "anim:down:" + bodyId + ":" + animation.id())
+                    .label(Component.translatable("model.order.down"));
+            down.data = animation;
+            row.child(down);
+            final TreeView.TreeItem del = new TreeView.TreeItem(
+                    "anim:del:" + bodyId + ":" + animation.id())
+                    .label(Component.translatable("model.order.delete"));
+            del.data = animation;
+            row.child(del);
+            node.child(row);
+        }
+        return node;
+    }
+
     /** 行内容：标签 + 可选控件（属性行的复选框、施力点的摘要在这里长出来）。 */
     private static void buildRow(final TreeView.TreeItem item, final Container row) {
         // ⚠ 行按 key 复用：TreeView.collect() 会把 RowWidget.item 换成**新的** TreeItem，
@@ -5354,6 +5430,12 @@ public final class ModelUi {
             body.add(new Label(() -> Component.translatable("model.left.need", need)).color(0xFF8FA0D8));
         }
         body.add(new com.ovo.sablestopnow.client.gui.lib.Separator());
+
+        // ★ 动画编辑器优先：它不是特征，有自己的整套左栏
+        if (com.ovo.sablestopnow.client.anim.AnimUi.isEditing()) {
+            com.ovo.sablestopnow.client.anim.AnimUi.buildLeft(body);
+            return;
+        }
 
         // ⚠⚠ **贴图面板优先**：从树上的「贴图…」进来时，**不管当前是什么工具**都直接显示它。
         //   以前 `buildTextureEditor` 只在"拉伸工具"面板里被调用，
@@ -6236,6 +6318,12 @@ public final class ModelUi {
     public static void completeTool() {
         final String tool = ModelMode.tool();
 
+        // ① 动画编辑器：完成 = 校验并提交（不是特征，先于所有特征分支）
+        if (com.ovo.sablestopnow.client.anim.AnimUi.isEditing()) {
+            com.ovo.sablestopnow.client.anim.AnimUi.commit();
+            return;
+        }
+
         // ① 贴图编辑区：**完成 = 应用待定参数并关闭** ✓
         //   （以前这里没有这个分支：面板在显示、按钮却是灰的，只能点面板内部的“关闭”）
         if (textureSolidId != null) {
@@ -6369,6 +6457,7 @@ public final class ModelUi {
      * 取消都必须回到干净状态。以前它只清工具，施力点/耦合的选中会留着，
      * 于是左栏看起来「取消失败了」。 */
     public static void cancelTool() {
+        com.ovo.sablestopnow.client.anim.AnimUi.cancel();
         // 草图有自己的一套状态（选面/编辑中），取消时要一并复位，否则会留下一个
         // 「工具已经退出、但 SketchMode 还以为在编辑」的幽灵状态。
         com.ovo.sablestopnow.client.SketchClient.cancel();

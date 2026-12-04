@@ -42,6 +42,12 @@ public final class ModelTools {
      */
     public static final String TRIGGER = "trigger";
 
+    /**
+     * **模型动画**：不是特征，走单独的数据/网络/编辑器；工具态只是为了左栏与
+     * “模型视图里点组/点面”的路由。
+     */
+    public static final String ANIMATION = "animation";
+
     /** **圆角特征**（item 8）：点一条棱 + 设半径 ⇒ 新建圆角 ✓ */
     public static final String FILLET = "fillet";
 
@@ -80,6 +86,7 @@ public final class ModelTools {
             case SKETCH -> "model.tool.sketch";
             case EXTRUDE -> "model.tool.extrude";
             case TRIGGER -> "model.tool.trigger";
+            case ANIMATION -> "model.tool.animation";
             case CLONE -> "model.tool.clone";
             default -> "model.tool.none";
         };
@@ -95,6 +102,7 @@ public final class ModelTools {
             case SKETCH -> "model.tool.sketch.hint";
             case EXTRUDE -> "model.tool.extrude.hint";
             case TRIGGER -> "model.tool.trigger.hint";
+            case ANIMATION -> "model.tool.animation.hint";
             case CLONE -> "model.tool.clone.hint";
             default -> "model.tool.none.hint";
         };

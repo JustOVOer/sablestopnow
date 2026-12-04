@@ -675,6 +675,12 @@ public final class ModelInput {
                         : com.ovo.sablestopnow.client.model.FeatureHover.get().kind(),
                 com.ovo.sablestopnow.client.SketchClient.active(),
                 com.ovo.sablestopnow.client.SketchClient.editing());
+        // ★ 动画编辑器：左键用于“选组 / 点面定轴”，优先于所有工具分支
+        if (com.ovo.sablestopnow.client.anim.AnimUi.isEditing()) {
+            com.ovo.sablestopnow.client.anim.AnimUi.onModelClick(
+                    com.ovo.sablestopnow.client.model.ModelUi.pickOnDemand());
+            return;
+        }
         // ★ 没选物理结构时的草图工具：这次点击直接拿基准面/模型面开草图。
         if (com.ovo.sablestopnow.client.model.ModelUi.sketchAwaitingStart()) {
             com.ovo.sablestopnow.client.model.ModelUi.tryStartSketchFromWorld(mc);

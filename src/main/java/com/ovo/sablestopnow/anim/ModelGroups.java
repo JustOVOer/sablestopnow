@@ -182,6 +182,32 @@ public final class ModelGroups {
     // 标注
     // ================================================================
 
+    /**
+     * 分组缓存：键是 {@code SolidClientState.placedOfBody} 返回的**列表实例**。
+     * 几何不变时实例不变 ⇒ 直接复用；几何一变就是新实例 ⇒ 自动重算。
+     */
+    private static final IdentityHashMap<List<Solid.Placed>, Body> CACHE =
+            new IdentityHashMap<>();
+
+    /** 取（必要时构建）某个 body 的分组。 */
+    public static synchronized Body cached(final List<Solid.Placed> source) {
+        if (source == null) {
+            return build(List.of());
+        }
+        Body body = CACHE.get(source);
+        if (body == null) {
+            body = build(source);
+            if (CACHE.size() > 8) {
+                CACHE.clear();
+            }
+            CACHE.put(source, body);
+            com.ovo.sablestopnow.SablestopNow.LOGGER.info(
+                    "[anim-group] placed={} comps={} ms={}",
+                    source.size(), body.componentCount(), body.millis());
+        }
+        return body;
+    }
+
     /** 标注一个 body 的全部 `Placed`（调用方负责缓存）。 */
     public static Body build(final List<Solid.Placed> placedList) {
         final long t0 = System.nanoTime();

@@ -26,10 +26,6 @@ import java.util.UUID;
  */
 public final class AnimationRenderSource implements AnimationRender.Source {
 
-    private record CachedBody(List<Solid.Placed> source, ModelGroups.Body groups) {
-    }
-
-    private final Map<UUID, CachedBody> groupsCache = new HashMap<>();
     private final Map<UUID, Matrix4d[]> frameCache = new HashMap<>();
     private final java.util.Set<UUID> loggedInvalid = new java.util.HashSet<>();
 
@@ -50,7 +46,14 @@ public final class AnimationRenderSource implements AnimationRender.Source {
             return null;
         }
         final int component = groups.componentOfFace(placed, faceIndex);
-        return component < 0 ? null : matricesOf(body, groups)[component];
+        if (component < 0) {
+            return null;
+        }
+        // 模型视图：默认状态1，只有正在编辑的动画走预览；正常游玩走运行期 t
+        if (com.ovo.sablestopnow.client.model.ModelMode.isOn()) {
+            return AnimUi.previewMatrix(body, component);
+        }
+        return matricesOf(body, groups)[component];
     }
 
     @Override
@@ -67,7 +70,13 @@ public final class AnimationRenderSource implements AnimationRender.Source {
         }
         final int component = groups.componentOfPoint(placed,
                 new org.joml.Vector3d(x, y, z));
-        return component < 0 ? null : matricesOf(body, groups)[component];
+        if (component < 0) {
+            return null;
+        }
+        if (com.ovo.sablestopnow.client.model.ModelMode.isOn()) {
+            return AnimUi.previewMatrix(body, component);
+        }
+        return matricesOf(body, groups)[component];
     }
 
     // ================================================================
@@ -78,20 +87,7 @@ public final class AnimationRenderSource implements AnimationRender.Source {
         if (mc.level == null) {
             return null;
         }
-        final List<Solid.Placed> source = SolidClientState.placedOfBody(mc.level, body);
-        final CachedBody cached = this.groupsCache.get(body);
-        if (cached != null && cached.source == source) {
-            return cached.groups;
-        }
-        final long t0 = System.nanoTime();
-        final ModelGroups.Body built = ModelGroups.build(source);
-        this.groupsCache.put(body, new CachedBody(source, built));
-        SablestopNow.LOGGER.info("[anim-group] body={} placed={} comps={} ms={}",
-                body.toString().substring(0, 8), source.size(), built.componentCount(),
-                built.millis());
-        // 分组变了：这一帧的矩阵作废
-        this.frameCache.remove(body);
-        return built;
+        return ModelGroups.cached(SolidClientState.placedOfBody(mc.level, body));
     }
 
     private Matrix4d[] matricesOf(final UUID body, final ModelGroups.Body groups) {

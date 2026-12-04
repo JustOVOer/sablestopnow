@@ -930,5 +930,6 @@
   "model.text.pick_face": "请点一个模型面",
   "model.text.second": "已记录平面；再点一下确定范围",
   "model.text.same_body": "两次点击必须在同一个结构上",
-  "model.text.created": "文字特征已创建"
+  "model.text.created": "文字特征已创建",
+  "model.text.edit": "编辑文字…"
 }

@@ -1372,7 +1372,12 @@ public final class ModelUi {
                 ModelForceUi.select(point.id());
                 return;
             } else if (item.data instanceof com.ovo.sablestopnow.sketch.Solid treeSolid
-                    && (item.key.startsWith("feat:") || item.key.startsWith("texture:"))) {
+                    && (item.key.startsWith("feat:") || item.key.startsWith("texture:")
+                            || item.key.startsWith("textedit:"))) {
+                  if (item.key.startsWith("textedit:")) {
+                      openTextEditor(treeSolid);
+                      return;
+                  }
                   // ★ 顺序调整/删除：**必须像 texture: 一样在这里判** ✓
                   //   （之前写成外层 else-if，先被"实体"分支吃掉 ⇒ 永远轮不到 ⇒ 点了没反应）
                   if (item.key.startsWith("feat:")) {
@@ -3941,6 +3946,42 @@ public final class ModelUi {
         return true;
     }
 
+    /** 文字特征的编辑框：内容/颜色/缩放/旋转，保存时原地更新同一个特征。 */
+    private static void openTextEditor(final com.ovo.sablestopnow.sketch.Solid solid) {
+        final com.ovo.sablestopnow.sketch.Solid.Shape.Text t = solid.textShape();
+        if (t == null) {
+            return;
+        }
+        final net.minecraft.client.Minecraft mc = net.minecraft.client.Minecraft.getInstance();
+        final com.ovo.sablestopnow.sketch.Sketch.TextNote note =
+                new com.ovo.sablestopnow.sketch.Sketch.TextNote(0, 0, t.w(), t.h(),
+                        t.text(), t.argb(), t.scale(), t.rotationDeg());
+        mc.setScreen(new com.ovo.sablestopnow.client.gui.TextNoteEditScreen(mc.screen, note,
+                new com.ovo.sablestopnow.client.gui.TextNoteEditScreen.Sink() {
+                    @Override
+                    public void save(final String text, final int argb, final double scale,
+                                     final double rotationDeg) {
+                        final com.ovo.sablestopnow.sketch.Solid.Shape.Text updated =
+                                new com.ovo.sablestopnow.sketch.Solid.Shape.Text(
+                                        t.ox(), t.oy(), t.oz(), t.nx(), t.ny(), t.nz(),
+                                        t.ux(), t.uy(), t.uz(), t.w(), t.h(),
+                                        text, argb, scale, rotationDeg,
+                                        t.sourceSolid(), t.sourceFace());
+                        com.ovo.sablestopnow.network.SolidNetworking.sendSave(
+                                new com.ovo.sablestopnow.sketch.Solid(solid.id(), solid.body(),
+                                        solid.sketchId(), solid.index(), updated,
+                                        solid.appearance()));
+                        mc.setScreen(null);
+                    }
+
+                    @Override
+                    public void delete() {
+                        com.ovo.sablestopnow.network.SolidNetworking.sendRemove(solid.id());
+                        mc.setScreen(null);
+                    }
+                }));
+    }
+
     /** 左栏：功能选择（目前只有坐下）+ 触发半径 + 创建。 */
     private static void buildTriggerControls(
             final com.ovo.sablestopnow.client.gui.lib.Container body) {
@@ -5148,6 +5189,13 @@ public final class ModelUi {
                     .label(Component.translatable("model.texture.open"));
             texRow.data = solid;
             row.child(texRow);
+            if (solid.textShape() != null) {
+                final TreeView.TreeItem textRow = new TreeView.TreeItem(
+                        "textedit:" + bodyId + ":" + solid.id())
+                        .label(Component.translatable("model.text.edit"));
+                textRow.data = solid;
+                row.child(textRow);
+            }
             // 被吸收的草图：展开这个特征才看得到
             for (final UUID sketchId : grouping.absorbed()
                     .getOrDefault(solid.id(), java.util.List.of())) {
@@ -6042,9 +6090,7 @@ public final class ModelUi {
                 // ★ 需求 ⑤：**贝塞尔**（四次点击 P0 → C1 → P3 → C2 ✓ 两个手柄是辅助线 ✓）
                 toolButtons.add(sketchToolButton("model.sketch.tool.bezier",
                         com.ovo.sablestopnow.sketch.SketchSession.Tool.BEZIER, session));
-                // ★ item 3：**文字**图元（两次点击拉矩形 ⇒ 弹出多行编辑框）✓
-                toolButtons.add(sketchToolButton("model.sketch.tool.text",
-                        com.ovo.sablestopnow.sketch.SketchSession.Tool.TEXT, session));
+                // （已移除草图文字工具：文字改成独立的模型特征，见上边栏「文字」）
                 // ★ **辅助线** ✓：按用户要求放在**图元按键**里 ✓ 且是**直接绘制**模式 ✓（不是转换 ✗）
                 //   开启后用直线工具画出来的图元**直接就是辅助线** ✓（虚线外观 ✓ 不计入轮廓/拉伸 ✓）
                 final var constructionTool = new com.ovo.sablestopnow.client.gui.lib.Button(

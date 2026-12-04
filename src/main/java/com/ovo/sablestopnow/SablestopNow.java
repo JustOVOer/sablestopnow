@@ -50,6 +50,8 @@ public class SablestopNow {
         // 功能触发点：座位实体 + 右键包（坐下）
         com.ovo.sablestopnow.entity.SeatEntity.register(modEventBus);
         com.ovo.sablestopnow.network.TriggerNetworking.init();
+        // 模型动画：数据/状态机/同步（渲染与 UI 在后续阶段接入）
+        com.ovo.sablestopnow.anim.AnimationNetworking.init();
         // 体素碰撞体实验的触发包（验证类功能，挂在 debug 标签页下）
         com.ovo.sablestopnow.network.VoxelColliderTestNetworking.init();
         // 模组列表里的“配置”按钮 → 本模组的自定义设置界面（仅客户端）

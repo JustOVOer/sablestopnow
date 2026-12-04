@@ -261,6 +261,41 @@ public final class SolidClientState {
         return placed(level.dimension().location());
     }
 
+    /**
+     * 某个 body 的 `Placed` 子列表（**同一份缓存实例**，供动画分组按实例身份缓存）。
+     *
+     * <p>为什么不在调用方自己 filter：`placed()` 在内容不变时返回的是同一个
+     * `placedCache` 实例，动画分组就能用“这个子列表实例有没有换过”判断要不要重算；
+     * 每次现 filter 会让实例永远不同，缓存必然失效。全局列表换新时这里统一清空。
+     */
+    private static List<Solid.Placed> bodyViewSource;
+    private static final Map<UUID, List<Solid.Placed>> BODY_VIEWS = new HashMap<>();
+
+    public static List<Solid.Placed> placedOfBody(final Level level, final UUID body) {
+        return placedOfBody(level.dimension().location(), body);
+    }
+
+    public static synchronized List<Solid.Placed> placedOfBody(final ResourceLocation dimension,
+                                                               final UUID body) {
+        final List<Solid.Placed> all = placed(dimension);
+        if (all != bodyViewSource) {
+            bodyViewSource = all;
+            BODY_VIEWS.clear();
+        }
+        if (body == null) {
+            return List.of();
+        }
+        return BODY_VIEWS.computeIfAbsent(body, b -> {
+            final List<Solid.Placed> out = new ArrayList<>();
+            for (final Solid.Placed p : all) {
+                if (p != null && p.solid() != null && b.equals(p.solid().body())) {
+                    out.add(p);
+                }
+            }
+            return List.copyOf(out);
+        });
+    }
+
     /** 按 id 找一个实体（编辑/删除时用）。 */
     public static Solid byId(final ResourceLocation dimension, final UUID id) {
         for (final Solid solid : in(dimension)) {

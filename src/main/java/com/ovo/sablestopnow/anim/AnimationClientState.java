@@ -1,0 +1,171 @@
+package com.ovo.sablestopnow.anim;
+
+import net.minecraft.client.Minecraft;
+import net.minecraft.nbt.CompoundTag;
+import net.minecraft.nbt.ListTag;
+import net.minecraft.nbt.Tag;
+import net.minecraft.resources.ResourceLocation;
+
+import java.util.HashMap;
+import java.util.Map;
+import java.util.UUID;
+
+/**
+ * 动画的客户端镜像：服务端全量同步 + 运行期 `t` 的平滑。
+ *
+ * <p>服务端每 tick 在动画运行/变化时发一个很轻的状态包（只含 t）；这里按
+ * **指数平滑**追过去（20 Hz 包 → 60 FPS 视觉）。不做本地预测：手动操作的手感
+ * 由客户端自己的拖动预览保证（P3），进这里的只是“别人看到的值”。
+ */
+public final class AnimationClientState {
+
+    private static final Map<ResourceLocation, Map<UUID, Animation>> DATA = new HashMap<>();
+    private static final Map<ResourceLocation, Map<UUID, Double>> TARGET = new HashMap<>();
+    private static final Map<ResourceLocation, Map<UUID, Double>> RENDER = new HashMap<>();
+    private static final Map<ResourceLocation, Map<UUID, Integer>> OUTPUT = new HashMap<>();
+
+    private AnimationClientState() {
+    }
+
+    /** 收到全量同步（`states` 里每项 `{id, t}`）。 */
+    public static void accept(final ResourceLocation dimension, final CompoundTag data,
+                              final CompoundTag states) {
+        final AnimationData parsed = AnimationData.load(data, null);
+        final Map<UUID, Animation> next = new HashMap<>();
+        for (final Animation animation : parsed.all().values()) {
+            next.put(animation.id(), animation);
+        }
+        DATA.put(dimension, next);
+        final Map<UUID, Double> target = new HashMap<>();
+        final Map<UUID, Double> render = new HashMap<>();
+        if (states != null) {
+            final ListTag list = states.getList("states", Tag.TAG_COMPOUND);
+            for (int i = 0; i < list.size(); i++) {
+                final CompoundTag e = list.getCompound(i);
+                try {
+                    final UUID id = net.minecraft.nbt.NbtUtils.loadUUID(e.get("id"));
+                    if (id != null) {
+                        final double t = e.getDouble("t");
+                        target.put(id, t);
+                        render.put(id, t);
+                    }
+                } catch (final Throwable ignored) {
+                    // 坏记录跳过
+                }
+            }
+        }
+        TARGET.put(dimension, target);
+        RENDER.put(dimension, render);
+        OUTPUT.put(dimension, new HashMap<>());
+    }
+
+    public static void clear() {
+        DATA.clear();
+        TARGET.clear();
+        RENDER.clear();
+        OUTPUT.clear();
+    }
+
+    /** 某维度的全部动画（按 order 排序）。 */
+    public static java.util.List<Animation> current() {
+        final Minecraft mc = Minecraft.getInstance();
+        if (mc.level == null) {
+            return java.util.List.of();
+        }
+        final Map<UUID, Animation> map = DATA.get(mc.level.dimension().location());
+        if (map == null || map.isEmpty()) {
+            return java.util.List.of();
+        }
+        final java.util.List<Animation> out = new java.util.ArrayList<>(map.values());
+        out.sort(java.util.Comparator.comparingInt(Animation::order));
+        return out;
+    }
+
+    public static java.util.List<Animation> ofBody(final UUID body) {
+        final java.util.List<Animation> out = new java.util.ArrayList<>();
+        for (final Animation animation : current()) {
+            if (animation.body().equals(body)) {
+                out.add(animation);
+            }
+        }
+        return out;
+    }
+
+    public static Animation byId(final UUID id) {
+        for (final Animation animation : current()) {
+            if (animation.id().equals(id)) {
+                return animation;
+            }
+        }
+        return null;
+    }
+
+    public static boolean hasAny() {
+        return !current().isEmpty();
+    }
+
+    /** 渲染用的平滑 t。 */
+    public static double t(final UUID id) {
+        final Minecraft mc = Minecraft.getInstance();
+        if (mc.level == null) {
+            return 0.0;
+        }
+        final ResourceLocation dim = mc.level.dimension().location();
+        final Double value = map(RENDER, dim).get(id);
+        return value == null ? 0.0 : value;
+    }
+
+    public static int output(final UUID id) {
+        final Minecraft mc = Minecraft.getInstance();
+        if (mc.level == null) {
+            return 0;
+        }
+        final Integer value = map(OUTPUT, mc.level.dimension().location()).get(id);
+        return value == null ? 0 : value;
+    }
+
+    /** 服务端状态包：目标 t + 是否在过渡（不参与“过渡中”就立刻对齐）。 */
+    public static void setState(final UUID id, final double targetT, final int output,
+                                final boolean running) {
+        final Minecraft mc = Minecraft.getInstance();
+        if (mc.level == null) {
+            return;
+        }
+        final ResourceLocation dim = mc.level.dimension().location();
+        map(TARGET, dim).put(id, AnimationMath.clamp01(targetT));
+        map(OUTPUT, dim).put(id, output);
+        if (!running) {
+            map(RENDER, dim).put(id, AnimationMath.clamp01(targetT));
+        } else {
+            // 保证第一次收到时不会从 0 开始追
+            map(RENDER, dim).putIfAbsent(id, AnimationMath.clamp01(targetT));
+            // 已经在追的值保持不动（由 tick 平滑）
+        }
+    }
+
+    /** 每客户端 tick：向目标 t 指数平滑。 */
+    public static void tick() {
+        final Minecraft mc = Minecraft.getInstance();
+        if (mc.level == null) {
+            return;
+        }
+        final ResourceLocation dim = mc.level.dimension().location();
+        final Map<UUID, Double> target = TARGET.get(dim);
+        final Map<UUID, Double> render = RENDER.get(dim);
+        if (target == null || render == null) {
+            return;
+        }
+        for (final Map.Entry<UUID, Double> entry : target.entrySet()) {
+            final double goal = entry.getValue();
+            final double now = render.getOrDefault(entry.getKey(), goal);
+            final double next = Math.abs(goal - now) < 1.0e-4
+                    ? goal : now + (goal - now) * 0.35;
+            render.put(entry.getKey(), next);
+        }
+    }
+
+    private static <V> Map<UUID, V> map(final Map<ResourceLocation, Map<UUID, V>> source,
+                                        final ResourceLocation dimension) {
+        return source.computeIfAbsent(dimension, k -> new HashMap<>());
+    }
+}

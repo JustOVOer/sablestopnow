@@ -3,6 +3,8 @@ package com.ovo.sablestopnow.client;
 import com.mojang.blaze3d.vertex.PoseStack;
 import com.mojang.blaze3d.vertex.VertexConsumer;
 import com.ovo.sablestopnow.SablestopNow;
+import com.ovo.sablestopnow.anim.AnimationMath;
+import com.ovo.sablestopnow.client.anim.AnimationRender;
 import com.ovo.sablestopnow.sketch.Sketch;
 import com.ovo.sablestopnow.sketch.SketchClientState;
 import com.ovo.sablestopnow.sketch.SketchDof;
@@ -26,6 +28,8 @@ import net.neoforged.fml.common.EventBusSubscriber;
 import net.neoforged.neoforge.client.event.RenderLevelStageEvent;
 
 import org.jetbrains.annotations.Nullable;
+import org.joml.Matrix3d;
+import org.joml.Matrix4d;
 import org.joml.Vector3d;
 
 import java.util.HashMap;
@@ -466,9 +470,19 @@ public final class SketchRenderer {
             //   需要看形状时按 F3 仍然能看到。
             if (!placed.solid().appearance().hasTexture()) {
                 for (final Vector3d[] seg : placed.edges()) {
+                    // 动画：线段用中点所在分量的矩阵（一条线不会跨两个分量）
+                    final Matrix4d segAnim = AnimationRender.forPoint(
+                            placed.solid().body(), placed.solid().id(),
+                            (seg[0].x + seg[1].x) * 0.5,
+                            (seg[0].y + seg[1].y) * 0.5,
+                            (seg[0].z + seg[1].z) * 0.5);
+                    final Vector3d a = segAnim == null ? seg[0]
+                            : segAnim.transformPosition(new Vector3d(seg[0]));
+                    final Vector3d b = segAnim == null ? seg[1]
+                            : segAnim.transformPosition(new Vector3d(seg[1]));
                     // ★ 需求：画草图时其它模型**半透明 10%** ✓
-                    lineA(vc, pose, world(cameraPos, sPose, seg[0]),
-                            world(cameraPos, sPose, seg[1]), SOLID_COLOR, ghostAlpha);
+                    lineA(vc, pose, world(cameraPos, sPose, a),
+                            world(cameraPos, sPose, b), SOLID_COLOR, ghostAlpha);
                     drawn++;
                 }
             }
@@ -825,6 +839,16 @@ public final class SketchRenderer {
         return world(cameraPos, renderPose, sketch.plane().toLocal(u, v));
     }
 
+    /** CTM 边框的一个角：先加局部抬升，再乘动画矩阵（null = 不动画）。 */
+    private static Vector3d stripPoint(final double x, final double y, final double z,
+                                       final Vector3d lift, final Matrix4d anim) {
+        final Vector3d p = new Vector3d(x, y, z).add(lift);
+        if (anim != null) {
+            anim.transformPosition(p);
+        }
+        return p;
+    }
+
     /**
      * 画一个实体的**带贴图三角面**，返回画出的三角形数。
      *
@@ -861,15 +885,25 @@ public final class SketchRenderer {
         final java.util.List<com.ovo.sablestopnow.sketch.SolidMesh.Vertex> verts = mesh.vertices();
         final int[] idx = mesh.indices();
         final org.joml.Quaterniondc rot = renderPose.orientation();
+        final UUID bodyId = placed.solid().body();
+        final UUID solidId = placed.solid().id();
         // ⚠⚠ **每 4 个顶点一个面**，不是 3 个。
         //   贴图用的 RenderType（entityCutoutNoCull）是 **QUADS 模式**，顶点流按 4 个一组消费；
         //   按 3 个喂会**错位**，表现是"每个四边形只有一个三角形被填上"（用户实测）。
         //   applyTriplanar 已经把所有面（四边形与封盖三角形）都展开成四顶点一组。
-        for (int i = 0; i + 3 < idx.length; i += 4) {
+        int face = 0;
+        for (int i = 0; i + 3 < idx.length; i += 4, face++) {
+            // 动画矩阵按**面**取（同一个特征可能被拆成多个连通分量）
+            final Matrix4d anim = AnimationRender.forFace(bodyId, solidId, face);
+            final Matrix3d animN = anim == null ? null : AnimationMath.normalMatrix(anim);
             for (int k = 0; k < 4; k++) {
                 final com.ovo.sablestopnow.sketch.SolidMesh.Vertex v = verts.get(idx[i + k]);
-                final Vec3 p = world(cameraPos, renderPose, v.position());
-                final Vector3d n = rot.transform(new Vector3d(v.normal()), new Vector3d());
+                final Vector3d local = anim == null ? v.position()
+                        : anim.transformPosition(new Vector3d(v.position()));
+                final Vec3 p = world(cameraPos, renderPose, local);
+                final Vector3d localN = animN == null ? new Vector3d(v.normal())
+                        : animN.transform(new Vector3d(v.normal())).normalize();
+                final Vector3d n = rot.transform(localN, new Vector3d());
                 vc.addVertex(pose, (float) p.x, (float) p.y, (float) p.z)
                         .setColor(255, 255, 255, (int) (ghostAlpha * 255.0f))
                         .setUv((float) v.u(), (float) v.v())
@@ -948,19 +982,29 @@ public final class SketchRenderer {
         }
         final com.ovo.sablestopnow.sketch.SolidUv.SpriteRect sprite = faces.side();
         final org.joml.Quaterniondc rot = renderPose.orientation();
+        final UUID bodyId = placed.solid().body();
+        final UUID solidId = placed.solid().id();
         for (final com.ovo.sablestopnow.sketch.Features.Face face : graph.faces()) {
             for (final com.ovo.sablestopnow.sketch.CtmBorder.Strip strip
                     : com.ovo.sablestopnow.sketch.CtmBorder.stripsOf(face, width)) {
+                // 动画：一条边框属于某一个连通分量，按 strip 中点取矩阵
+                final Matrix4d anim = AnimationRender.forPoint(bodyId, solidId,
+                        (strip.outer0().x + strip.inner1().x) * 0.5,
+                        (strip.outer0().y + strip.inner1().y) * 0.5,
+                        (strip.outer0().z + strip.inner1().z) * 0.5);
+                final Matrix3d animN = anim == null ? null : AnimationMath.normalMatrix(anim);
                 final Vector3d lift = new Vector3d(strip.normal()).mul(0.0025);
                 final Vec3 a = world(cameraPos, renderPose,
-                        new Vector3d(strip.outer0()).add(lift));
+                        stripPoint(strip.outer0().x, strip.outer0().y, strip.outer0().z, lift, anim));
                 final Vec3 b = world(cameraPos, renderPose,
-                        new Vector3d(strip.outer1()).add(lift));
+                        stripPoint(strip.outer1().x, strip.outer1().y, strip.outer1().z, lift, anim));
                 final Vec3 c = world(cameraPos, renderPose,
-                        new Vector3d(strip.inner1()).add(lift));
+                        stripPoint(strip.inner1().x, strip.inner1().y, strip.inner1().z, lift, anim));
                 final Vec3 d = world(cameraPos, renderPose,
-                        new Vector3d(strip.inner0()).add(lift));
-                final Vector3d n = rot.transform(new Vector3d(strip.normal()), new Vector3d());
+                        stripPoint(strip.inner0().x, strip.inner0().y, strip.inner0().z, lift, anim));
+                final Vector3d localNormal = animN == null ? new Vector3d(strip.normal())
+                        : animN.transform(new Vector3d(strip.normal())).normalize();
+                final Vector3d n = rot.transform(localNormal, new Vector3d());
 
                 final float s0 = (float) (strip.along0() / per);
                 final float s1 = (float) (strip.along1() / per);
@@ -1052,6 +1096,9 @@ public final class SketchRenderer {
                 solid.orientedBoxes(sketch);
         int lines = 0;
         for (final com.ovo.sablestopnow.sketch.SolidCollision.OrientedBox box : boxes) {
+            // 动画：整盒按盒心取分量矩阵（调试可视化，允许近似）
+            final Matrix4d boxAnim = AnimationRender.forPoint(solid.body(), solid.id(),
+                    box.centre().x, box.centre().y, box.centre().z);
             // 8 个角：中心 + 朝向 × (±hx, ±hy, ±hz)
             final Vec3[] corners = new Vec3[8];
             int n = 0;
@@ -1062,8 +1109,11 @@ public final class SketchRenderer {
                                 sx * box.halfExtents().x, sy * box.halfExtents().y,
                                 sz * box.halfExtents().z);
                         box.rotation().transform(local);
-                        corners[n++] = world(cameraPos, renderPose,
-                                local.add(box.centre(), new Vector3d()));
+                        local.add(box.centre());
+                        if (boxAnim != null) {
+                            boxAnim.transformPosition(local);
+                        }
+                        corners[n++] = world(cameraPos, renderPose, local);
                     }
                 }
             }

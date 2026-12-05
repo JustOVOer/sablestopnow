@@ -346,7 +346,10 @@ public final class AnimationLink {
                         animation.channelItem(), animation.channelItem2(),
                         animation.channelName(), out.handler.location);
             }
-            out.strength = runtime.output();
+            // ⚠ 代理的 getTransmittedStrength 读的是 Handler.strength；
+            // 只写 Output.strength 会让网络里永远看到 0（用户实测的根因）。
+            out.handler.strength = runtime.output();
+            out.strength = out.handler.strength;
             out.handler.location = worldLocation(level, animation);
             if (out.lastSent != out.strength) {
                 SablestopNow.LOGGER.info(

@@ -27,7 +27,7 @@ import java.util.UUID;
  * 控制终端方块实体：一个 body 绑定 + 一个屏幕绑定 + 画布工作副本。
  *
  * <p>画布改动不立即广播：CC 一次脚本可能连续 draw 几十次。工作副本先改，
- * 服务端 tick 末尾合并成一次 {@link SolidNetworking#broadcast(ServerLevel)}。
+ * 服务端 tick 末尾合并成一次 {@link SolidNetworking#broadcastScreen} 增量同步。
  * 无 CC 时这个 tick 仍然工作，右键/命令/未来 UI 也能写画布。
  */
 public class ControlTerminalBlockEntity extends BlockEntity {
@@ -275,7 +275,9 @@ public class ControlTerminalBlockEntity extends BlockEntity {
         }
         final Solid updated = solid.withShape(text.withScreen(screen));
         data.put(updated);
-        SolidNetworking.broadcast(level);
+        // 只同步屏幕，避免客户端重新解析整份 SolidData；后者会换掉贴图/CTM
+        // 缓存，表现为每刷新一次文字，模型边缘 CTM 边框闪一下。
+        SolidNetworking.broadcastScreen(level, screenId, screen);
         SablestopNow.LOGGER.info("[terminal] flush screen={} ops={}",
                 shortId(screenId), screen.ops().size());
         return true;

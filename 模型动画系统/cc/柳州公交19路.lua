@@ -89,6 +89,15 @@ local function emitOps(t, ops)
   t.flush()
 end
 
+-- UTF-8 字符数：站名字体大小按“最长站名的字符数”算，不能按 #name（字节数）
+local function charCount(s)
+  local n = 0
+  for _ in s:gmatch("[%z\1-\127\194-\244][\128-\191]*") do
+    n = n + 1
+  end
+  return n
+end
+
 -- 空心圈：用 12 段折线画在箭头对应位置
 local function addRing(add, cx, cy, radius, color)
   local segments = 12
@@ -131,10 +140,18 @@ function M.draw()
   add("line", w - 5, arrowY, w - 9, arrowY - 3, YELLOW, 1)
   add("line", w - 5, arrowY, w - 9, arrowY + 3, YELLOW, 1)
 
-  -- 箭头下方：站名竖向排版，从左到右排成一列列
+  -- 箭头下方：站名竖向排版，从左到右排成一列列。
+  -- 字号同时受“站数量（列宽）”和“最长站名（竖向高度）”限制。
   local top = arrowY + 4
-  local colW = math.max(3, math.floor((w - 2) / #STATIONS))
-  local size = math.max(2.2, math.min(3.0, (h - top - 1) / 6))
+  local count = #STATIONS
+  local maxNameLen = 1
+  for _, name in ipairs(STATIONS) do
+    maxNameLen = math.max(maxNameLen, charCount(name))
+  end
+  local colW = math.max(2, math.floor((w - 2) / count))
+  local size = math.max(1.4, math.min(4.0,
+      colW * 0.90, (h - top - 1) / maxNameLen))
+  local ringRadius = math.max(1.4, math.min(2.6, colW * 0.45))
 
   for i, name in ipairs(STATIONS) do
     local x0 = 1 + (i - 1) * colW
@@ -146,7 +163,7 @@ function M.draw()
     add("text", cx - size * 0.45, top, name,
         i == current and WHITE or GRAY, size, true)
     if i == current then
-      addRing(add, cx, arrowY, 2.4, WHITE)
+      addRing(add, cx, arrowY, ringRadius, WHITE)
     end
   end
 

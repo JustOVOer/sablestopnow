@@ -3,6 +3,7 @@ package com.ovo.sablestopnow.network;
 import com.ovo.sablestopnow.SablestopNow;
 import com.ovo.sablestopnow.sketch.Sketch;
 import com.ovo.sablestopnow.sketch.SketchData;
+import com.ovo.sablestopnow.sketch.Screen;
 import com.ovo.sablestopnow.sketch.Solid;
 import com.ovo.sablestopnow.sketch.SolidClientState;
 import com.ovo.sablestopnow.sketch.SolidData;
@@ -51,6 +52,8 @@ public final class SolidNetworking {
         MANAGER.registerServerbound(RemoveSolidPayload.TYPE, RemoveSolidPayload.CODEC,
                 (payload, context) -> payload.handle(context));
         MANAGER.registerClientbound(SyncSolidsPayload.TYPE, SyncSolidsPayload.CODEC,
+                (payload, context) -> payload.handle(context));
+        MANAGER.registerClientbound(ScreenSyncPayload.TYPE, ScreenSyncPayload.CODEC,
                 (payload, context) -> payload.handle(context));
     }
 
@@ -213,7 +216,50 @@ public final class SolidNetworking {
         }
     }
 
+    /**
+     * 屏幕增量同步：只发一个文字特征的画布，不发整份 {@code SolidData}。
+     *
+     * <p>HUD 刷新频率高；全量同步会让客户端重新解析所有 solids，贴图/CTM
+     * 边框缓存被换掉，表现为每刷新一次文字边框闪一下。
+     */
+    public record ScreenSyncPayload(ResourceLocation dimension, UUID solidId, CompoundTag screen)
+            implements CustomPacketPayload {
+
+        public static final Type<ScreenSyncPayload> TYPE =
+                new Type<>(ResourceLocation.fromNamespaceAndPath(SablestopNow.MOD_ID,
+                        "solid_screen_sync"));
+
+        public static final StreamCodec<RegistryFriendlyByteBuf, ScreenSyncPayload> CODEC =
+                StreamCodec.composite(
+                        ResourceLocation.STREAM_CODEC, ScreenSyncPayload::dimension,
+                        UUIDUtil.STREAM_CODEC, ScreenSyncPayload::solidId,
+                        ByteBufCodecs.COMPOUND_TAG, ScreenSyncPayload::screen,
+                        ScreenSyncPayload::new);
+
+        private void handle(final PacketContext context) {
+            SolidClientState.updateScreen(this.dimension, this.solidId, this.screen);
+        }
+
+        @Override
+        public Type<? extends CustomPacketPayload> type() {
+            return TYPE;
+        }
+    }
+
     // ============ 发送 ============
+
+    /** 只广播一个屏幕的增量，避免全量 solids/CTM 重建。 */
+    public static void broadcastScreen(final ServerLevel level, final UUID solidId,
+                                       final Screen screen) {
+        if (level == null || solidId == null || screen == null) {
+            return;
+        }
+        final ScreenSyncPayload payload = new ScreenSyncPayload(
+                level.dimension().location(), solidId, screen.save());
+        for (final ServerPlayer player : level.players()) {
+            VeilPacketManager.player(player).sendPacket(payload);
+        }
+    }
 
     /** 客户端提交一个实体（新建或改深度）。编码走 {@link SolidData#writeSolid}。 */
     public static void sendSave(final Solid solid) {

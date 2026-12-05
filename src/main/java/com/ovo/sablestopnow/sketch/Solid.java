@@ -1224,6 +1224,23 @@ public record Solid(UUID id, UUID body, UUID sketchId, int index, Solid.Shape sh
         return new Solid(id, body, sketchId, index, next, appearance);
     }
 
+    /**
+     * 几何缓存签名：只包含会影响 CSG/盒子的字段，**不含文字内容、颜色、缩放、
+     * 画布 Screen、CC 名称**。屏幕每帧刷新时 {@code Solid.hashCode()} 会变，
+     * 但这里不变 ⇒ 客户端不会重算 placed/CTM 边框。
+     */
+    public int placementHash() {
+        final int shapeHash;
+        if (shape instanceof final Shape.Text t) {
+            shapeHash = Objects.hash(t.ox(), t.oy(), t.oz(),
+                    t.nx(), t.ny(), t.nz(), t.ux(), t.uy(), t.uz(),
+                    t.w(), t.h(), t.sourceSolid(), t.sourceFace());
+        } else {
+            shapeHash = shape.hashCode();
+        }
+        return 31 * shapeHash + (appearance == null ? 0 : appearance.hashCode());
+    }
+
     /** 换一种外观（贴图 / 平铺比例）—— 成形方式与身份都不动。 */
     public Solid withAppearance(final SolidAppearance next) {
         return new Solid(id, body, sketchId, index, shape, next);

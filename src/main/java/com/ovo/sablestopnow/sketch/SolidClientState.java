@@ -41,6 +41,44 @@ public final class SolidClientState {
         BY_DIMENSION.clear();
     }
 
+    /**
+     * 屏幕增量同步：只替换一个文字特征的 {@link Screen}，不做全量 solids 解析。
+     *
+     * <p>屏幕每帧刷新时如果走全量 {@code SOLID_SYNC}，客户端会重新解析整份
+     * {@code SolidData}、命中不到旧 placed 缓存，CTM/贴图边框会闪一下。
+     * 这里直接替换 list 中的那一条；{@link Solid#placementHash()} 不含 Screen，
+     * placed 缓存不会失效。
+     */
+    public static synchronized void updateScreen(final ResourceLocation dimension,
+                                                 final UUID solidId,
+                                                 final CompoundTag screenTag) {
+        if (dimension == null || solidId == null || screenTag == null) {
+            return;
+        }
+        final List<Solid> old = BY_DIMENSION.get(dimension);
+        if (old == null) {
+            return;
+        }
+        final Screen screen = Screen.load(screenTag);
+        if (screen == null) {
+            return;
+        }
+        final List<Solid> next = new ArrayList<>(old);
+        for (int i = 0; i < next.size(); i++) {
+            final Solid solid = next.get(i);
+            if (!solid.id().equals(solidId)) {
+                continue;
+            }
+            final Solid.Shape.Text text = solid.textShape();
+            if (text == null) {
+                return;
+            }
+            next.set(i, solid.withShape(text.withScreen(screen)));
+            BY_DIMENSION.put(dimension, List.copyOf(next));
+            return;
+        }
+    }
+
     /** 某个维度的全部实体。 */
     public static List<Solid> in(final ResourceLocation dimension) {
         return BY_DIMENSION.getOrDefault(dimension, List.of());
@@ -108,7 +146,7 @@ public final class SolidClientState {
             // ★ 修实测"点选材质后没有生效"✗：签名必须包含**外观/贴图**（整条 Solid 的哈希）
             //   只算 shape ⇒ 换贴图时签名不变 ⇒ 缓存命中旧 Placed（旧外观）⇒ 看起来"没加材质"✗
             sb.append(s.id()).append(':').append(s.index()).append(':')
-                    .append(s.shape().hashCode()).append(':').append(s.hashCode()).append(';');
+                    .append(s.placementHash()).append(';');
         }
         final String sig = sb.append('|').append(sketchSig).toString();
         if (sig.equals(placedSig)) {
@@ -166,7 +204,7 @@ public final class SolidClientState {
         final StringBuilder sb = new StringBuilder(64);
         for (final Solid s : bodySolids) {
             sb.append(s.id()).append(':').append(s.index()).append(':')
-                    .append(s.shape().hashCode()).append(':').append(s.hashCode()).append(';');
+                    .append(s.placementHash()).append(';');
         }
         // ★ 只把**属于这个 body** 的草图算进签名。
         //   以前这里拼的是全局 sketchSig ⇒ 任何一张草图改动都会让所有 body 缓存失效，

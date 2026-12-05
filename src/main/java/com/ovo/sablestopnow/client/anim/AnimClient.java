@@ -7,6 +7,7 @@ import com.ovo.sablestopnow.anim.AnimationMath;
 import com.ovo.sablestopnow.anim.AnimationMode;
 import com.ovo.sablestopnow.anim.AnimationNetworking;
 import com.ovo.sablestopnow.anim.ModelGroups;
+import com.ovo.sablestopnow.client.gui.lib.Ui;
 import com.ovo.sablestopnow.client.model.BoxPick;
 import com.ovo.sablestopnow.client.model.FeatureHover;
 import com.ovo.sablestopnow.client.model.ModelMode;
@@ -16,7 +17,9 @@ import com.ovo.sablestopnow.sketch.SolidClientState;
 import com.ovo.sablestopnow.sketch.SolidMesh;
 import dev.ryanhcode.sable.companion.math.Pose3dc;
 import dev.ryanhcode.sable.sublevel.ClientSubLevel;
+import net.minecraft.client.Camera;
 import net.minecraft.client.Minecraft;
+import net.minecraft.client.player.Input;
 import net.minecraft.client.player.LocalPlayer;
 import net.minecraft.network.chat.Component;
 import net.minecraft.world.level.Level;
@@ -25,10 +28,14 @@ import net.neoforged.api.distmarker.Dist;
 import net.neoforged.bus.api.SubscribeEvent;
 import net.neoforged.fml.common.EventBusSubscriber;
 import net.neoforged.neoforge.client.event.ClientTickEvent;
+import net.neoforged.neoforge.client.event.MovementInputUpdateEvent;
 import net.neoforged.neoforge.client.event.RenderGuiEvent;
 import org.jetbrains.annotations.Nullable;
 import org.joml.Matrix4d;
+import org.joml.Matrix4f;
+import org.joml.Quaternionf;
 import org.joml.Vector3d;
+import org.joml.Vector4f;
 
 import java.util.List;
 import java.util.UUID;
@@ -48,9 +55,7 @@ import java.util.UUID;
 @EventBusSubscriber(modid = com.ovo.sablestopnow.SablestopNow.MOD_ID, value = Dist.CLIENT)
 public final class AnimClient {
 
-    /** 鼠标上/下累计多少度 = 0→1（灵敏度会缩放，手感可后续调）。 */
-    private static final double DRAG_DEGREES_FULL = 180.0;
-
+    /** 屏幕轨迹采样数（按下右键时一次性算好）。 */
     private record Active(UUID id, int component, Vector3d local, double distance) {
     }
 
@@ -62,9 +67,22 @@ public final class AnimClient {
     private static int dragComponent = -1;
     @Nullable
     private static Vector3d dragGrab;
-    private static double dragStartT;
-    private static double dragDeg;
+    private static double dragT;
     private static long lastAnalogSent;
+    /** 按下右键瞬间的屏幕轨迹采样（参考相机固定为按下时的那一帧）。 */
+    private static final int DRAG_SAMPLES = 64;
+    private static double[] dragScreenX = new double[0];
+    private static double[] dragScreenY = new double[0];
+    private static double[] dragSampleT = new double[0];
+    private static int dragGuiW;
+    private static int dragGuiH;
+    @Nullable
+    private static Matrix4f dragView;
+    @Nullable
+    private static Matrix4f dragProj;
+    /** 上一次写进日志的命中（id:分量），避免每 tick 刷屏。 */
+    @Nullable
+    private static String lastPickLog;
 
     private AnimClient() {
     }
@@ -291,31 +309,127 @@ public final class AnimClient {
         dragId = id;
         dragComponent = component;
         dragGrab = new Vector3d(local);
-        dragStartT = AnimationClientState.t(id);
-        dragDeg = 0.0;
+        dragT = AnimationMath.clamp01(AnimationClientState.t(id));
         lastAnalogSent = 0L;
+        buildDragTrajectory(Minecraft.getInstance(), id, local);
+        com.ovo.sablestopnow.SablestopNow.LOGGER.info(
+                "[anim-drag] start id={} t={} samples={}",
+                id.toString().substring(0, 8), String.format(java.util.Locale.ROOT, "%.3f", dragT),
+                dragScreenX.length);
     }
 
     private static void endDrag() {
         if (dragging && dragId != null) {
-            final double t = AnimationMath.clamp01(dragStartT + dragDeg / DRAG_DEGREES_FULL);
-            AnimationNetworking.sendAction(dragId, AnimationNetworking.ACT_ANALOG, t);
-            AnimationClientState.previewT(dragId, t);
+            AnimationNetworking.sendAction(dragId, AnimationNetworking.ACT_ANALOG, dragT);
+            AnimationClientState.previewT(dragId, dragT);
         }
         dragging = false;
         dragId = null;
         dragComponent = -1;
         dragGrab = null;
+        dragView = null;
+        dragProj = null;
+        dragScreenX = new double[0];
+        dragScreenY = new double[0];
+        dragSampleT = new double[0];
     }
 
-    /** 鼠标视角：拖拽期间吞掉并累计（每帧，由 turnPlayer 注入调用）。 */
-    public static boolean handleLook(final double yaw, final double pitch) {
-        if (!dragging) {
-            return false;
+    /**
+     * 鼠标只是“把抓取点拖到屏幕上的某个位置”，进度 t 由光标到轨迹的最近点反求。
+     * 这样鼠标画圈，抓取点就沿白线画圈；映射参考的是**按下右键那一帧的相机**，
+     * 后续 WASD 怎么转视角都不影响已经建立的屏幕轨迹。
+     */
+    private static void buildDragTrajectory(final Minecraft mc, final UUID id,
+                                            final Vector3d grab) {
+        dragView = null;
+        dragProj = null;
+        dragScreenX = new double[0];
+        dragScreenY = new double[0];
+        dragSampleT = new double[0];
+        final Level level = mc.level;
+        final Animation animation = AnimationClientState.byId(id);
+        if (level == null || animation == null) {
+            return;
         }
-        // 屏幕坐标向下为正；抬头（负 pitch）应当增大 t
-        dragDeg += -pitch;
-        return true;
+        final ClientSubLevel sub = BoxPick.sub(level, animation.body());
+        if (sub == null || sub.renderPose() == null) {
+            return;
+        }
+        final Pose3dc pose = sub.renderPose();
+        final Camera camera = mc.gameRenderer.getMainCamera();
+        final Quaternionf rot = camera.rotation().conjugate(new Quaternionf());
+        final Vec3 cp = camera.getPosition();
+        dragView = new Matrix4f().rotate(rot)
+                .translate((float) -cp.x, (float) -cp.y, (float) -cp.z);
+        dragProj = new Matrix4f(mc.gameRenderer.getProjectionMatrix(mc.options.fov().get()));
+        dragGuiW = Math.max(1, mc.getWindow().getGuiScaledWidth());
+        dragGuiH = Math.max(1, mc.getWindow().getGuiScaledHeight());
+
+        final double[] xs = new double[DRAG_SAMPLES + 1];
+        final double[] ys = new double[DRAG_SAMPLES + 1];
+        final double[] ts = new double[DRAG_SAMPLES + 1];
+        for (int i = 0; i <= DRAG_SAMPLES; i++) {
+            final double t = i / (double) DRAG_SAMPLES;
+            final Vector3d local = animation.matrixAt(t)
+                    .transformPosition(new Vector3d(grab));
+            final Vector3d world = pose.transformPosition(local, new Vector3d());
+            final Vector4f v = new Vector4f((float) world.x, (float) world.y,
+                    (float) world.z, 1.0f);
+            dragView.transform(v);
+            dragProj.transform(v);
+            if (v.w <= 1.0e-4f) {
+                xs[i] = Double.NaN;
+                ys[i] = Double.NaN;
+            } else {
+                xs[i] = (v.x / v.w * 0.5 + 0.5) * dragGuiW;
+                ys[i] = (0.5 - v.y / v.w * 0.5) * dragGuiH;
+            }
+            ts[i] = t;
+        }
+        dragScreenX = xs;
+        dragScreenY = ys;
+        dragSampleT = ts;
+    }
+
+    /** 当前光标 → 轨迹最近点 → t（屏幕空间，固定参考相机）。 */
+    private static void updateDragFromCursor(final Minecraft mc) {
+        if (dragScreenX.length < 2 || dragView == null) {
+            return;
+        }
+        Ui.refreshMouse();
+        final double mx = Ui.mouseXd();
+        final double my = Ui.mouseYd();
+        double best = Double.MAX_VALUE;
+        double bestT = dragT;
+        for (int i = 0; i + 1 < dragScreenX.length; i++) {
+            final double ax = dragScreenX[i];
+            final double ay = dragScreenY[i];
+            final double bx = dragScreenX[i + 1];
+            final double by = dragScreenY[i + 1];
+            if (Double.isNaN(ax) || Double.isNaN(ay)
+                    || Double.isNaN(bx) || Double.isNaN(by)) {
+                continue;
+            }
+            final double dx = bx - ax;
+            final double dy = by - ay;
+            final double len2 = dx * dx + dy * dy;
+            final double f = len2 < 1.0e-9 ? 0.0
+                    : Math.max(0.0, Math.min(1.0,
+                            ((mx - ax) * dx + (my - ay) * dy) / len2));
+            final double px = ax + dx * f;
+            final double py = ay + dy * f;
+            final double d2 = (mx - px) * (mx - px) + (my - py) * (my - py);
+            if (d2 < best) {
+                best = d2;
+                bestT = dragSampleT[i] + (dragSampleT[i + 1] - dragSampleT[i]) * f;
+            }
+        }
+        dragT = AnimationMath.clamp01(bestT);
+    }
+
+    /** 拖拽期间吞掉鼠标视角；进度由屏幕轨迹反求，不再累计 pitch。 */
+    public static boolean handleLook(final double yaw, final double pitch) {
+        return dragging;
     }
 
     private static void tickDrag(final Minecraft mc, final LocalPlayer player) {
@@ -323,23 +437,40 @@ public final class AnimClient {
             dragging = false;
             return;
         }
-        final double t = AnimationMath.clamp01(dragStartT + dragDeg / DRAG_DEGREES_FULL);
-        AnimationClientState.previewT(dragId, t);
+        updateDragFromCursor(mc);
+        AnimationClientState.previewT(dragId, dragT);
         final long now = mc.level == null ? 0L : mc.level.getGameTime();
         if (now - lastAnalogSent >= 2L) {
             lastAnalogSent = now;
-            AnimationNetworking.sendAction(dragId, AnimationNetworking.ACT_ANALOG, t);
+            AnimationNetworking.sendAction(dragId, AnimationNetworking.ACT_ANALOG, dragT);
         }
-        // WASD 改义为旋转视角 + 冻结玩家移动（设计文档 Q4-b）
+        // WASD 改义为旋转视角；玩家移动由 MovementInputUpdateEvent 冻结
         final int yawDir = (mc.options.keyRight.isDown() ? 1 : 0) - (mc.options.keyLeft.isDown() ? 1 : 0);
         final int pitchDir = (mc.options.keyDown.isDown() ? 1 : 0) - (mc.options.keyUp.isDown() ? 1 : 0);
         if (yawDir != 0 || pitchDir != 0) {
             player.turn(yawDir * 4.0, pitchDir * 3.0);
         }
-        player.input.forwardImpulse = 0.0f;
-        player.input.leftImpulse = 0.0f;
-        player.input.jumping = false;
-        player.input.shiftKeyDown = false;
+    }
+
+    /** 在 Input.tick() 之后、实体移动之前清零输入，真正冻结玩家。 */
+    @SubscribeEvent
+    public static void onMovementInput(final MovementInputUpdateEvent event) {
+        if (!dragging || !(event.getEntity() instanceof LocalPlayer)) {
+            return;
+        }
+        final LocalPlayer player = Minecraft.getInstance().player;
+        if (player == null || event.getEntity() != player) {
+            return;
+        }
+        final Input input = event.getInput();
+        input.forwardImpulse = 0.0f;
+        input.leftImpulse = 0.0f;
+        input.up = false;
+        input.down = false;
+        input.left = false;
+        input.right = false;
+        input.jumping = false;
+        input.shiftKeyDown = false;
     }
 
     // ================================================================

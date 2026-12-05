@@ -236,6 +236,9 @@ public final class AnimUi {
         ftx = animation.ftx();
         fty = animation.fty();
         ftz = animation.ftz();
+        // 旧数据把“点面对齐”的结果存在 frame 矩阵里；编辑器统一折算成
+        // frx/fry/frz（输入框能显示），base frame 置单位阵。
+        normalizeFrameAngles();
         tx = animation.tx();
         ty = animation.ty();
         tz = animation.tz();
@@ -629,13 +632,23 @@ public final class AnimUi {
                 ModelMode.prompt("model.anim.pick_axis_face");
                 return;
             }
+            final int axis = pendingAxis;
             final Vector3d n = hit.localNormal();
-            frame = AnimationMath.alignAxis(frame, pendingAxis, n.x, n.y, n.z, false);
+            final double[] aligned = AnimationMath.alignAxis(AnimationMath.IDENTITY_FRAME,
+                    axis, n.x, n.y, n.z, false);
+            // 对齐结果折算成编辑器里的坐标系欧拉角；否则输入框永远停在 0，
+            // 用户看不到“点面对齐”到底把坐标系转到了哪。
+            final double[] angles = AnimationMath.eulerDegrees(aligned);
+            frx = angles[0];
+            fry = angles[1];
+            frz = angles[2];
+            frame = AnimationMath.IDENTITY_FRAME.clone();
             pendingAxis = -1;
             invalid = false;
+            pushProps();
             com.ovo.sablestopnow.SablestopNow.LOGGER.info(
-                    "[anim] align axis={} normal=({},{},{})", pendingAxis,
-                    fmt(n.x), fmt(n.y), fmt(n.z));
+                    "[anim] align axis={} euler=({},{},{}) normal=({},{},{})", axis,
+                    fmt(frx), fmt(fry), fmt(frz), fmt(n.x), fmt(n.y), fmt(n.z));
             ModelUi.forceRefreshLeft();
             return;
         }
@@ -710,6 +723,24 @@ public final class AnimUi {
 
     public static double[] frame() {
         return frame.clone();
+    }
+
+    private static double previewEased() {
+        return AnimationMath.bezierEase(previewT, bx1, by1, bx2, by2);
+    }
+
+    /** gizmo 当前应显示的坐标系朝向（含“坐标系相对全局”的旋转，随预览 u）。 */
+    public static double[] gizmoFrame() {
+        final double u = previewEased();
+        final org.joml.Matrix3d r = AnimationMath.rotation(frx * u, fry * u, frz * u);
+        r.mul(AnimationMath.frameMatrix(frame));
+        return AnimationMath.frameOf(r);
+    }
+
+    /** gizmo 原点：枢轴 + 坐标系平移×u。 */
+    public static double[] gizmoOrigin() {
+        final double u = previewEased();
+        return new double[] {pivotX + ftx * u, pivotY + fty * u, pivotZ + ftz * u};
     }
 
     /** 预览进度（0=状态1，1=状态2）。 */
@@ -812,6 +843,16 @@ public final class AnimUi {
             }
         }
         return out;
+    }
+
+    private static void normalizeFrameAngles() {
+        final org.joml.Matrix3d total = AnimationMath.rotation(frx, fry, frz);
+        total.mul(AnimationMath.frameMatrix(frame));
+        final double[] angles = AnimationMath.eulerDegrees(AnimationMath.frameOf(total));
+        frx = angles[0];
+        fry = angles[1];
+        frz = angles[2];
+        frame = AnimationMath.IDENTITY_FRAME.clone();
     }
 
     private static void pushProps() {

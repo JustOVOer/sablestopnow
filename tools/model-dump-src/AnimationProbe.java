@@ -257,6 +257,18 @@ public final class AnimationProbe {
         final Vector3d arm = rot.transformPosition(new Vector3d(3, 0, 0));
         expect("frame rotate x", arm.x, 2.0, 1e-9);
         expect("frame rotate y", arm.y, 1.0, 1e-9);
+
+        // 点面对齐 → 欧拉角 → 矩阵，往返必须一致（编辑器输入框靠它回填）
+        final double[] aligned = AnimationMath.alignAxis(AnimationMath.IDENTITY_FRAME,
+                1, 0.3, 0.4, 0.8660254037844386, false);
+        final double[] angles = AnimationMath.eulerDegrees(aligned);
+        final double[] rebuilt = AnimationMath.frameOf(
+                AnimationMath.rotation(angles[0], angles[1], angles[2]));
+        double maxDelta = 0.0;
+        for (int i = 0; i < 9; i++) {
+            maxDelta = Math.max(maxDelta, Math.abs(rebuilt[i] - aligned[i]));
+        }
+        expect("euler roundtrip", maxDelta < 1e-9, true);
     }
 
     private static void runtimePulse() {

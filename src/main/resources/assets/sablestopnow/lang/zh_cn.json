@@ -925,7 +925,7 @@
   "model.anim.hud.analog": "动画 · 模拟",
   "model.anim.hud.hint.pulse": "右键：脉冲一次",
   "model.anim.hud.hint.toggle": "右键：切换状态",
-  "model.anim.hud.hint.analog": "按住右键上下拖动；WASD 转视角",
+  "model.anim.hud.hint.analog": "按住右键，沿白色轨迹拖动；WASD 转视角",
   "model.anim.channel": "无线红石频道",
   "model.anim.channel.slot1": "频道物品 1",
   "model.anim.channel.slot2": "频道物品 2（可空）",

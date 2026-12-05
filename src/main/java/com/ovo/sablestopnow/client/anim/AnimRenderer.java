@@ -167,9 +167,9 @@ public final class AnimRenderer {
 
     private static void drawGizmo(final VertexConsumer vc, final PoseStack.Pose ps, final Vec3 cam,
                                   final Pose3dc pose) {
-        final double[] pivot = AnimUi.pivot();
-        final double[] frame = AnimUi.frame();
-        final Vector3d origin = new Vector3d(pivot[0], pivot[1], pivot[2]);
+        final double[] originArr = AnimUi.gizmoOrigin();
+        final double[] frame = AnimUi.gizmoFrame();
+        final Vector3d origin = new Vector3d(originArr[0], originArr[1], originArr[2]);
         final float[] colors = {1.0f, 0.35f, 0.35f, 0.35f, 1.0f, 0.4f, 0.4f, 0.55f, 1.0f};
         for (int axis = 0; axis < 3; axis++) {
             final Vector3d dir = new Vector3d(frame[axis * 3], frame[axis * 3 + 1],

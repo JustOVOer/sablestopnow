@@ -74,6 +74,32 @@ public final class AnimationMath {
     }
 
     /**
+     * 9 个数（列 = X/Y/Z 轴）→ 与 {@link #rotation} 同序的欧拉角（度）。
+     * 用于把“点面对齐”得到的矩阵回填到编辑器的坐标系旋转输入框。
+     * <p>R = Rx·Ry·Rz 时：{@code b=asin(m02)}，{@code c=atan2(-m01,m00)}，
+     * {@code a=atan2(-m12,m22)}；万向锁时令 c=0，只保留 a/b。
+     */
+    public static double[] eulerDegrees(final double[] frame) {
+        final Matrix3d m = frameMatrix(frame);
+        // JOML 的 mXY = 第 X 列、第 Y 行；下面用的是数学写法 row/col 的转置。
+        // math m02 = JOML m20，math m01 = JOML m10，math m12 = JOML m21。
+        final double m02 = Math.max(-1.0, Math.min(1.0, m.m20()));
+        final double b = Math.asin(m02);
+        double a;
+        double c;
+        if (Math.abs(m02) > 0.999999) {
+            c = 0.0;
+            a = Math.atan2(Math.signum(b) * m.m01(), m.m11());
+        } else {
+            c = Math.atan2(-m.m10(), m.m00());
+            a = Math.atan2(-m.m21(), m.m22());
+        }
+        return new double[] {
+                Math.toDegrees(a), Math.toDegrees(b), Math.toDegrees(c),
+        };
+    }
+
+    /**
      * 状态2 在进度 {@code t} 时的矩阵（`t` 已过曲线，0=状态1，1=状态2）。
      *
      * <p>参数按 `t` 线性插值：旋转用**原始度数**乘 `t`（所以 720° 在 t=0.5 时正好 360°），

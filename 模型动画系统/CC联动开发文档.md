@@ -582,3 +582,4 @@ hud.reset()
 | 2026-12-05 | v0.9 | 截图确认两问题：①屏幕背景默认黑（程序未启动就黑底）→ 默认背景改透明，`clear(0)` 保持透明；②文字/图形同平面 z-fighting → 每条图元加 0.00006 格局部 z 层偏移；③中文变 `æŸ³` → 在 `drawText` 入口按 ISO-8859-1/Windows-1252 回收字节并严格 UTF-8 解码 |
 | 2026-12-05 | v0.10 | 性能：逐条 draw 每次约 0.05s（CC mainThread 排队）。新增 `submit(commands)` 整帧批量入口：一次 Lua 调用处理 clear/text/rect/point/line/pulse/toggle/analog/state，服务器线程只构建一次 Screen、只 flush/广播一次；HUD 改为 `submit` + 旧版回退。层偏移方向修正为向观察者 `-z`，并迁移旧 `0xFF101018` 深色默认背景 |
 | 2026-12-05 | v0.11 | HUD 站点布局：站名改小一号、竖排，15 站从左到右排成 15 列；当前站箭头位置画空心小圆圈，保留窄背景条 |
+| 2026-12-05 | v0.12 | ①HUD 字号按**最长站名字符数**和**站数量（列宽）**自动缩放；②屏幕刷新不再全量 `SOLID_SYNC`，改为 `ScreenSyncPayload` 只同步一个画布；`Solid.placementHash()` 排除 Screen/文字样式，placed/CTM 缓存不失效，修“每次刷新 CTM 边框闪一下” |

@@ -706,10 +706,7 @@ public final class AnimUi {
         if (!selected.contains(groups.components().get(componentId).fingerprint())) {
             return null;
         }
-        final Matrix4d base = AnimationMath.stateMatrix(pivotX, pivotY, pivotZ, frame,
-                rx, ry, rz, tx, ty, tz, sx, sy, sz, 1.0);
-        return AnimationMath.withFrameOffset(base, 1.0, pivotX, pivotY, pivotZ,
-                frx, fry, frz, ftx, fty, ftz);
+        return buildMatrix(1.0);
     }
 
     @Nullable
@@ -731,10 +728,7 @@ public final class AnimUi {
 
     /** gizmo 当前应显示的坐标系朝向（含“坐标系相对全局”的旋转，随预览 u）。 */
     public static double[] gizmoFrame() {
-        final double u = previewEased();
-        final org.joml.Matrix3d r = AnimationMath.rotation(frx * u, fry * u, frz * u);
-        r.mul(AnimationMath.frameMatrix(frame));
-        return AnimationMath.frameOf(r);
+        return AnimationMath.frameWithRotation(frame, frx, fry, frz, previewEased());
     }
 
     /** gizmo 原点：枢轴 + 坐标系平移×u。 */
@@ -767,11 +761,19 @@ public final class AnimUi {
     private static Matrix4d matrix() {
         // 预览滑块给的是**时间进度 u**；真正驱动姿态的是曲线后的 t。
         // 过冲曲线会在 u=1 前把 t 推过 1，这部分不能在预览里被抹掉。
-        final double eased = AnimationMath.bezierEase(previewT, bx1, by1, bx2, by2);
-        final Matrix4d base = AnimationMath.stateMatrix(pivotX, pivotY, pivotZ, frame,
-                rx, ry, rz, tx, ty, tz, sx, sy, sz, eased);
-        return AnimationMath.withFrameOffset(base, eased, pivotX, pivotY, pivotZ,
-                frx, fry, frz, ftx, fty, ftz);
+        return buildMatrix(previewEased());
+    }
+
+    /**
+     * 状态2 姿态：坐标系只作为参照系（旋转/平移进 F 与枢轴），
+     * 局部旋转/平移为 0 时物体不会被坐标系自身推走。
+     */
+    private static Matrix4d buildMatrix(final double u) {
+        final double[] fEff = AnimationMath.frameWithRotation(frame, frx, fry, frz, u);
+        return AnimationMath.stateMatrix(
+                pivotX + ftx * u, pivotY + fty * u, pivotZ + ftz * u,
+                fEff,
+                rx, ry, rz, tx, ty, tz, sx, sy, sz, u);
     }
 
     // ================================================================

@@ -67,11 +67,12 @@ public record Animation(
 
     /** 进度 {@code t}（0=状态1，1=状态2，已过曲线）对应的 plot 局部矩阵。 */
     public Matrix4d matrixAt(final double t) {
-        final Matrix4d base = AnimationMath.stateMatrix(px, py, pz, this.frame,
-                rx, ry, rz, tx, ty, tz, sx, sy, sz, t);
-        // 物体坐标系相对全局的旋转/平移：绕枢轴转 F_extra，再整体平移。
-        return AnimationMath.withFrameOffset(base, t, px, py, pz,
-                frx, fry, frz, ftx, fty, ftz);
+        final double u = Double.isFinite(t) ? t : 0.0;
+        // 坐标系是**参照系**：只改变局部旋转/平移的作用轴与旋转中心，
+        // 局部变换为 0 时物体必须留在状态1（点面对齐不能推动物体）。
+        final double[] fEff = AnimationMath.frameWithRotation(frame, frx, fry, frz, u);
+        return AnimationMath.stateMatrix(px + ftx * u, py + fty * u, pz + ftz * u,
+                fEff, rx, ry, rz, tx, ty, tz, sx, sy, sz, u);
     }
 
     /** 时间进度 {@code u∈[0,1]} → 曲线后的动画进度（曲线永远从左到右）。 */

@@ -311,7 +311,14 @@ public final class AnimClient {
         dragGrab = new Vector3d(local);
         dragT = AnimationMath.clamp01(AnimationClientState.t(id));
         lastAnalogSent = 0L;
-        buildDragTrajectory(Minecraft.getInstance(), id, local);
+        // 拖拽必须用**真实屏幕光标**：Minecraft 抓住鼠标时 xpos/ypos 被锁在
+        // 窗口中心，屏幕轨迹映射会永远不动。释放光标后游戏继续跑，右键仍由
+        // 本处理器接管；松开右键时再抓回。
+        final Minecraft mc = Minecraft.getInstance();
+        if (mc.mouseHandler != null) {
+            mc.mouseHandler.releaseMouse();
+        }
+        buildDragTrajectory(mc, id, local);
         com.ovo.sablestopnow.SablestopNow.LOGGER.info(
                 "[anim-drag] start id={} t={} samples={}",
                 id.toString().substring(0, 8), String.format(java.util.Locale.ROOT, "%.3f", dragT),
@@ -332,6 +339,10 @@ public final class AnimClient {
         dragScreenX = new double[0];
         dragScreenY = new double[0];
         dragSampleT = new double[0];
+        final Minecraft mc = Minecraft.getInstance();
+        if (mc.mouseHandler != null && mc.screen == null) {
+            mc.mouseHandler.grabMouse();
+        }
     }
 
     /**

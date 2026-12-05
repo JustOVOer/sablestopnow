@@ -134,26 +134,16 @@ public final class AnimationMath {
     }
 
     /**
-     * 物体坐标系（相对全局）的额外变换：先绕枢轴旋转，再整体平移。
-     * <p>{@code M' = T(ft·u) · T(P) · R(fr·u) · T(-P) · base}；
-     * 这些量属于**状态2**，必须随进度 u 插值，否则状态1 就会被推走。
-     * 全部为 0 或 u==0 时直接返回 base，保持原快路径。
+     * 状态2 的有效坐标系朝向：在 base frame 上再叠加 {@code fr×u} 的旋转。
+     * <p>坐标系只是**参照系**：它改变局部旋转/平移的作用轴，局部量全 0 时
+     * 不会推动物体（见 {@link #stateMatrix} 中 F 与 Fᵀ 的抵消）。
      */
-    public static Matrix4d withFrameOffset(final Matrix4d base, final double u,
-                                           final double px, final double py, final double pz,
-                                           final double frx, final double fry, final double frz,
-                                           final double ftx, final double fty, final double ftz) {
-        if (u == 0.0 || (frx == 0.0 && fry == 0.0 && frz == 0.0
-                && ftx == 0.0 && fty == 0.0 && ftz == 0.0)) {
-            return base;
-        }
-        final Matrix3d fr = rotation(frx * u, fry * u, frz * u);
-        final Matrix4d frameXf = new Matrix4d().identity()
-                .translate(ftx * u, fty * u, ftz * u)
-                .translate(px, py, pz)
-                .mul(affine(fr))
-                .translate(-px, -py, -pz);
-        return frameXf.mul(base);
+    public static double[] frameWithRotation(final double[] baseFrame,
+                                             final double frx, final double fry, final double frz,
+                                             final double u) {
+        final Matrix3d r = rotation(frx * u, fry * u, frz * u);
+        r.mul(frameMatrix(baseFrame));
+        return frameOf(r);
     }
 
     /** 3×3 线性部分 → 4×4（平移为 0）。 */

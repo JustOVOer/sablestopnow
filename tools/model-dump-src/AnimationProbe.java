@@ -226,7 +226,7 @@ public final class AnimationProbe {
                 List.of(), List.of(), true, savedT);
     }
 
-    /** 贝塞尔过冲不能被 clamp；物体坐标系相对全局的旋转/平移要独立生效。 */
+    /** 贝塞尔过冲不能被 clamp；坐标系是参照系，局部为 0 时不能推走物体。 */
     private static void frameOffsetAndOvershoot() {
         final Matrix4d over = AnimationMath.stateMatrix(0, 0, 0,
                 AnimationMath.IDENTITY_FRAME,
@@ -234,29 +234,25 @@ public final class AnimationProbe {
         final Vector3d p = over.transformPosition(new Vector3d());
         expect("overshoot t>1 translation", p.x, 1.5, 1e-9);
 
-        final Matrix4d base = AnimationMath.stateMatrix(0, 0, 0,
-                AnimationMath.IDENTITY_FRAME,
-                0, 0, 0, 0, 0, 0, 1, 1, 1, 0);
-        // u=0 时物体坐标系偏移不能推走状态1
-        final Matrix4d atZero = AnimationMath.withFrameOffset(new Matrix4d(), 0.0,
-                2, 0, 0, 0, 0, 90, 1, 2, 3);
-        expect("frame offset at u=0", AnimationMath.isIdentity(atZero, 1e-12), true);
+        // 坐标系旋转/平移（枢轴移位）但局部变换全 0 → 物体必须留在状态1
+        final double[] rotZ = AnimationMath.frameOf(AnimationMath.rotation(0, 0, 90));
+        final Matrix4d frameOnly = AnimationMath.stateMatrix(2, 0, 0, rotZ,
+                0, 0, 0, 0, 0, 0, 1, 1, 1, 1.0);
+        expect("frame-only rotation identity",
+                AnimationMath.isIdentity(frameOnly, 1e-9), true);
+        final Matrix4d pivotOnly = AnimationMath.stateMatrix(5, 6, 7, rotZ,
+                0, 0, 0, 0, 0, 0, 1, 1, 1, 1.0);
+        expect("frame-only translation identity",
+                AnimationMath.isIdentity(pivotOnly, 1e-9), true);
 
-        final Matrix4d moved = AnimationMath.withFrameOffset(base, 1.0,
-                0, 0, 0, 0, 0, 0, 1, 2, 3);
-        final Vector3d q = moved.transformPosition(new Vector3d());
-        expect("frame translation x", q.x, 1.0, 1e-9);
-        expect("frame translation y", q.y, 2.0, 1e-9);
-        expect("frame translation z", q.z, 3.0, 1e-9);
-
-        // 绕枢轴 P=(2,0,0) 转 90°：P 固定，(3,0,0) → (2,1,0)
-        final Matrix4d rot = AnimationMath.withFrameOffset(new Matrix4d(), 1.0,
-                2, 0, 0, 0, 0, 90, 0, 0, 0);
-        final Vector3d pivot = rot.transformPosition(new Vector3d(2, 0, 0));
-        expect("frame pivot fixed", pivot.length(), 2.0, 1e-9);
-        final Vector3d arm = rot.transformPosition(new Vector3d(3, 0, 0));
-        expect("frame rotate x", arm.x, 2.0, 1e-9);
-        expect("frame rotate y", arm.y, 1.0, 1e-9);
+        // 坐标系转 90° 后，物体局部 X 轴旋转应绕新的坐标系轴走。
+        final double[] ry90 = AnimationMath.frameOf(AnimationMath.rotation(0, 90, 0));
+        final Matrix4d both = AnimationMath.stateMatrix(0, 0, 0, ry90,
+                90, 0, 0, 0, 0, 0, 1, 1, 1, 1.0);
+        final Vector3d moved = both.transformPosition(new Vector3d(1, 0, 0));
+        expect("frame rotates local axis x", moved.x, 0.0, 1e-9);
+        expect("frame rotates local axis y", moved.y, -1.0, 1e-9);
+        expect("frame rotates local axis z", moved.z, 0.0, 1e-9);
 
         // 点面对齐 → 欧拉角 → 矩阵，往返必须一致（编辑器输入框靠它回填）
         final double[] aligned = AnimationMath.alignAxis(AnimationMath.IDENTITY_FRAME,

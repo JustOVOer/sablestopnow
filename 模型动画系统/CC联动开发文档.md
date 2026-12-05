@@ -570,3 +570,4 @@ hud.reset()
 | 2026-12-05 | v0.5 | 修 HUD 无反应：绑定 body 后自动绑定最近文字屏幕；`getSize/flush` 增加诊断日志。修「编辑文字…」：右侧树入口改为复用左栏编辑器，不再调用旧 `TextNoteEditScreen` |
 | 2026-12-05 | v0.6 | HUD 根因：终端在 Sable plot 内时 `bindNearestScreen` 仍用 `logicalPose` 把文字 plot 坐标投到世界，距离巨大 ⇒ 永远绑不上屏幕。现在同时算 plot 直接距离和 world 投影距离取较小值；`getSize` 日志确认 `screen=none -> 0x0`，修复后应变成 `screen=xxxxxxxx` |
 | 2026-12-05 | v0.7 | ①文字不再有单独「编辑文字…」行，统一走特征「编辑」子行 → 左栏文字编辑器；②`bindScreen("screen_9")` 改为跨 body 按名字查找，找到后把终端 body 校正到文字所在结构；③`bindScreen/listScreens/listAnimations` 首次调用先 `ensureBody`，避免 body 还没绑就返回空 |
+| 2026-12-05 | v0.8 | 实测确认终端自动绑定 body `f3bf6593`，而文字 `screen_9` 在另一个 body `30bb0de4`；`bindNearestScreen` 之前只搜终端 body，所以 HUD 永远 `screen=none`。现在“最近屏幕”也跨 body 搜索，找到后把终端 body 校正到文字 body；`bindScreen("screen_9")` 同样跨 body 校正 |

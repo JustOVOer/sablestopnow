@@ -10,6 +10,7 @@ import dev.ryanhcode.sable.api.sublevel.ServerSubLevelContainer;
 import dev.ryanhcode.sable.api.sublevel.SubLevelContainer;
 import dev.ryanhcode.sable.sublevel.ServerSubLevel;
 import net.minecraft.core.BlockPos;
+import net.minecraft.world.level.ChunkPos;
 import net.minecraft.core.HolderLookup;
 import net.minecraft.nbt.CompoundTag;
 import net.minecraft.nbt.NbtUtils;
@@ -125,6 +126,34 @@ public class ControlTerminalBlockEntity extends BlockEntity {
         SablestopNow.LOGGER.info("[terminal] cleared at {}", worldPosition);
     }
 
+    /**
+     * 如果终端本身位于某个 Sable 子结构里，直接绑定它所在的 body。
+     *
+     * <p>子结构的方块坐标仍在父 level 的 plot 网格坐标系里，所以用
+     * {@link ServerSubLevelContainer#inBounds(BlockPos)} + {@link ServerSubLevelContainer#getPlot(ChunkPos)}
+     * 查它属于哪个 plot，再取 plot 的 sublevel。世界里的普通方块不在 plot 网格内，不会误绑。
+     */
+    public boolean bindToContainingSubLevel(final ServerLevel level) {
+        if (body != null) {
+            return false;
+        }
+        if (!(SubLevelContainer.getContainer(level) instanceof final ServerSubLevelContainer container)) {
+            return false;
+        }
+        if (!container.inBounds(worldPosition)) {
+            return false;
+        }
+        final var plot = container.getPlot(new ChunkPos(worldPosition));
+        if (plot == null || !(plot.getSubLevel() instanceof final ServerSubLevel sub)
+                || sub.isRemoved()) {
+            return false;
+        }
+        bindBody(sub.getUniqueId());
+        SablestopNow.LOGGER.info("[terminal] auto-bound containing sublevel body={} pos={}",
+                shortBody(), worldPosition);
+        return true;
+    }
+
     public boolean bindNearestBody(final ServerLevel level) {
         if (!(SubLevelContainer.getContainer(level) instanceof final ServerSubLevelContainer container)) {
             return false;
@@ -235,11 +264,23 @@ public class ControlTerminalBlockEntity extends BlockEntity {
         return true;
     }
 
+    @Override
+    public void onLoad() {
+        super.onLoad();
+        if (level instanceof final ServerLevel serverLevel) {
+            bindToContainingSubLevel(serverLevel);
+        }
+    }
+
     // ============ tick ============
 
     public void tick() {
         if (!(level instanceof final ServerLevel serverLevel)) {
             return;
+        }
+        // 终端被搬到/组装进某个物理结构上时，默认绑定该结构。
+        if (body == null) {
+            bindToContainingSubLevel(serverLevel);
         }
         // CC 事件钩子：没装 CC 时列表为空，无额外依赖。
         TerminalHooks.tick(this);

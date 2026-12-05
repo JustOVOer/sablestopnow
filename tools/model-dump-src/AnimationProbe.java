@@ -224,7 +224,7 @@ public final class AnimationProbe {
                 0, 0, 0, 0, 0, 0, 1, 1, 1,
                 time12, time21, 0.42, 0, 0.58, 1,
                 mode, input, false, "", "", "",
-                List.of(), List.of(), true, savedT);
+                List.of(), List.of(), true, savedT, "");
     }
 
     /** 贝塞尔过冲不能被 clamp；坐标系是参照系，局部为 0 时不能推走物体。 */
@@ -377,7 +377,7 @@ public final class AnimationProbe {
                 0.5, 0.25, 0.2, 0.1, 0.8, 0.9,
                 AnimationMode.TOGGLE, AnimationInput.MANUAL, true,
                 "minecraft:stone", "create:cogwheel", "ch",
-                List.of(feature), List.of(feature), true, 0.4);
+                List.of(feature), List.of(feature), true, 0.4, "probe_anim");
         final AnimationData data = new AnimationData();
         data.put(a);
         final CompoundTag tag = data.save(new CompoundTag(), null);
@@ -418,6 +418,7 @@ public final class AnimationProbe {
         expect("nbt texts", b.attachedTexts().equals(List.of(feature)), true);
         expect("nbt valid", b.valid(), true);
         expect("nbt savedT", b.savedT(), 0.4, 1e-12);
+        expect("nbt ccName", "probe_anim".equals(b.ccName()), true);
         log("nbt tag bytes~=" + tag.sizeInBytes());
     }
 

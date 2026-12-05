@@ -85,6 +85,9 @@ public class ControlTerminalBlock extends BaseEntityBlock {
 
         boolean changed = false;
         if (terminal.body() == null) {
+            changed |= terminal.bindToContainingSubLevel(serverLevel);
+        }
+        if (terminal.body() == null) {
             changed |= terminal.bindNearestBody(serverLevel);
             if (terminal.body() == null) {
                 serverPlayer.displayClientMessage(

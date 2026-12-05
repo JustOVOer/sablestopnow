@@ -3603,6 +3603,7 @@ public final class ModelUi {
     @org.jetbrains.annotations.Nullable
     private static com.ovo.sablestopnow.sketch.Solid textEditingSolid;
     private static String textDraft = "文字";
+    private static String textCcName = "";
     private static int textArgb = 0xFFFFFFFF;
     private static double textScale = 1.0;
     private static double textRotation;
@@ -3879,6 +3880,7 @@ public final class ModelUi {
         // 落下后**留在文字工具的左栏编辑器**里，不立即退出工具。
         textEditingSolid = text;
         textDraft = "文字";
+        textCcName = "screen_" + index;
         textArgb = 0xFFFFFFFF;
         textScale = 1.0;
         textRotation = 0.0;
@@ -3951,6 +3953,19 @@ public final class ModelUi {
         }
         body.add(new Label(Component.translatable("model.text.edit"))
                 .color(0xFF8FA0D8));
+
+        if (textCcName == null || textCcName.isBlank()) {
+            textCcName = t.ccNameOrDefault(textEditingSolid.index());
+        }
+        body.add(new Label(Component.translatable("model.text.cc_name"))
+                .color(0xFF8FA0D8));
+        final com.ovo.sablestopnow.client.gui.lib.TextField ccName =
+                new com.ovo.sablestopnow.client.gui.lib.TextField(textCcName);
+        ccName.maxLength(64);
+        ccName.placeholder("model.text.cc_name_hint");
+        ccName.command("text.ccName");
+        ccName.commit(v -> textCcName = v == null ? "" : v.trim());
+        body.add(ccName);
 
         final com.ovo.sablestopnow.client.gui.lib.TextField content =
                 new com.ovo.sablestopnow.client.gui.lib.TextField(textDraft);
@@ -4030,7 +4045,7 @@ public final class ModelUi {
                         t.ox(), t.oy(), t.oz(), t.nx(), t.ny(), t.nz(),
                         t.ux(), t.uy(), t.uz(), t.w(), t.h(),
                         textDraft, textArgb, textScale, textRotation,
-                        t.sourceSolid(), t.sourceFace(), t.screen());
+                        t.sourceSolid(), t.sourceFace(), t.screen(), textCcName);
         final com.ovo.sablestopnow.sketch.Solid next = textEditingSolid.withShape(updated);
         com.ovo.sablestopnow.network.SolidNetworking.sendSave(next);
         textEditingSolid = next;
@@ -4129,7 +4144,7 @@ public final class ModelUi {
                                         t.ox(), t.oy(), t.oz(), t.nx(), t.ny(), t.nz(),
                                         t.ux(), t.uy(), t.uz(), t.w(), t.h(),
                                         text, argb, scale, rotationDeg,
-                                        t.sourceSolid(), t.sourceFace(), t.screen());
+                                        t.sourceSolid(), t.sourceFace(), t.screen(), t.ccName());
                         com.ovo.sablestopnow.network.SolidNetworking.sendSave(
                                 new com.ovo.sablestopnow.sketch.Solid(solid.id(), solid.body(),
                                         solid.sketchId(), solid.index(), updated,

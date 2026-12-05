@@ -36,7 +36,8 @@ public record Animation(
         List<UUID> attachedTriggers,
         List<UUID> attachedTexts,
         boolean valid,
-        double savedT) {
+        double savedT,
+        String ccName) {
 
     public Animation {
         id = id == null ? UUID.randomUUID() : id;
@@ -63,6 +64,15 @@ public record Animation(
         attachedTriggers = attachedTriggers == null ? List.of() : List.copyOf(attachedTriggers);
         attachedTexts = attachedTexts == null ? List.of() : List.copyOf(attachedTexts);
         savedT = clampUnit(savedT);
+        ccName = ccName == null ? "" : ccName.trim();
+    }
+
+    /**
+     * CC 外设里调用的名称。空字符串 = 用默认名 {@code anim_<nameNo>}。
+     * 名字不要求唯一；重名时 CC 侧按显示顺序取第一条。
+     */
+    public String ccNameOrDefault() {
+        return ccName.isBlank() ? "anim_" + nameNo : ccName;
     }
 
     /** 进度 {@code t}（0=状态1，1=状态2，已过曲线）对应的 plot 局部矩阵。 */
@@ -97,7 +107,7 @@ public record Animation(
                 rx, ry, rz, tx, ty, tz, sx, sy, sz,
                 time12, time21, bx1, by1, bx2, by2, mode, input, output,
                 channelItem, channelItem2, channelName,
-                attachedTriggers, attachedTexts, valid, savedT);
+                attachedTriggers, attachedTexts, valid, savedT, ccName);
     }
 
     public Animation withValidity(final boolean newValid) {
@@ -107,7 +117,7 @@ public record Animation(
                 rx, ry, rz, tx, ty, tz, sx, sy, sz,
                 time12, time21, bx1, by1, bx2, by2, mode, input, output,
                 channelItem, channelItem2, channelName,
-                attachedTriggers, attachedTexts, newValid, savedT);
+                attachedTriggers, attachedTexts, newValid, savedT, ccName);
     }
 
     public Animation withSavedT(final double newT) {
@@ -117,7 +127,7 @@ public record Animation(
                 rx, ry, rz, tx, ty, tz, sx, sy, sz,
                 time12, time21, bx1, by1, bx2, by2, mode, input, output,
                 channelItem, channelItem2, channelName,
-                attachedTriggers, attachedTexts, valid, newT);
+                attachedTriggers, attachedTexts, valid, newT, ccName);
     }
 
     public Animation withOrder(final int newOrder) {
@@ -127,7 +137,7 @@ public record Animation(
                 rx, ry, rz, tx, ty, tz, sx, sy, sz,
                 time12, time21, bx1, by1, bx2, by2, mode, input, output,
                 channelItem, channelItem2, channelName,
-                attachedTriggers, attachedTexts, valid, savedT);
+                attachedTriggers, attachedTexts, valid, savedT, ccName);
     }
 
     public Animation withNameNo(final int newNameNo) {
@@ -137,7 +147,19 @@ public record Animation(
                 rx, ry, rz, tx, ty, tz, sx, sy, sz,
                 time12, time21, bx1, by1, bx2, by2, mode, input, output,
                 channelItem, channelItem2, channelName,
-                attachedTriggers, attachedTexts, valid, savedT);
+                attachedTriggers, attachedTexts, valid, savedT, ccName);
+    }
+
+    /** 只改 CC 注册名（不影响几何/时序）。 */
+    public Animation withCcName(final String newName) {
+        return new Animation(id, body, nameNo, order, groups,
+                px, py, pz, frame,
+                frx, fry, frz, ftx, fty, ftz,
+                rx, ry, rz, tx, ty, tz, sx, sy, sz,
+                time12, time21, bx1, by1, bx2, by2, mode, input, output,
+                channelItem, channelItem2, channelName,
+                attachedTriggers, attachedTexts, valid, savedT,
+                newName == null ? "" : newName);
     }
 
     public static long durationTicks(final double seconds) {

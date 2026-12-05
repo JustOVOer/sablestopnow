@@ -101,6 +101,7 @@ public final class AnimUi {
     private static final Prop<String> P_CH1 = Prop.of("anim.ch1", "");
     private static final Prop<String> P_CH2 = Prop.of("anim.ch2", "");
     private static final Prop<String> P_CHNAME = Prop.of("anim.chName", "");
+    private static final Prop<String> P_CCNAME = Prop.of("anim.ccName", "");
 
     private static boolean editing;
     @Nullable
@@ -114,6 +115,8 @@ public final class AnimUi {
     private static String channel1 = "";
     private static String channel2 = "";
     private static String channelName = "";
+    /** CC 外设里调用的注册名；空 = 自动用 anim_<nameNo>。 */
+    private static String ccName = "";
     private static double[] frame = AnimationMath.IDENTITY_FRAME.clone();
     private static double pivotX;
     private static double pivotY;
@@ -182,6 +185,7 @@ public final class AnimUi {
         channel1 = "";
         channel2 = "";
         channelName = "";
+        ccName = "anim_" + (bodyId == null ? 1 : nextNameNo(bodyId));
         frame = AnimationMath.IDENTITY_FRAME.clone();
         pivotAuto = true;
         pivotX = pivotY = pivotZ = 0.0;
@@ -232,6 +236,7 @@ public final class AnimUi {
         channel1 = animation.channelItem();
         channel2 = animation.channelItem2();
         channelName = animation.channelName();
+        ccName = animation.ccNameOrDefault();
         frame = animation.frame().clone();
         pivotAuto = false;
         pivotX = animation.px();
@@ -365,7 +370,7 @@ public final class AnimUi {
                 time12, time21, bx1, by1, bx2, by2,
                 mode, input, output, channel1, channel2, channelName,
                 attachedTriggers, attachedTexts,
-                true, 0.0);
+                true, 0.0, ccName);
         if (editingId == null) {
             AnimationNetworking.sendCreate(result);
         } else {
@@ -378,7 +383,7 @@ public final class AnimUi {
                         + "fr=({},{},{}) ft=({},{},{}) r=({},{},{}) t=({},{},{}) s=({},{},{})",
                 result.id().toString().substring(0, 8),
                 body.toString().substring(0, 8), refs.size(), mode.id(), input.id(),
-                output, channel1, channel2, channelName,
+                output, channel1, channel2, channelName + "/" + ccName,
                 fmt(frx), fmt(fry), fmt(frz), fmt(ftx), fmt(fty), fmt(ftz),
                 fmt(rx), fmt(ry), fmt(rz), fmt(tx), fmt(ty), fmt(tz),
                 fmt(sx), fmt(sy), fmt(sz));
@@ -414,6 +419,16 @@ public final class AnimUi {
             body.add(new Label(Component.translatable("model.anim.repick")).color(0xFFFFAA55));
         }
         body.add(new Separator());
+
+        // CC 外设注册名：脚本里用这个字符串查找动画
+        body.add(new Label(Component.translatable("model.anim.cc_name")).color(0xFF8FA0D8));
+        final com.ovo.sablestopnow.client.gui.lib.TextField ccNameField =
+                new com.ovo.sablestopnow.client.gui.lib.TextField().bind(P_CCNAME);
+        ccNameField.maxLength(64);
+        ccNameField.placeholder("model.anim.cc_name_hint");
+        ccNameField.command("anim.ccName");
+        ccNameField.commit(value -> ccName = value == null ? "" : value.trim());
+        body.add(ccNameField);
 
         // 模式
         body.add(new Label(Component.translatable("model.anim.mode")).color(0xFF8FA0D8));
@@ -907,6 +922,19 @@ public final class AnimUi {
         P_CH1.set(channel1);
         P_CH2.set(channel2);
         P_CHNAME.set(channelName);
+        P_CCNAME.set(ccName);
+    }
+
+    /** 下一个自动编号（与服务端 nextNameNo 规则一致）。 */
+    private static int nextNameNo(final UUID bodyId) {
+        int max = 0;
+        if (bodyId == null) {
+            return 1;
+        }
+        for (final Animation animation : AnimationClientState.ofBody(bodyId)) {
+            max = Math.max(max, animation.nameNo());
+        }
+        return max + 1;
     }
 
     private static String fmt(final double value) {

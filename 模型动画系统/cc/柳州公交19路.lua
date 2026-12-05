@@ -1,0 +1,151 @@
+--[[
+  柳州公交 19 路 · 车内报站 HUD（ComputerCraft: Tweaked 测试示例）
+
+  用途：快速验证 sable_terminal 的文字/图形画布。
+  站名为示例数据，可直接改 STATIONS。
+
+  用法（CC 电脑）：
+    1. 在模型上创建文字特征，放置控制终端并右键绑定；
+    2. 把本文件复制到电脑，例如 /hud19.lua；
+    3. 在 Lua 里：
+         local hud = dofile("/hud19.lua")
+         hud.draw()
+         hud.depart()   -- 出发
+         hud.arrive()   -- 到站（自动前进一站）
+         hud.reset()    -- 重置到起点
+
+  布局：
+    左上角线路号 / 顶部线路名 + 当前站
+    中部从左到右箭头
+    箭头下方按 3 列排列全部站点，当前站高亮背景
+]]
+
+local M = {}
+
+local ROUTE = "19"
+local ROUTE_NAME = "柳州公交"
+local STATIONS = {
+  "火车站", "鱼峰路", "文惠路口", "五星步行街", "中医院",
+  "龙城路", "广场路", "弯塘路", "三中路口", "白沙客运站",
+  "胜利立交", "雀儿山公园", "柳北文化广场", "鹧鸪江路口", "香兰公交站",
+}
+
+local WHITE = 0xFFFFFFFF
+local GRAY = 0xFFB0BEC5
+local YELLOW = 0xFFFFD54F
+local RED = 0xFFD32F2F
+local BLUE = 0xFF1565C0
+local BG = 0xFF0B1020
+
+local current = 1
+local status = "待发车"
+local term = nil
+
+local function ensureTerm()
+  if term == nil then
+    term = peripheral.find("sable_terminal")
+  end
+  if term == nil then
+    error("找不到 sable_terminal：请把电脑贴着控制终端，并确认终端已绑定屏幕", 0)
+  end
+  local size = term.getSize()
+  if (size.width or 0) <= 0 then
+    -- 第一次调用时自动尝试最近的 body/屏幕；失败再报错。
+    if not term.bindBody("nearest") or not term.bindScreen("nearest") then
+      error("终端还没有绑定屏幕：先创建文字特征，再右键控制终端", 0)
+    end
+    size = term.getSize()
+  end
+  return term, size.width, size.height
+end
+
+local function stationListTop(height)
+  return math.max(11, math.floor(height * 0.38))
+end
+
+function M.draw()
+  local t, w, h = ensureTerm()
+  t.clear(BG)
+
+  -- 左上角线路号
+  t.drawRect(0, 0, 18, 8, RED)
+  t.drawText(1, 0, ROUTE, WHITE, 7, false)
+
+  -- 线路名
+  t.drawText(20, 1, ROUTE_NAME, 0xFFE3F2FD, 4, false)
+
+  -- 当前站（右上角）
+  local cur = STATIONS[current] or "?"
+  local statusText = "当前 " .. cur
+  local statusX = math.max(34, w - 27)
+  t.drawText(statusX, 1, statusText, YELLOW, 3.5, false)
+
+  -- 运行状态（第二行，避免和线路名/箭头重叠）
+  t.drawText(20, 5, status, GRAY, 3, false)
+
+  -- 中部：从左到右箭头
+  local arrowY = math.max(9, math.floor(h * 0.30))
+  t.drawLine(2, arrowY, w - 5, arrowY, YELLOW, 1)
+  t.drawLine(w - 5, arrowY, w - 9, arrowY - 3, YELLOW, 1)
+  t.drawLine(w - 5, arrowY, w - 9, arrowY + 3, YELLOW, 1)
+
+  -- 箭头下方：3 列排列全部站点
+  local cols = 3
+  local top = stationListTop(h)
+  local rows = math.max(1, math.ceil(#STATIONS / cols))
+  local rowH = math.max(3.5, math.min(6.0, (h - top - 1) / rows))
+  local colW = math.floor(w / cols)
+  local size = math.min(4.5, rowH - 0.7)
+
+  for i, name in ipairs(STATIONS) do
+    local col = (i - 1) % cols
+    local row = math.floor((i - 1) / cols)
+    local x = col * colW + 1
+    local y = top + row * rowH
+    if i == current then
+      t.drawRect(col * colW, y - 0.5, colW - 1, rowH - 0.5, BLUE)
+    end
+    t.drawText(x, y, name, i == current and WHITE or GRAY, size, false)
+  end
+
+  t.flush()
+  return true
+end
+
+-- 出发：显示运行态，不自动前进
+function M.depart()
+  status = "运行中"
+  return M.draw()
+end
+
+-- 到站：前进一站并重绘；终点站停住
+function M.arrive()
+  if current < #STATIONS then
+    current = current + 1
+    status = "已到站"
+  else
+    status = "终点站"
+  end
+  return M.draw()
+end
+
+-- 重置：回到起点、待发车
+function M.reset()
+  current = 1
+  status = "待发车"
+  return M.draw()
+end
+
+-- 可选：手动跳到某一站（1 开始）
+function M.setStation(index)
+  index = tonumber(index) or 1
+  current = math.max(1, math.min(#STATIONS, math.floor(index)))
+  status = "已到站"
+  return M.draw()
+end
+
+function M.current()
+  return current, STATIONS[current], status
+end
+
+return M

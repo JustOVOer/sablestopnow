@@ -413,7 +413,7 @@ public record Solid(UUID id, UUID body, UUID sketchId, int index, Solid.Shape sh
                     double w, double h,
                     String text, int argb, double scale, double rotationDeg,
                     UUID sourceSolid, int sourceFace,
-                    Screen screen) implements Shape {
+                    Screen screen, String ccName) implements Shape {
 
             public Text {
                 final double nl = Math.sqrt(nx * nx + ny * ny + nz * nz);
@@ -455,12 +455,24 @@ public record Solid(UUID id, UUID body, UUID sketchId, int index, Solid.Shape sh
                 w = Math.max(0.05, Math.abs(w));
                 h = Math.max(0.05, Math.abs(h));
                 scale = Math.max(0.1, Math.min(8.0, scale));
+                ccName = ccName == null ? "" : ccName.trim();
             }
 
             /** 换画布数据（null = 回到普通文字）。 */
             public Text withScreen(final Screen next) {
                 return new Text(ox, oy, oz, nx, ny, nz, ux, uy, uz, w, h,
-                        text, argb, scale, rotationDeg, sourceSolid, sourceFace, next);
+                        text, argb, scale, rotationDeg, sourceSolid, sourceFace, next, ccName);
+            }
+
+            /** 换 CC 外设注册名；空 = 自动用 screen_<index>。 */
+            public Text withCcName(final String next) {
+                return new Text(ox, oy, oz, nx, ny, nz, ux, uy, uz, w, h,
+                        text, argb, scale, rotationDeg, sourceSolid, sourceFace, screen,
+                        next == null ? "" : next);
+            }
+
+            public String ccNameOrDefault(final int index) {
+                return ccName.isBlank() ? "screen_" + index : ccName;
             }
 
             public boolean hasScreen() {
@@ -738,7 +750,7 @@ public record Solid(UUID id, UUID body, UUID sketchId, int index, Solid.Shape sh
                                    final Screen screen) {
         return new Solid(UUID.randomUUID(), body, sketchId, index,
                 new Shape.Text(ox, oy, oz, nx, ny, nz, ux, uy, uz, w, h,
-                        text, argb, scale, rotationDeg, sourceSolid, sourceFace, screen),
+                        text, argb, scale, rotationDeg, sourceSolid, sourceFace, screen, ""),
                 SolidAppearance.EMPTY);
     }
 

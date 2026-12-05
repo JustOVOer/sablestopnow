@@ -168,6 +168,7 @@ public class AnimationData extends SavedData {
         e.putInt("order", a.order());
         e.putBoolean("valid", a.valid());
         e.putDouble("savedT", a.savedT());
+        e.putString("ccName", a.ccName());
 
         final ListTag groups = new ListTag();
         for (final AnimGroupRef g : a.groups()) {
@@ -269,7 +270,7 @@ public class AnimationData extends SavedData {
                 e.getBoolean("output"),
                 e.getString("ch1"), e.getString("ch2"), e.getString("chName"),
                 loadUuids(e, "triggers"), loadUuids(e, "texts"),
-                e.getBoolean("valid"), e.getDouble("savedT"));
+                e.getBoolean("valid"), e.getDouble("savedT"), e.getString("ccName"));
     }
 
     private static ListTag doubles(final double[] values) {

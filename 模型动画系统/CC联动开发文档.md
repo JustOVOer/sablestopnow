@@ -1,6 +1,6 @@
 # ComputerCraft 联动 · 开发文档
 
-> 状态：**v0.3 统一外设 + 自绘屏幕已实现，编译通过，待实机验证**
+> 状态：**v0.4 统一外设 + 自绘屏幕 + CC 注册名 + 结构自动绑定已实现，编译通过，待实机验证**
 > 目标版本：Minecraft 1.21.1 / NeoForge 21.1.248 / CC: Tweaked **1.120.2（可选）**
 > 说明：1.122.0 要求 NeoForge 21.1.265+，而本整合包固定在 21.1.248，因此编译/测试用
 > 1.120.2。我们只用 `IPeripheral` / `PeripheralCapability` / `LuaFunction` 等稳定 API，
@@ -155,6 +155,8 @@ SketchRenderer.drawTextFeatures（3D 平面，双层、跟随动画）
 1. 放置终端。
 2. **右键**：若未绑定 body，自动绑定 64 格内最近的 Sable 子结构；
    若已绑定 body 但未绑定屏幕，自动绑定该 body 上距离最近的一个文字特征。
+   **如果终端本身就在物理结构上（方块坐标落在 Sable plot 网格内），
+   tick 会默认绑定它所在的 body**，优先于“最近结构”；世界里的普通方块不会误绑。
 3. **Shift + 右键**：清空 body/screen 绑定。
 4. CC 也可显式绑定：
    - `bindBody(id)`：UUID 或 `"nearest"`；
@@ -253,8 +255,10 @@ screen: {
 
 - `screen` 缺失 = 旧文字，按原样渲染。
 - `Shape.Text` 的现有字段（平面、w/h、text、argb、scale、rotation、源面）不变。
+- 新增可选 `ccName`：文字在 CC 外设里的注册名，空 = 自动 `screen_<index>`。
 - `SolidData.writeSolid/readSolid` 负责读写；网络全量同步天然复用。
-- 文字编辑器修改内容/颜色/缩放/旋转时，必须保留 `t.screen()`。
+- 文字编辑器修改内容/颜色/缩放/旋转时，必须保留 `t.screen()`/`t.ccName()`。
+- 动画记录同样新增 `ccName`：空 = 自动 `anim_<nameNo>`，NBT/网络一起走。
 
 ---
 
@@ -311,15 +315,15 @@ screen: {
 | `listBodies()` | array | `{ id, name, distance }`，按距离升序 |
 | `bindBody(idOrNearest)` | boolean | 绑定 body；`"nearest"` 自动选 64 格内最近 |
 | `getBody()` | string/nil | 当前 body UUID |
-| `listScreens()` | array | `{ id, index, name, width, height, canvasWidth, canvasHeight, bound }` |
-| `bindScreen(idOrNearestOrIndex)` | boolean | 绑定屏幕 |
+| `listScreens()` | array | `{ id, index, name, ccName, width, height, canvasWidth, canvasHeight, bound }` |
+| `bindScreen(idOrNameOrIndexOrNearest)` | boolean | 绑定屏幕；优先匹配文字左栏的 CC 注册名 |
 | `getScreen()` | string/nil | 当前屏幕 UUID |
 
 ### 6.2 动画
 
 | 方法 | 返回 | 说明 |
 | --- | --- | --- |
-| `listAnimations()` | array | `{ id, name, no, mode, input, order, valid, t, output, running }` |
+| `listAnimations()` | array | `{ id, name, ccName, displayName, no, mode, input, order, valid, t, output, running }` |
 | `getState(idOrName)` | table/nil | 同上单条；不存在返回 nil |
 | `getOutput(idOrName)` | int | 0–15；不存在/无效返回 0 |
 | `pulse(idOrName)` | boolean | 仅 `input=manual && mode=pulse` |
@@ -327,7 +331,9 @@ screen: {
 | `setAnalog(idOrName, v)` | boolean | 仅 manual + analog；`v` 0–15 |
 | `setState(idOrName, 0|1)` | boolean | manual 的统一入口；analog 写 0/1，toggle 按目标切换，pulse 仅在 1 时触发 |
 
-- `idOrName` 接受 UUID 字符串、`动画序号` 数字字符串、`anim_<n>` / `animation_<n>`。
+- `idOrName` 优先匹配左栏填写的 **CC 外设注册名**（`ccName`），也接受 UUID、
+  `动画序号` 数字字符串、`anim_<n>` / `animation_<n>`。重名时按显示顺序取第一条。
+- 动画左栏有「CC 外设注册名」输入框，默认预填 `anim_<编号>`，留空时外设按此规则兜底。
 - 只允许触发 `input=manual`；红石输入动画不接受 CC 触发，避免双主控。
 - 权限：第一版只记录 `owner`，**不做写权限拦截**（CC 外设方法拿不到玩家身份，
   无法可靠判断 owner；后续可在终端 UI/命令里补）。`owner` 仍写入 NBT，供以后用。
@@ -346,6 +352,8 @@ screen: {
 | `drawLine(x1, y1, x2, y2, argb[, thickness[, mode]])` | boolean | 别名 `line` |
 | `flush()` | boolean | 立即落盘/同步（正常每 tick 也会自动 flush） |
 
+- 文字左栏有「CC 外设注册名」输入框，默认预填 `screen_<序号>`；
+  `bindScreen` 可传这个名字。
 - `mode`：`"over"`（默认）/ `"add"`（同 over）/ `"sub"`（擦除为背景色）。
 - **颜色参数是 Lua number → Java double**：`0xFFRRGGBB` 可能超过 `Integer.MAX_VALUE`，
   所以外设方法不直接收 `int`，而是在边界截成 32 位；`0xRRGGBB` 会自动补 alpha。
@@ -386,6 +394,9 @@ src/main/java/com/ovo/sablestopnow/sketch/
 src/main/java/com/ovo/sablestopnow/compat/computercraft/
   CCIntegration.java               -- ModList 判断、能力注册、peripheral 缓存
   ControlTerminalPeripheral.java   -- IPeripheral + Lua API + 事件
+
+模型动画系统/cc/
+  柳州公交19路.lua                 -- 车内报站 HUD 测试示例（出发/到站/重置）
 ```
 
 资源：
@@ -489,6 +500,25 @@ term.drawLine(0, 30, 63, 30, 0xFFFF5555, 1)
 term.flush()
 ```
 
+### 9.1 报站 HUD 测试示例
+
+文件：[柳州公交19路.lua](cc/柳州公交19路.lua)
+
+- 左上角线路号 `19`
+- 顶部线路名 + 当前站
+- 中部从左到右箭头
+- 箭头下方按 3 列排列全部站点，当前站用蓝色背景
+- `hud.depart()` / `hud.arrive()` / `hud.reset()` 分别对应出发/到站/重置
+- 站名是示例数据，直接改 `STATIONS` 即可
+
+```lua
+local hud = dofile("/hud19.lua")
+hud.draw()
+hud.depart()
+hud.arrive()
+hud.reset()
+```
+
 ---
 
 ## 10. 测试清单
@@ -529,3 +559,4 @@ term.flush()
 | 2026-12-05 | v0.1 | 可行性研究：CC 1.122.0、动画终端、`TermMethods` 屏幕 |
 | 2026-12-05 | v0.2 | 按用户要求改为**统一控制终端**、**CC 可选**、**自绘画布**（任意文字/颜色/大小/横竖排 + 矩形/点/线 + 叠加/擦除）；确定 `Screen` 数据模型、渲染顺序与实施阶段 |
 | 2026-12-05 | v0.3 | 锁定 CC 1.120.2（1.122 要求 NeoForge 21.1.265+）；实现控制终端方块/外设、`Screen` NBT、画布渲染、颜色用 double 传入避免 Lua ARGB 溢出；无 CC 启动与 CC 检测均已验证 |
+| 2026-12-05 | v0.4 | 文字/动画左栏增加「CC 外设注册名」（默认 `screen_<n>` / `anim_<n>`，外设优先按该名查找）；控制终端在 Sable 子结构上时自动绑定所在 body；新增柳州公交19路车内报站 HUD Lua 测试示例（出发/到站/重置） |

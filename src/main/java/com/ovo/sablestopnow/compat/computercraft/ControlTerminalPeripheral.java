@@ -162,7 +162,8 @@ public final class ControlTerminalPeripheral implements IPeripheral {
             final Map<String, Object> row = new LinkedHashMap<>();
             row.put("id", solid.id().toString());
             row.put("index", solid.index());
-            row.put("name", "文字 " + solid.index());
+            row.put("name", text.ccNameOrDefault(solid.index()));
+            row.put("ccName", text.ccNameOrDefault(solid.index()));
             row.put("width", text.w());
             row.put("height", text.h());
             row.put("canvasWidth", screen == null
@@ -192,6 +193,9 @@ public final class ControlTerminalPeripheral implements IPeripheral {
         UUID id = parseUuid(idNearestOrIndex);
         if (id == null) {
             id = screenIdByIndex(level, idNearestOrIndex);
+        }
+        if (id == null) {
+            id = screenIdByName(level, idNearestOrIndex);
         }
         if (id == null || !terminal.bindScreen(id)) {
             return false;
@@ -540,7 +544,8 @@ public final class ControlTerminalPeripheral implements IPeripheral {
         final String key = idOrName.trim().toLowerCase(Locale.ROOT);
         for (final Animation animation : data.ofBody(terminal.body())) {
             final int no = animation.nameNo();
-            if (key.equals(String.valueOf(no))
+            if (key.equals(animation.ccNameOrDefault().toLowerCase(Locale.ROOT))
+                    || key.equals(String.valueOf(no))
                     || key.equals("anim_" + no)
                     || key.equals("animation_" + no)
                     || key.equals("动画 " + no)
@@ -555,7 +560,9 @@ public final class ControlTerminalPeripheral implements IPeripheral {
                                              final AnimationRuntime runtime) {
         final Map<String, Object> row = new LinkedHashMap<>();
         row.put("id", animation.id().toString());
-        row.put("name", "动画 " + animation.nameNo());
+        row.put("name", animation.ccNameOrDefault());
+        row.put("ccName", animation.ccNameOrDefault());
+        row.put("displayName", "动画 " + animation.nameNo());
         row.put("no", animation.nameNo());
         row.put("mode", animation.mode().id());
         row.put("input", animation.input().id());
@@ -565,6 +572,21 @@ public final class ControlTerminalPeripheral implements IPeripheral {
         row.put("output", runtime == null ? 0 : runtime.output());
         row.put("running", runtime != null && runtime.running());
         return row;
+    }
+
+    @Nullable
+    private UUID screenIdByName(final ServerLevel level, final String key) {
+        if (key == null) {
+            return null;
+        }
+        final String wanted = key.trim();
+        for (final Solid solid : SolidData.get(level).ofBody(terminal.body())) {
+            final Solid.Shape.Text text = solid.textShape();
+            if (text != null && text.ccNameOrDefault(solid.index()).equalsIgnoreCase(wanted)) {
+                return solid.id();
+            }
+        }
+        return null;
     }
 
     @Nullable

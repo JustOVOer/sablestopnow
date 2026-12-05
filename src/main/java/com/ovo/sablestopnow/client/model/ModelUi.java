@@ -166,6 +166,7 @@ public final class ModelUi {
         }
         // 触发点工具的黄色预览要**每帧**跟着鼠标（不能等 12 帧的重建节奏）
         tickTriggerPreview();
+        tickTextPreview();
         if (--refreshCountdown > 0) {
             return;
         }
@@ -3598,6 +3599,17 @@ public final class ModelUi {
     private static java.util.UUID textBody;
     private static java.util.UUID textSourceSolid;
     private static int textSourceFace = -1;
+    /** 第二下落下后，左栏编辑的文本特征（本地先存，不等服务器回包）。 */
+    @org.jetbrains.annotations.Nullable
+    private static com.ovo.sablestopnow.sketch.Solid textEditingSolid;
+    private static String textDraft = "文字";
+    private static int textArgb = 0xFFFFFFFF;
+    private static double textScale = 1.0;
+    private static double textRotation;
+    private static final com.ovo.sablestopnow.client.gui.lib.Prop<Double> P_TEXT_SCALE =
+            com.ovo.sablestopnow.client.gui.lib.Prop.of("text.scale", 1.0);
+    private static final com.ovo.sablestopnow.client.gui.lib.Prop<Double> P_TEXT_ROT =
+            com.ovo.sablestopnow.client.gui.lib.Prop.of("text.rotation", 0.0);
 
     /** 拾取到的那条棱/那个面**属于哪个实体**（用于把新特征挂到它的真实草图上）✓ */
     private static java.util.UUID planeSolidId;
@@ -3803,6 +3815,7 @@ public final class ModelUi {
         textBody = null;
         textSourceSolid = null;
         textSourceFace = -1;
+        textEditingSolid = null;
         com.ovo.sablestopnow.client.model.FeaturePreview.clear();
         startTool(ModelTools.TEXT);
         lastLeftSignature = null;
@@ -3811,6 +3824,10 @@ public final class ModelUi {
 
     /** 文字工具的两次点击。 */
     public static boolean textPickFace(final com.ovo.sablestopnow.client.model.FeatureHover.Hit hit) {
+        // 左栏正在编辑刚落下的文字时，不要再用模型点击起第二个文字。
+        if (textEditingSolid != null) {
+            return true;
+        }
         if (hit == null || hit.localHit() == null || hit.localNormal() == null
                 || hit.face() == null) {
             return false;
@@ -3859,14 +3876,24 @@ public final class ModelUi {
         com.ovo.sablestopnow.network.SolidNetworking.sendSave(text);
         com.ovo.sablestopnow.SablestopNow.LOGGER.info(
                 "[text] create body={} size={}x{} feature={}", textBody, w, h, text.id());
+        // 落下后**留在文字工具的左栏编辑器**里，不立即退出工具。
+        textEditingSolid = text;
+        textDraft = "文字";
+        textArgb = 0xFFFFFFFF;
+        textScale = 1.0;
+        textRotation = 0.0;
+        P_TEXT_SCALE.set(textScale);
+        P_TEXT_ROT.set(textRotation);
         textOrigin = null;
         textNormal = null;
         textU = null;
         textBody = null;
-        ModelMode.setTool(ModelTools.NONE);
-        ModelMode.clearPicks();
+        textSourceSolid = null;
+        textSourceFace = -1;
+        com.ovo.sablestopnow.client.model.FeaturePreview.clear();
         ModelMode.prompt("model.text.created");
-        afterEdit();
+        lastLeftSignature = null;
+        refreshLeftPanel();
         return true;
     }
 
@@ -3874,6 +3901,142 @@ public final class ModelUi {
      * 每帧调用：还没落下时，把鼠标下的点做成**黄色预览**——
      * 一个点 + 该点所在平面上以它为圆心的圆（半径 = 当前触发半径）。
      */
+    /**
+     * 第一下之后：用当前鼠标在平面上的投影实时画范围框。
+     * 框的宽高算法与第二次点击提交时完全一致，避免“预览一个框、落下另一个框”。
+     */
+    public static void tickTextPreview() {
+        if (!ModelTools.TEXT.equals(ModelMode.tool()) || textOrigin == null
+                || textBody == null) {
+            return;
+        }
+        final com.ovo.sablestopnow.client.model.FeatureHover.Hit hit =
+                com.ovo.sablestopnow.client.model.FeatureHover.get();
+        if (hit == null || hit.localHit() == null || hit.body() == null
+                || !hit.body().equals(textBody)) {
+            return;
+        }
+        final org.joml.Vector3d o = new org.joml.Vector3d(textOrigin);
+        final org.joml.Vector3d n = new org.joml.Vector3d(textNormal).normalize();
+        final org.joml.Vector3d u = new org.joml.Vector3d(textU);
+        u.fma(-u.dot(n), n).normalize();
+        final org.joml.Vector3d v = new org.joml.Vector3d(n).cross(u).normalize();
+        final org.joml.Vector3d d = new org.joml.Vector3d(hit.localHit()).sub(o);
+        final double w = Math.max(0.05, Math.abs(d.dot(u)));
+        final double h = Math.max(0.05, Math.abs(d.dot(v)));
+        final org.joml.Vector3d p1 = new org.joml.Vector3d(o).fma(w, u);
+        final org.joml.Vector3d p2 = new org.joml.Vector3d(p1).fma(h, v);
+        final org.joml.Vector3d p3 = new org.joml.Vector3d(o).fma(h, v);
+        com.ovo.sablestopnow.client.model.FeaturePreview.set(textBody, n,
+                java.util.List.of(
+                        new com.ovo.sablestopnow.client.model.FeaturePreview.Seg(
+                                new org.joml.Vector3d(o), new org.joml.Vector3d(p1)),
+                        new com.ovo.sablestopnow.client.model.FeaturePreview.Seg(
+                                new org.joml.Vector3d(p1), new org.joml.Vector3d(p2)),
+                        new com.ovo.sablestopnow.client.model.FeaturePreview.Seg(
+                                new org.joml.Vector3d(p2), new org.joml.Vector3d(p3)),
+                        new com.ovo.sablestopnow.client.model.FeaturePreview.Seg(
+                                new org.joml.Vector3d(p3), new org.joml.Vector3d(o))));
+    }
+
+    /** 文字特征落下后的左栏编辑：内容 / 颜色 / 缩放 / 旋转。 */
+    private static void buildTextEditor(
+            final com.ovo.sablestopnow.client.gui.lib.Container body) {
+        final com.ovo.sablestopnow.sketch.Solid.Shape.Text t =
+                textEditingSolid == null ? null : textEditingSolid.textShape();
+        if (t == null) {
+            body.add(new Label(Component.translatable("model.text.step1"))
+                    .color(0xFFCFD8FF));
+            return;
+        }
+        body.add(new Label(Component.translatable("model.text.edit"))
+                .color(0xFF8FA0D8));
+
+        final com.ovo.sablestopnow.client.gui.lib.TextField content =
+                new com.ovo.sablestopnow.client.gui.lib.TextField(textDraft);
+        content.maxLength(512);
+        content.command("text.content");
+        content.commit(v -> textDraft = v == null ? "" : v);
+        body.add(content);
+
+        body.add(new Label(Component.translatable("model.text.color"))
+                .color(0xFF8FA0D8));
+        final com.ovo.sablestopnow.client.gui.lib.TextField hex =
+                new com.ovo.sablestopnow.client.gui.lib.TextField(
+                        String.format(java.util.Locale.ROOT, "%08X", textArgb));
+        hex.maxLength(8);
+        hex.command("text.color");
+        hex.commit(v -> {
+            final int parsed = parseTextArgb(v);
+            if (parsed != 0) {
+                textArgb = parsed;
+            }
+        });
+        body.add(hex);
+
+        final com.ovo.sablestopnow.client.gui.lib.UiField scale =
+                com.ovo.sablestopnow.client.gui.lib.UiField.number(
+                        "model.text.scale", "text.scale", P_TEXT_SCALE, 0.1, 8.0, 0.05);
+        scale.format(v -> String.format(java.util.Locale.ROOT, "%.2f", v));
+        scale.commit(v -> textScale = v);
+        body.add(scale);
+
+        final com.ovo.sablestopnow.client.gui.lib.UiField rot =
+                com.ovo.sablestopnow.client.gui.lib.UiField.number(
+                        "model.text.rotation", "text.rotation", P_TEXT_ROT, -3600, 3600, 5);
+        rot.format(v -> String.format(java.util.Locale.ROOT, "%.1f", v));
+        rot.commit(v -> textRotation = v);
+        body.add(rot);
+
+        final Button apply = new Button(
+                Component.translatable("model.text.apply"), ModelUi::applyTextEdit);
+        apply.prefW = com.ovo.sablestopnow.client.gui.lib.Widget.FILL;
+        body.add(apply);
+        final Button done = new Button(
+                Component.translatable("model.text.done"), () -> {
+            applyTextEdit();
+            textEditingSolid = null;
+            ModelMode.setTool(ModelTools.NONE);
+            ModelMode.clearPicks();
+            afterEdit();
+        });
+        done.prefW = com.ovo.sablestopnow.client.gui.lib.Widget.FILL;
+        body.add(done);
+    }
+
+    private static int parseTextArgb(final String value) {
+        if (value == null) {
+            return 0;
+        }
+        try {
+            return (int) Long.parseLong(value.trim(), 16);
+        } catch (final NumberFormatException ignored) {
+            return 0;
+        }
+    }
+
+    private static void applyTextEdit() {
+        // 点“应用/完成”时焦点可能还在内容/颜色框里，先强制提交。
+        com.ovo.sablestopnow.client.gui.lib.Ui.commitPendingText();
+        if (textEditingSolid == null) {
+            return;
+        }
+        final com.ovo.sablestopnow.sketch.Solid.Shape.Text t = textEditingSolid.textShape();
+        if (t == null) {
+            return;
+        }
+        final com.ovo.sablestopnow.sketch.Solid.Shape.Text updated =
+                new com.ovo.sablestopnow.sketch.Solid.Shape.Text(
+                        t.ox(), t.oy(), t.oz(), t.nx(), t.ny(), t.nz(),
+                        t.ux(), t.uy(), t.uz(), t.w(), t.h(),
+                        textDraft, textArgb, textScale, textRotation,
+                        t.sourceSolid(), t.sourceFace());
+        final com.ovo.sablestopnow.sketch.Solid next = textEditingSolid.withShape(updated);
+        com.ovo.sablestopnow.network.SolidNetworking.sendSave(next);
+        textEditingSolid = next;
+        ModelMode.prompt("model.text.created");
+    }
+
     public static void tickTriggerPreview() {
         if (!ModelTools.TRIGGER.equals(ModelMode.tool()) || triggerPoint != null) {
             return;
@@ -5597,6 +5760,10 @@ public final class ModelUi {
           //   它会在任何工具下抢占左栏（且一直占着），与树上每行的操作行重复；
           //   现在的入口只在右侧树的行上。保留代码只会再犯同样的抢占问题。
           if (ModelTools.TEXT.equals(tool)) {
+              if (textEditingSolid != null) {
+                  buildTextEditor(body);
+                  return;
+              }
               body.add(new Label(Component.translatable(textOrigin == null
                       ? "model.text.step1" : "model.text.step2")).color(0xFFCFD8FF));
               return;
@@ -6470,6 +6637,16 @@ public final class ModelUi {
             return;
         }
 
+        // ① 文字特征编辑器：完成 = 应用并退出
+        if (ModelTools.TEXT.equals(tool) && textEditingSolid != null) {
+            applyTextEdit();
+            textEditingSolid = null;
+            ModelMode.setTool(ModelTools.NONE);
+            ModelMode.clearPicks();
+            afterEdit();
+            return;
+        }
+
         // ① 贴图编辑区：**完成 = 应用待定参数并关闭** ✓
         //   （以前这里没有这个分支：面板在显示、按钮却是灰的，只能点面板内部的“关闭”）
         if (textureSolidId != null) {
@@ -6604,6 +6781,9 @@ public final class ModelUi {
      * 于是左栏看起来「取消失败了」。 */
     public static void cancelTool() {
         com.ovo.sablestopnow.client.anim.AnimUi.cancel();
+        textEditingSolid = null;
+        textOrigin = null;
+        com.ovo.sablestopnow.client.model.FeaturePreview.clear();
         // 草图有自己的一套状态（选面/编辑中），取消时要一并复位，否则会留下一个
         // 「工具已经退出、但 SketchMode 还以为在编辑」的幽灵状态。
         com.ovo.sablestopnow.client.SketchClient.cancel();

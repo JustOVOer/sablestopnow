@@ -939,5 +939,11 @@
   "model.text.second": "已记录平面；再点一下确定范围",
   "model.text.same_body": "两次点击必须在同一个结构上",
   "model.text.created": "文字特征已创建",
-  "model.text.edit": "编辑文字…"
+  "model.text.edit": "编辑文字…",
+  "model.text.content": "内容",
+  "model.text.color": "颜色（ARGB）",
+  "model.text.scale": "缩放",
+  "model.text.rotation": "旋转（度）",
+  "model.text.apply": "应用",
+  "model.text.done": "完成"
 }

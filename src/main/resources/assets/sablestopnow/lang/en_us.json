@@ -938,5 +938,11 @@
   "model.text.second": "Plane set; click again to size",
   "model.text.same_body": "Both clicks must be on the same structure",
   "model.text.created": "Text feature created",
-  "model.text.edit": "Edit text..."
+  "model.text.edit": "Edit text...",
+  "model.text.content": "Content",
+  "model.text.color": "Color (ARGB)",
+  "model.text.scale": "Scale",
+  "model.text.rotation": "Rotation (deg)",
+  "model.text.apply": "Apply",
+  "model.text.done": "Done"
 }

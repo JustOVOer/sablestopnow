@@ -35,7 +35,7 @@ local GRAY = 0xFFB0BEC5
 local YELLOW = 0xFFFFD54F
 local RED = 0xFFD32F2F
 local BLUE = 0xFF1565C0
-local BG = 0xFF0B1020
+local BG = 0x00000000 -- 默认透明；需要深色底板时改成 0xFF0B1020
 
 local current = 1
 local status = "待发车"

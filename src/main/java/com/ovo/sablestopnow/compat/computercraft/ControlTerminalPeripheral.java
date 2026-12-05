@@ -22,6 +22,12 @@ import net.minecraft.server.level.ServerLevel;
 import net.minecraft.world.phys.Vec3;
 import org.jetbrains.annotations.Nullable;
 
+import java.nio.ByteBuffer;
+import java.nio.CharBuffer;
+import java.nio.charset.CharacterCodingException;
+import java.nio.charset.Charset;
+import java.nio.charset.CodingErrorAction;
+import java.nio.charset.StandardCharsets;
 import java.util.ArrayList;
 import java.util.LinkedHashMap;
 import java.util.List;
@@ -393,8 +399,10 @@ public final class ControlTerminalPeripheral implements IPeripheral {
         if (screen == null) {
             return false;
         }
-        terminal.setScreen(screen.cleared(Screen.normalizeArgb(color(
-                argb.orElse((double) Screen.DEFAULT_BACKGROUND)))));
+        final int background = color(argb.orElse((double) Screen.DEFAULT_BACKGROUND));
+        // 0 = 明确透明（默认）；非 0 的 0xRRGGBB 自动补 alpha。
+        terminal.setScreen(screen.cleared(background == 0
+                ? 0 : Screen.normalizeArgb(background)));
         return true;
     }
 
@@ -404,7 +412,9 @@ public final class ControlTerminalPeripheral implements IPeripheral {
         if (screen == null) {
             return false;
         }
-        terminal.setScreen(screen.withBackground(Screen.normalizeArgb(color(argb))));
+        final int background = color(argb);
+        terminal.setScreen(screen.withBackground(background == 0
+                ? 0 : Screen.normalizeArgb(background)));
         return true;
     }
 
@@ -413,10 +423,13 @@ public final class ControlTerminalPeripheral implements IPeripheral {
                                   final double argb, final Optional<Double> size,
                                   final Optional<Boolean> vertical) {
         final Screen screen = ensureScreen();
-        if (screen == null || text == null || text.isEmpty()) {
+        // CC 的 Lua 字符串是字节串，getString() 常按 ISO-8859-1 交给 Java；
+        // 直接画会把 UTF-8 中文显示成“æŸ³å·ž”。这里还原成 UTF-8。
+        final String decoded = decodeCcText(text);
+        if (screen == null || decoded == null || decoded.isEmpty()) {
             return false;
         }
-        final Screen.TextOp op = new Screen.TextOp(x, y, text, color(argb),
+        final Screen.TextOp op = new Screen.TextOp(x, y, decoded, color(argb),
                 size.orElse(8.0), vertical.orElse(false));
         return append(screen, op);
     }
@@ -663,6 +676,57 @@ public final class ControlTerminalPeripheral implements IPeripheral {
      * Lua 的 0xFFRRGGBB 会以 double 传入（可能超过 {@link Integer#MAX_VALUE}）；
      * 这里截成 32 位。传 RGB 时由 {@link Screen#normalizeArgb(int)} 补 alpha。
      */
+    /**
+     * CC 的 Lua 字符串是字节串；Java API 常按 ISO-8859-1 转成 String。
+     * 若字符串全部落在 0–255，先按字节回收，再严格按 UTF-8 解码；
+     * 解出非 ASCII 才采用（ASCII/Latin-1 原样保留）。
+     */
+    private static String decodeCcText(final String value) {
+        if (value == null) {
+            return null;
+        }
+        boolean hasNonAscii = false;
+        for (int i = 0; i < value.length(); i++) {
+            if (value.charAt(i) > 0x7F) {
+                hasNonAscii = true;
+                break;
+            }
+        }
+        if (!hasNonAscii) {
+            return value;
+        }
+        // CC 的字节串可能被当成 ISO-8859-1，也可能被当成 Windows-1252
+        // （0x9F 会变成 U+0178 'Ÿ'；截图里的“æŸ³”就是这种）。
+        // 两种都尝试回收字节，再严格按 UTF-8 解码。
+        final String latin = tryDecodeUtf8(value, StandardCharsets.ISO_8859_1);
+        if (latin != null) {
+            return latin;
+        }
+        final String cp1252 = tryDecodeUtf8(value, Charset.forName("windows-1252"));
+        return cp1252 != null ? cp1252 : value;
+    }
+
+    private static String tryDecodeUtf8(final String value, final Charset charset) {
+        try {
+            final ByteBuffer raw = charset.newEncoder()
+                    .onMalformedInput(CodingErrorAction.REPORT)
+                    .onUnmappableCharacter(CodingErrorAction.REPORT)
+                    .encode(CharBuffer.wrap(value));
+            final String decoded = StandardCharsets.UTF_8.newDecoder()
+                    .onMalformedInput(CodingErrorAction.REPORT)
+                    .onUnmappableCharacter(CodingErrorAction.REPORT)
+                    .decode(raw).toString();
+            for (int i = 0; i < decoded.length(); i++) {
+                if (decoded.charAt(i) > 0x7F) {
+                    return decoded;
+                }
+            }
+            return null;
+        } catch (final CharacterCodingException e) {
+            return null;
+        }
+    }
+
     private static int color(final double value) {
         if (!Double.isFinite(value)) {
             return 0xFFFFFFFF;

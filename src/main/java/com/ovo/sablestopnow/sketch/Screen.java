@@ -28,7 +28,8 @@ public record Screen(int width, int height, int backgroundArgb, List<Op> ops) {
     public static final int DEFAULT_HEIGHT = 32;
     public static final int MAX_OPS = 1024;
     public static final int MAX_TEXT = 4096;
-    public static final int DEFAULT_BACKGROUND = 0xFF101018;
+    /** 默认透明：文字特征刚变成屏幕、CC 程序还没 clear 时，不应出现黑底。 */
+    public static final int DEFAULT_BACKGROUND = 0x00000000;
 
     public Screen {
         width = (int) clamp(width, MIN_SIZE, MAX_SIZE);
@@ -46,7 +47,7 @@ public record Screen(int width, int height, int backgroundArgb, List<Op> ops) {
         backgroundArgb = bg;
     }
 
-    /** 空白屏幕（默认深色背景）。 */
+    /** 空白屏幕（默认透明背景）。 */
     public static Screen blank() {
         return new Screen(64, DEFAULT_HEIGHT, DEFAULT_BACKGROUND, List.of());
     }

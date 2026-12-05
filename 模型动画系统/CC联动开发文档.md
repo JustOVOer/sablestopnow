@@ -218,12 +218,13 @@ screen: Screen?       -- 画布工作副本（NBT 持久化，防崩档丢失未
 **模式**：
 - `over`（或 `add` 的别名）：正常覆盖；
 - `sub`：**擦除**。因为不引入离屏 framebuffer，第一版擦除 = 用画布背景色
-  重绘该图元。屏幕背景默认 `0xFF101018`，且 `clear/setBackground` 的颜色
-  会自动补 alpha；因此 `sub` 在默认屏幕上能真正把文字盖成背景色。
+  重绘该图元。屏幕背景**默认透明**（0x00000000）；要擦除时先
+  `clear(0xFFFFFFFF)`/`clear(0xFF101018)` 给不透明背景，再使用 `sub`。
+  `clear(0)` 明确保持透明；非 0 的 `0xRRGGBB` 自动补 alpha。
 
 > 这是第一版明确的取舍：真正的逐像素离屏合成需要 framebuffer/纹理回读，
 > 会显著增加渲染复杂度和性能风险。`over + sub` 已能满足“文字上叠加/挖空”
-> 的常见用法。第一版不支持透明屏幕背景。
+> 的常见用法。默认透明；HUD 示例默认也透明，需要底板时显式 clear 深色。
 
 ### 4.4 文字排版
 
@@ -284,12 +285,14 @@ screen: {
 ### 5.2 绘制顺序
 
 1. 背景矩形（若 alpha > 0）；
-2. 按 `ops` 顺序逐条：
+2. 按 `ops` 顺序逐条，**每条图元在局部 z 上递增 0.00006 格**（朝向观察者）：
    - `rect/point/line` 画到 `POSITION_COLOR` 四边形批次；
    - `text` 用 `Font.drawInBatch` 画到字体批次；
    - 每画完一条立即 `endBatch()`，保证文字与图形**严格按追加顺序**叠加；
    - `sub` 图形用 `screen.backgroundArgb()` 作为颜色，覆盖为背景色。
-3. 正反两面各走一遍。
+   同平面共面 + 深度写会导致整块文字 z-fighting；tiny layer 偏移是文字同款
+   “平面上下错开”的屏幕内部版本。
+3. 正反两面各走一遍（两面本身也已有 ±0.012 法线偏移）。
 
 > 不能先画完所有图形再画所有文字：`sub` 需要在文字之后擦除，顺序必须保真。
 
@@ -571,3 +574,4 @@ hud.reset()
 | 2026-12-05 | v0.6 | HUD 根因：终端在 Sable plot 内时 `bindNearestScreen` 仍用 `logicalPose` 把文字 plot 坐标投到世界，距离巨大 ⇒ 永远绑不上屏幕。现在同时算 plot 直接距离和 world 投影距离取较小值；`getSize` 日志确认 `screen=none -> 0x0`，修复后应变成 `screen=xxxxxxxx` |
 | 2026-12-05 | v0.7 | ①文字不再有单独「编辑文字…」行，统一走特征「编辑」子行 → 左栏文字编辑器；②`bindScreen("screen_9")` 改为跨 body 按名字查找，找到后把终端 body 校正到文字所在结构；③`bindScreen/listScreens/listAnimations` 首次调用先 `ensureBody`，避免 body 还没绑就返回空 |
 | 2026-12-05 | v0.8 | 实测确认终端自动绑定 body `f3bf6593`，而文字 `screen_9` 在另一个 body `30bb0de4`；`bindNearestScreen` 之前只搜终端 body，所以 HUD 永远 `screen=none`。现在“最近屏幕”也跨 body 搜索，找到后把终端 body 校正到文字 body；`bindScreen("screen_9")` 同样跨 body 校正 |
+| 2026-12-05 | v0.9 | 截图确认两问题：①屏幕背景默认黑（程序未启动就黑底）→ 默认背景改透明，`clear(0)` 保持透明；②文字/图形同平面 z-fighting → 每条图元加 0.00006 格局部 z 层偏移；③中文变 `æŸ³` → 在 `drawText` 入口按 ISO-8859-1/Windows-1252 回收字节并严格 UTF-8 解码 |

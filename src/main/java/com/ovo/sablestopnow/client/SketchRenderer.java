@@ -2954,14 +2954,22 @@ public final class SketchRenderer {
         if (((bg >>> 24) & 0xFF) != 0) {
             screenRect(buf, base, 0.0f, 0.0f, (float) t.w(), (float) t.h(), bg);
         }
+        // 同一条屏幕上的背景/图形/文字之前都在 z=0，深度写 + LEQUAL 会互相
+        // z-fighting（截图里整块文字被切碎）。给每条图元一个极小的局部 +z：
+        // 局部 +z 在正面指向相机、背面也指向该面的相机，因此正反两面都安全。
+        // 每层 0.00006 格；HUD 约 20 条 → 0.0012 格，肉眼看不出，但足够分深度。
+        float layerZ = 0.0f;
         for (final com.ovo.sablestopnow.sketch.Screen.Op op : screen.ops()) {
+            layerZ += 0.00006f;
+            final org.joml.Matrix4f opBase =
+                    new org.joml.Matrix4f(base).translate(0.0f, 0.0f, layerZ);
             switch (op) {
                 case com.ovo.sablestopnow.sketch.Screen.TextOp tx -> {
                     if (tx.text().isEmpty()
                             || tx.x() >= screen.width() || tx.y() >= screen.height()) {
                         continue;
                     }
-                    drawScreenText(mc, buf, base, tx, pxU, pxV);
+                    drawScreenText(mc, buf, opBase, tx, pxU, pxV);
                 }
                 case com.ovo.sablestopnow.sketch.Screen.RectOp r -> {
                     final double x0 = Math.max(0.0, Math.min(r.x(), r.x() + r.w()));
@@ -2973,7 +2981,7 @@ public final class SketchRenderer {
                     }
                     final int colour = r.mode() == com.ovo.sablestopnow.sketch.Screen.Mode.SUB
                             ? bg : r.argb();
-                    screenRect(buf, base, (float) (x0 * pxU), (float) (y0 * pxV),
+                    screenRect(buf, opBase, (float) (x0 * pxU), (float) (y0 * pxV),
                             (float) (x1 * pxU), (float) (y1 * pxV), colour);
                 }
                 case com.ovo.sablestopnow.sketch.Screen.PointOp p -> {
@@ -2987,7 +2995,7 @@ public final class SketchRenderer {
                     }
                     final int colour = p.mode() == com.ovo.sablestopnow.sketch.Screen.Mode.SUB
                             ? bg : p.argb();
-                    screenRect(buf, base, (float) (x0 * pxU), (float) (y0 * pxV),
+                    screenRect(buf, opBase, (float) (x0 * pxU), (float) (y0 * pxV),
                             (float) (x1 * pxU), (float) (y1 * pxV), colour);
                 }
                 case com.ovo.sablestopnow.sketch.Screen.LineOp l -> {
@@ -3012,10 +3020,10 @@ public final class SketchRenderer {
                     final int colour = l.mode() == com.ovo.sablestopnow.sketch.Screen.Mode.SUB
                             ? bg : l.argb();
                     final VertexConsumer vc = buf.getBuffer(ModRenderTypes.SCREEN_QUADS);
-                    screenVertex(vc, base, lx1 + nx, ly1 + ny, colour);
-                    screenVertex(vc, base, lx1 - nx, ly1 - ny, colour);
-                    screenVertex(vc, base, lx2 - nx, ly2 - ny, colour);
-                    screenVertex(vc, base, lx2 + nx, ly2 + ny, colour);
+                    screenVertex(vc, opBase, lx1 + nx, ly1 + ny, colour);
+                    screenVertex(vc, opBase, lx1 - nx, ly1 - ny, colour);
+                    screenVertex(vc, opBase, lx2 - nx, ly2 - ny, colour);
+                    screenVertex(vc, opBase, lx2 + nx, ly2 + ny, colour);
                     buf.endBatch();
                 }
             }

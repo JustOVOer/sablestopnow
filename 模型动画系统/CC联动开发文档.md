@@ -566,3 +566,4 @@ hud.reset()
 | 2026-12-05 | v0.3 | 锁定 CC 1.120.2（1.122 要求 NeoForge 21.1.265+）；实现控制终端方块/外设、`Screen` NBT、画布渲染、颜色用 double 传入避免 Lua ARGB 溢出；无 CC 启动与 CC 检测均已验证 |
 | 2026-12-05 | v0.4 | 文字/动画左栏增加「CC 外设注册名」（默认 `screen_<n>` / `anim_<n>`，外设优先按该名查找）；控制终端在 Sable 子结构上时自动绑定所在 body；新增柳州公交19路车内报站 HUD Lua 测试示例（出发/到站/重置） |
 | 2026-12-05 | v0.5 | 修 HUD 无反应：绑定 body 后自动绑定最近文字屏幕；`getSize/flush` 增加诊断日志。修「编辑文字…」：右侧树入口改为复用左栏编辑器，不再调用旧 `TextNoteEditScreen` |
+| 2026-12-05 | v0.6 | HUD 根因：终端在 Sable plot 内时 `bindNearestScreen` 仍用 `logicalPose` 把文字 plot 坐标投到世界，距离巨大 ⇒ 永远绑不上屏幕。现在同时算 plot 直接距离和 world 投影距离取较小值；`getSize` 日志确认 `screen=none -> 0x0`，修复后应变成 `screen=xxxxxxxx` |

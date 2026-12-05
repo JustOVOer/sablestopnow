@@ -2880,22 +2880,35 @@ public final class SketchRenderer {
             final Vector3d nW = new Vector3d(uW).cross(vW).normalize();
             final Vec3 atCam = new Vec3(atW.x - cameraPos.x, atW.y - cameraPos.y,
                     atW.z - cameraPos.z);
-            final org.joml.Matrix4f m = new org.joml.Matrix4f(pose.pose())
-                    .translate((float) atCam.x, (float) atCam.y, (float) atCam.z)
-                    .mul(new org.joml.Matrix4f()
-                            .set((float) uW.x, (float) uW.y, (float) uW.z, 0.0f,
-                                    (float) -vW.x, (float) -vW.y, (float) -vW.z, 0.0f,
-                                    (float) -nW.x, (float) -nW.y, (float) -nW.z, 0.0f,
-                                    0.0f, 0.0f, 0.0f, 1.0f))
-                    .rotateZ((float) Math.toRadians(-t.rotationDeg()))
-                    .scale(0.022f * (float) Math.max(0.1, Math.min(8.0, t.scale())));
+            final org.joml.Matrix4f m = new org.joml.Matrix4f(pose.pose());
             final String[] lines = (t.text() == null ? "" : t.text()).split("\n", -1);
             final int colour = (t.argb() & 0xFFFFFF) | 0xFF000000;
+            final double radians = Math.toRadians(-t.rotationDeg());
+            final float textScale = 0.022f * (float) Math.max(0.1, Math.min(8.0, t.scale()));
+            // 必须在**世界/相机相对空间**里做法线偏移；不能对已经带 U/V/N
+            // 基向量的矩阵做 translate（那会把 nW 当成局部坐标再转一次，
+            // 两份文字都偏不到平面外 —— 用户实测“没有两层、仍被遮挡”）。
             for (final int side : new int[] {-1, 1}) {
+                final boolean back = side < 0;
+                final org.joml.Vector3d xAxis = back
+                        ? new org.joml.Vector3d(uW).negate() : new org.joml.Vector3d(uW);
+                final org.joml.Vector3d zAxis = back
+                        ? new org.joml.Vector3d(nW) : new org.joml.Vector3d(nW).negate();
+                final org.joml.Matrix4f orient = new org.joml.Matrix4f().set(
+                        (float) xAxis.x, (float) xAxis.y, (float) xAxis.z, 0.0f,
+                        (float) -vW.x, (float) -vW.y, (float) -vW.z, 0.0f,
+                        (float) zAxis.x, (float) zAxis.y, (float) zAxis.z, 0.0f,
+                        0.0f, 0.0f, 0.0f, 1.0f);
                 final org.joml.Matrix4f m2 = new org.joml.Matrix4f(m)
-                        .translate((float) (side * 0.012f * nW.x),
-                                (float) (side * 0.012f * nW.y),
-                                (float) (side * 0.012f * nW.z));
+                        .translate((float) (atCam.x + (back ? uW.x * t.w() : 0.0)
+                                        + side * 0.012 * nW.x),
+                                (float) (atCam.y + (back ? uW.y * t.w() : 0.0)
+                                        + side * 0.012 * nW.y),
+                                (float) (atCam.z + (back ? uW.z * t.w() : 0.0)
+                                        + side * 0.012 * nW.z))
+                        .mul(orient)
+                        .rotateZ((float) (back ? -radians : radians))
+                        .scale(textScale);
                 for (int li = 0; li < lines.length; li++) {
                     mc.font.drawInBatch(lines[li], 0, li * 9, colour, false, m2, buf,
                             net.minecraft.client.gui.Font.DisplayMode.NORMAL, 0, 0xF000F0);

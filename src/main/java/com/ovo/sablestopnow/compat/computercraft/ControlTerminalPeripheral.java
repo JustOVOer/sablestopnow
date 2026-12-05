@@ -497,6 +497,11 @@ public final class ControlTerminalPeripheral implements IPeripheral {
         if (level == null) {
             return false;
         }
+        // 先认“终端所在的子结构”，再退回到最近结构；避免 world 里最近结构误绑。
+        if (terminal.bindToContainingSubLevel(level)) {
+            onBindingChanged();
+            return true;
+        }
         final boolean ok = terminal.bindNearestBody(level);
         if (ok) {
             onBindingChanged();

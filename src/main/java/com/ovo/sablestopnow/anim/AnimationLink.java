@@ -69,9 +69,12 @@ public final class AnimationLink {
     @Nullable
     private static Method isListeningMethod;
     @Nullable
+    private static Method getLocationMethod;
+    @Nullable
     private static Field connectionsField;
     private static boolean reflected;
     private static boolean warned;
+    private static boolean warnedPoke;
 
     private static final Map<String, Object> COUPLES = new HashMap<>();
     /** key = 维度 + "|" + 动画 id（不同维度的同 id 不可能，但分开清理更稳）。 */
@@ -116,6 +119,7 @@ public final class AnimationLink {
             updateNetworkOfMethod = handlerClass.getMethod("updateNetworkOf",
                     LevelAccessor.class, linkableClass);
             isListeningMethod = linkableClass.getMethod("isListening");
+            getLocationMethod = linkableClass.getMethod("getLocation");
             try {
                 connectionsField = handlerClass.getDeclaredField("connections");
                 connectionsField.setAccessible(true);
@@ -334,18 +338,36 @@ public final class AnimationLink {
                                     continue;
                                 }
                                 boolean inRange = false;
+                                boolean listening = false;
+                                Object memberLoc = null;
+                                int memberStrength = -1;
                                 try {
                                     if (withinRangeMethod != null) {
                                         inRange = Boolean.TRUE.equals(
                                                 withinRangeMethod.invoke(null, out.proxy, member));
                                     }
+                                    if (isListeningMethod != null) {
+                                        listening = Boolean.TRUE.equals(
+                                                isListeningMethod.invoke(member));
+                                    }
+                                    if (getLocationMethod != null) {
+                                        memberLoc = getLocationMethod.invoke(member);
+                                    }
+                                    if (getStrength != null) {
+                                        final Object s = getStrength.invoke(member);
+                                        if (s instanceof Integer i) {
+                                            memberStrength = i;
+                                        }
+                                    }
                                 } catch (final Throwable ignored) {
                                     // 只是诊断
                                 }
                                 SablestopNow.LOGGER.info(
-                                        "[anim-link] member id={} class={} inRange={}",
+                                        "[anim-link] member id={} class={} inRange={} listening={} "
+                                                + "loc={} tx={}",
                                         animation.id().toString().substring(0, 8),
-                                        member.getClass().getName(), inRange);
+                                        member.getClass().getName(), inRange, listening,
+                                        memberLoc, memberStrength);
                             }
                         }
                         // Create 的 LinkBehaviour.setReceivedStrength 只在
@@ -361,8 +383,12 @@ public final class AnimationLink {
                                         && Boolean.TRUE.equals(isListeningMethod.invoke(member))) {
                                     updateNetworkOfMethod.invoke(handler, level, member);
                                 }
-                            } catch (final Throwable ignored) {
-                                // 单个接收端失败不影响其他
+                            } catch (final Throwable t) {
+                                if (!warnedPoke) {
+                                    warnedPoke = true;
+                                    SablestopNow.LOGGER.warn(
+                                            "[anim-link] receiver poke failed: {}", t.toString());
+                                }
                             }
                         }
                     }

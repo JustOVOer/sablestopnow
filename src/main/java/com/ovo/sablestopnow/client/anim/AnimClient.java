@@ -110,6 +110,11 @@ public final class AnimClient {
         return dragId;
     }
 
+    /** 拖拽抓取点所在分量（渲染轨迹时要用复合矩阵）。 */
+    public static int dragComponent() {
+        return dragComponent;
+    }
+
     // ================================================================
     // 每 tick：视线检测 / 拖拽推进
     // ================================================================
@@ -173,13 +178,6 @@ public final class AnimClient {
             if (missing || !any) {
                 continue;
             }
-            final Matrix4d m = animation.matrixAt(AnimationClientState.t(animation.id()));
-            final Matrix4d inv = AnimationMath.isIdentity(m, 1.0e-9)
-                    ? new Matrix4d() : new Matrix4d(m).invert();
-            // ⚠ 正常游玩时眼睛/视线是**世界坐标**，而 placed 几何与动画矩阵都在
-            // plot 局部空间（Sable 子结构绕原点几百万格）。必须先过 renderPose 的
-            // 逆变换回到 plot，再进动画的 M⁻¹；只做 M⁻¹ 在模型视图里碰巧能用
-            // （模型相机本身就在 plot 空间），进世界后永远打不中。
             final ClientSubLevel sub = BoxPick.sub(level, animation.body());
             if (sub == null || sub.renderPose() == null) {
                 continue;
@@ -187,22 +185,35 @@ public final class AnimClient {
             final Pose3dc pose = sub.renderPose();
             final Vec3 eyePlot = pose.transformPositionInverse(eye);
             final Vec3 dirPlot = pose.transformNormalInverse(look).normalize();
-            final Vector3d localEye = inv.transformPosition(
-                    new Vector3d(eyePlot.x, eyePlot.y, eyePlot.z));
-            final Vector3d localDir = inv.transformDirection(
-                    new Vector3d(dirPlot.x, dirPlot.y, dirPlot.z)).normalize();
-            final boolean[] allowed = new boolean[groups.componentCount()];
-            for (final int c : match) {
-                if (c >= 0 && c < allowed.length) {
-                    allowed[c] = rayAabb(localEye, localDir, groups.components().get(c).bbox(), reach);
-                }
-            }
             Active best = null;
-            for (final Solid.Placed p : placed) {
-                final Active hit = testPlaced(animation.id(), p, groups, allowed, localEye,
-                        localDir, reach);
-                if (hit != null && (best == null || hit.distance() < best.distance())) {
-                    best = hit;
+            // 每个分量用**复合矩阵**做命中：B 被上下两个动画同时影响时，
+            // 只按当前动画的 M⁻¹ 会把射线投到旧位置。
+            for (final int c : match) {
+                if (c < 0 || c >= groups.componentCount()) {
+                    continue;
+                }
+                final Matrix4d cm = AnimationRenderSource.componentMatrix(
+                        animation.body(), c, null, 0.0);
+                if (cm == null) {
+                    continue;
+                }
+                final Matrix4d inv = AnimationMath.isIdentity(cm, 1.0e-9)
+                        ? new Matrix4d() : new Matrix4d(cm).invert();
+                final Vector3d localEye = inv.transformPosition(
+                        new Vector3d(eyePlot.x, eyePlot.y, eyePlot.z));
+                final Vector3d localDir = inv.transformDirection(
+                        new Vector3d(dirPlot.x, dirPlot.y, dirPlot.z)).normalize();
+                if (!rayAabb(localEye, localDir, groups.components().get(c).bbox(), reach)) {
+                    continue;
+                }
+                final boolean[] allowed = new boolean[groups.componentCount()];
+                allowed[c] = true;
+                for (final Solid.Placed p : placed) {
+                    final Active hit = testPlaced(animation.id(), p, groups, allowed,
+                            localEye, localDir, reach);
+                    if (hit != null && (best == null || hit.distance() < best.distance())) {
+                        best = hit;
+                    }
                 }
             }
             if (best != null) {

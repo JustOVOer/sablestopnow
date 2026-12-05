@@ -148,4 +148,56 @@ public final class AnimationRenderSource implements AnimationRender.Source {
         }
         return n;
     }
+
+    /**
+     * 某个分量的**复合矩阵**（所有影响它的动画按 order 叠加）。
+     * 用于高亮/轨迹/幽灵：只拿当前动画自己的矩阵会落在错误位置
+     * （B 同时被上下两个动画影响时，会看到“原来的地方还有一个线框”）。
+     *
+     * @param overrideId 只把该动画替换成 overrideT（编辑/拖拽时用），其余动画用运行期 t
+     */
+    @Nullable
+    public static Matrix4d componentMatrix(final UUID body, final int component,
+                                           @Nullable final UUID overrideId,
+                                           final double overrideT) {
+        if (body == null || component < 0) {
+            return null;
+        }
+        final Minecraft mc = Minecraft.getInstance();
+        if (mc.level == null) {
+            return null;
+        }
+        final ModelGroups.Body groups = ModelGroups.cached(
+                SolidClientState.placedOfBody(mc.level, body));
+        if (component >= groups.componentCount()) {
+            return null;
+        }
+        Matrix4d out = null;
+        for (final Animation animation : AnimationClientState.ofBody(body)) {
+            if (!animation.valid() || animation.groups().isEmpty()) {
+                continue;
+            }
+            final int[] match = groups.match(animation.groups());
+            boolean hit = false;
+            boolean missing = false;
+            for (final int id : match) {
+                if (id < 0) {
+                    missing = true;
+                } else if (id == component) {
+                    hit = true;
+                }
+            }
+            if (missing || !hit) {
+                continue;
+            }
+            final boolean override = overrideId != null && overrideId.equals(animation.id());
+            final double t = override ? overrideT : AnimationClientState.t(animation.id());
+            if (t <= 1.0e-6) {
+                continue;
+            }
+            final Matrix4d m = animation.matrixAt(t);
+            out = out == null ? new Matrix4d(m) : new Matrix4d(m).mul(out);
+        }
+        return out;
+    }
 }

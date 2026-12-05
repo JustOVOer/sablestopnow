@@ -169,6 +169,63 @@ public final class AnimationClientState {
         return out;
     }
 
+    /**
+     * 文字应按**它所在连通分量**匹配动画，而不是按“源特征 id”。
+     * 同一个特征可能被拆成两个分量（A/B），按 featureIds 会把 A 上的文字
+     * 也挂到只含 B 的动画上。
+     */
+    @Nullable
+    public static org.joml.Matrix4d attachedMatrixForText(
+            final com.ovo.sablestopnow.sketch.Solid text) {
+        if (text == null || text.textShape() == null) {
+            return null;
+        }
+        final com.ovo.sablestopnow.sketch.Solid.Shape.Text shape = text.textShape();
+        final Minecraft mc = Minecraft.getInstance();
+        if (mc.level == null) {
+            return null;
+        }
+        final java.util.List<com.ovo.sablestopnow.sketch.Solid.Placed> placed =
+                com.ovo.sablestopnow.sketch.SolidClientState.placedOfBody(mc.level, text.body());
+        final ModelGroups.Body groups = ModelGroups.cached(placed);
+        long fingerprint = -1L;
+        final org.joml.Vector3d origin = new org.joml.Vector3d(
+                shape.ox(), shape.oy(), shape.oz());
+        for (final com.ovo.sablestopnow.sketch.Solid.Placed p : placed) {
+            if (p.solid() == null || shape.sourceSolid() == null
+                    || !p.solid().id().equals(shape.sourceSolid())) {
+                continue;
+            }
+            final int component = groups.componentOfPoint(p, origin);
+            if (component >= 0 && component < groups.componentCount()) {
+                fingerprint = groups.components().get(component).fingerprint();
+                break;
+            }
+        }
+        if (fingerprint == -1L) {
+            return null;
+        }
+        org.joml.Matrix4d out = null;
+        for (final Animation animation : current()) {
+            if (!animation.valid()) {
+                continue;
+            }
+            boolean contains = false;
+            for (final AnimGroupRef ref : animation.groups()) {
+                if (ref.fingerprint() == fingerprint) {
+                    contains = true;
+                    break;
+                }
+            }
+            if (!contains) {
+                continue;
+            }
+            final org.joml.Matrix4d m = animation.matrixAt(t(animation.id()));
+            out = out == null ? m : new org.joml.Matrix4d(m).mul(out);
+        }
+        return out;
+    }
+
     /** 渲染用的平滑 t。 */    public static double t(final UUID id) {
         final Minecraft mc = Minecraft.getInstance();
         if (mc.level == null) {

@@ -2854,10 +2854,14 @@ public final class SketchRenderer {
                 continue;
             }
             final Pose3dc rp = sub.renderPose();
+            // 先按文字所在**连通分量**匹配；旧 attachedTexts 可能把同一特征
+            // 的 A/B 两个分量混在一起（只含 B 的动画会错误地带动 A 上的文字）。
             org.joml.Matrix4d anim =
-                    com.ovo.sablestopnow.anim.AnimationClientState.attachedMatrix(solid.id(), false);
+                    com.ovo.sablestopnow.anim.AnimationClientState.attachedMatrixForText(solid);
+            if (anim == null) {
+                anim = com.ovo.sablestopnow.anim.AnimationClientState.attachedMatrix(solid.id(), false);
+            }
             if (anim == null && t.sourceSolid() != null) {
-                // 文字在动画提交之后才创建：按源特征动态匹配。
                 anim = com.ovo.sablestopnow.anim.AnimationClientState
                         .attachedMatrixForFeature(t.sourceSolid());
             }

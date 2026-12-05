@@ -82,7 +82,7 @@ public final class AnimRenderer {
             }
             if (AnimClient.dragging() && AnimClient.dragId() != null) {
                 drew |= drawDragTrajectory(vc, ps, cam, level, AnimClient.dragId(),
-                        AnimClient.dragGrab());
+                        AnimClient.dragComponent(), AnimClient.dragGrab());
             }
         }
         if (drew) {
@@ -104,7 +104,12 @@ public final class AnimRenderer {
             return false;
         }
         final Pose3dc pose = sub.renderPose();
-        final Matrix4d m = animation.matrixAt(AnimationClientState.t(animationId));
+        final Matrix4d m = AnimationRenderSource.componentMatrix(
+                animation.body(), component, animationId,
+                AnimationClientState.t(animationId));
+        if (m == null) {
+            return false;
+        }
         final ModelGroups.Body groups = ModelGroups.cached(
                 SolidClientState.placedOfBody(level, animation.body()));
         for (final Solid.Placed placed : SolidClientState.placedOfBody(level, animation.body())) {
@@ -130,7 +135,8 @@ public final class AnimRenderer {
 
     private static boolean drawDragTrajectory(final VertexConsumer vc, final PoseStack.Pose ps,
                                               final Vec3 cam, final Level level,
-                                              final UUID animationId, final Vector3d grab) {
+                                              final UUID animationId, final int component,
+                                              final Vector3d grab) {
         if (grab == null) {
             return false;
         }
@@ -146,16 +152,26 @@ public final class AnimRenderer {
         Vec3 previous = null;
         for (int i = 0; i <= 32; i++) {
             final double t = i / 32.0;
+            final Matrix4d m = AnimationRenderSource.componentMatrix(
+                    animation.body(), component, animationId, t);
+            if (m == null) {
+                continue;
+            }
             final Vec3 p = world(cam, pose,
-                    animation.matrixAt(t).transformPosition(new Vector3d(grab)));
+                    m.transformPosition(new Vector3d(grab)));
             if (previous != null) {
                 line(vc, ps, previous, p, 1.0f, 1.0f, 1.0f, 170);
             }
             previous = p;
         }
+        final Matrix4d currentM = AnimationRenderSource.componentMatrix(
+                animation.body(), component, animationId,
+                AnimationClientState.t(animationId));
+        if (currentM == null) {
+            return true;
+        }
         final Vec3 current = world(cam, pose,
-                animation.matrixAt(AnimationClientState.t(animationId))
-                        .transformPosition(new Vector3d(grab)));
+                currentM.transformPosition(new Vector3d(grab)));
         final double d = 0.06;
         line(vc, ps, current.add(-d, 0, 0), current.add(d, 0, 0), 1.0f, 1.0f, 0.2f, 255);
         line(vc, ps, current.add(0, -d, 0), current.add(0, d, 0), 1.0f, 1.0f, 0.2f, 255);

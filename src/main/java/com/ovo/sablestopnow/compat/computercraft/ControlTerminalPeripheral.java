@@ -368,8 +368,8 @@ public final class ControlTerminalPeripheral implements IPeripheral {
         if (screen == null) {
             return false;
         }
-        terminal.setScreen(screen.cleared(color(
-                argb.orElse((double) Screen.DEFAULT_BACKGROUND))));
+        terminal.setScreen(screen.cleared(Screen.normalizeArgb(color(
+                argb.orElse((double) Screen.DEFAULT_BACKGROUND)))));
         return true;
     }
 
@@ -379,7 +379,7 @@ public final class ControlTerminalPeripheral implements IPeripheral {
         if (screen == null) {
             return false;
         }
-        terminal.setScreen(screen.withBackground(color(argb)));
+        terminal.setScreen(screen.withBackground(Screen.normalizeArgb(color(argb))));
         return true;
     }
 

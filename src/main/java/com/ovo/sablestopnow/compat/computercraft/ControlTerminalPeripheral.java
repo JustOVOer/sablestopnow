@@ -149,7 +149,7 @@ public final class ControlTerminalPeripheral implements IPeripheral {
     public final List<Map<String, Object>> listScreens() {
         final ServerLevel level = terminal.serverLevel();
         final List<Map<String, Object>> out = new ArrayList<>();
-        if (level == null || terminal.body() == null) {
+        if (level == null || !ensureBody()) {
             return out;
         }
         final UUID body = terminal.body();
@@ -180,7 +180,7 @@ public final class ControlTerminalPeripheral implements IPeripheral {
     @LuaFunction(mainThread = true)
     public final boolean bindScreen(final String idNearestOrIndex) {
         final ServerLevel level = terminal.serverLevel();
-        if (level == null || terminal.body() == null) {
+        if (level == null || !ensureBody()) {
             return false;
         }
         if (idNearestOrIndex != null && "nearest".equalsIgnoreCase(idNearestOrIndex.trim())) {
@@ -198,6 +198,10 @@ public final class ControlTerminalPeripheral implements IPeripheral {
             id = screenIdByName(level, idNearestOrIndex);
         }
         if (id == null || !terminal.bindScreen(id)) {
+            com.ovo.sablestopnow.SablestopNow.LOGGER.info(
+                    "[terminal] bind screen failed key={} body={} resolved={}",
+                    idNearestOrIndex, terminal.shortBody(),
+                    id == null ? "none" : id.toString().substring(0, 8));
             return false;
         }
         onBindingChanged();
@@ -217,7 +221,7 @@ public final class ControlTerminalPeripheral implements IPeripheral {
     public final List<Map<String, Object>> listAnimations() {
         final ServerLevel level = terminal.serverLevel();
         final List<Map<String, Object>> out = new ArrayList<>();
-        if (level == null || terminal.body() == null) {
+        if (level == null || !ensureBody()) {
             return out;
         }
         for (final Animation animation : AnimationData.get(level).ofBody(terminal.body())) {
@@ -552,7 +556,7 @@ public final class ControlTerminalPeripheral implements IPeripheral {
     @Nullable
     private Animation resolveAnimation(final String idOrName) {
         final ServerLevel level = terminal.serverLevel();
-        if (level == null || terminal.body() == null || idOrName == null) {
+        if (level == null || idOrName == null || !ensureBody()) {
             return null;
         }
         final AnimationData data = AnimationData.get(level);

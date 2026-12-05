@@ -1373,12 +1373,7 @@ public final class ModelUi {
                 ModelForceUi.select(point.id());
                 return;
             } else if (item.data instanceof com.ovo.sablestopnow.sketch.Solid treeSolid
-                    && (item.key.startsWith("feat:") || item.key.startsWith("texture:")
-                            || item.key.startsWith("textedit:"))) {
-                  if (item.key.startsWith("textedit:")) {
-                      openTextEditor(treeSolid);
-                      return;
-                  }
+                    && (item.key.startsWith("feat:") || item.key.startsWith("texture:"))) {
                   // ★ 顺序调整/删除：**必须像 texture: 一样在这里判** ✓
                   //   （之前写成外层 else-if，先被"实体"分支吃掉 ⇒ 永远轮不到 ⇒ 点了没反应）
                   if (item.key.startsWith("feat:")) {
@@ -4408,6 +4403,11 @@ public final class ModelUi {
         }
         // ★ 树上“编辑”子行：把该特征的全部参数预填进左栏，并进入**原地更新**模式 ✓
         if ("edit".equals(action)) {
+            // 文字特征没有几何参数，统一走左栏文字编辑器（内容/颜色/缩放/旋转/CC 名）。
+            if (solid.textShape() != null) {
+                openTextEditor(solid);
+                return;
+            }
             beginFeatureEdit(solid);
             return;
         }
@@ -5365,13 +5365,8 @@ public final class ModelUi {
                     .label(Component.translatable("model.texture.open"));
             texRow.data = solid;
             row.child(texRow);
-            if (solid.textShape() != null) {
-                final TreeView.TreeItem textRow = new TreeView.TreeItem(
-                        "textedit:" + bodyId + ":" + solid.id())
-                        .label(Component.translatable("model.text.edit"));
-                textRow.data = solid;
-                row.child(textRow);
-            }
+            // 文字特征不再单独挂「编辑文字…」子行：统一使用上面的“编辑”子行，
+            // 在 featureAction("edit") 里分流到左栏文字编辑器。
             // 被吸收的草图：展开这个特征才看得到
             for (final UUID sketchId : grouping.absorbed()
                     .getOrDefault(solid.id(), java.util.List.of())) {

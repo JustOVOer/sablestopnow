@@ -68,11 +68,10 @@ public record Animation(
     /** 进度 {@code t}（0=状态1，1=状态2，已过曲线）对应的 plot 局部矩阵。 */
     public Matrix4d matrixAt(final double t) {
         final double u = Double.isFinite(t) ? t : 0.0;
-        // 坐标系是**参照系**：只改变局部旋转/平移的作用轴与旋转中心，
-        // 局部变换为 0 时物体必须留在状态1（点面对齐不能推动物体）。
-        final double[] fEff = AnimationMath.frameWithRotation(frame, frx, fry, frz, u);
-        // ftx/fty/ftz 只是**参照坐标系的原点**（给 gizmo 看），不参与动画计算。
-        return AnimationMath.stateMatrix(px, py, pz,
+        // 坐标系是**静态参照系**（不随动画插值）：全程用旋转/平移后的坐标系，
+        // 但局部旋转/平移/缩放为 0 时状态1 不能动。
+        final double[] fEff = AnimationMath.frameWithRotation(frame, frx, fry, frz, 1.0);
+        return AnimationMath.stateMatrix(px + ftx, py + fty, pz + ftz,
                 fEff, rx, ry, rz, tx, ty, tz, sx, sy, sz, u);
     }
 

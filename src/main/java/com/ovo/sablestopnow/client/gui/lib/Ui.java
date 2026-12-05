@@ -102,6 +102,15 @@ public final class Ui {
         return LAYERS;
     }
 
+    /** 把当前正在编辑的文本框内容立刻提交（“完成”按钮前调用）。 */
+    public static void commitPendingText() {
+        for (final UiLayer layer : LAYERS) {
+            if (layer.visible && layer.root.focused instanceof TextField field) {
+                field.commitNow();
+            }
+        }
+    }
+
     public static boolean anyOpen() {
         for (final UiLayer layer : LAYERS) {
             if (layer.visible) {

@@ -10,6 +10,7 @@ import net.minecraft.world.item.Item;
 import net.minecraft.world.item.ItemStack;
 import net.minecraft.world.level.LevelAccessor;
 import org.jetbrains.annotations.Nullable;
+import org.joml.Vector3d;
 
 import java.lang.reflect.Field;
 import java.lang.reflect.InvocationHandler;
@@ -218,7 +219,8 @@ public final class AnimationLink {
     private static final class Handler implements InvocationHandler {
         private final UUID animationId;
         private final Object couple;
-        private final BlockPos location;
+        /** 世界坐标，随结构移动每 tick 刷新；Sable 的范围判定按世界距离。 */
+        volatile BlockPos location;
         volatile int strength;
         volatile boolean alive = true;
 
@@ -288,6 +290,7 @@ public final class AnimationLink {
                         animation.channelName(), out.handler.location);
             }
             out.strength = runtime.output();
+            out.handler.location = worldLocation(level, animation);
             if (out.lastSent != out.strength) {
                 SablestopNow.LOGGER.info(
                         "[anim-link] out id={} strength={} (last={})",
@@ -328,11 +331,27 @@ public final class AnimationLink {
         if (linkableClass == null || couple == null) {
             return null;
         }
-        final Handler h = new Handler(animation.id(), couple,
-                BlockPos.containing(animation.px(), animation.py(), animation.pz()));
+        final Handler h = new Handler(animation.id(), couple, worldLocation(level, animation));
         final Object proxy = Proxy.newProxyInstance(linkableClass.getClassLoader(),
                 new Class<?>[] {linkableClass}, h);
         return new Output(animation.id(), couple, proxy, h);
+    }
+
+    /**
+     * Create 的范围判定最终比的是**世界坐标**。动画枢轴是 plot 局部坐标，
+     * 直接把它交给 Create 会离接收器几百万格，永远不成立；这里先过 Sable
+     * 的 logicalPose 换成世界坐标。结构移动后每 tick 再刷新一次。
+     */
+    private static BlockPos worldLocation(final ServerLevel level, final Animation animation) {
+        final Vector3d local = new Vector3d(animation.px(), animation.py(), animation.pz());
+        final var sub = AnimationService.bodyOf(level, animation.body());
+        if (sub != null && sub.logicalPose() != null) {
+            final Vector3d world = sub.logicalPose().transformPosition(local, new Vector3d());
+            if (Double.isFinite(world.x) && Double.isFinite(world.y) && Double.isFinite(world.z)) {
+                return BlockPos.containing(world.x, world.y, world.z);
+            }
+        }
+        return BlockPos.containing(local.x, local.y, local.z);
     }
 
     private static void remove(final ServerLevel level, final Output out) {

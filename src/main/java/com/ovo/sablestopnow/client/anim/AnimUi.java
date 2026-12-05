@@ -300,6 +300,8 @@ public final class AnimUi {
 
     /** 底部「完成」。 */
     public static void commit() {
+        // 点“完成”时焦点可能还在数值框里；先提交编辑框，否则读到的是旧值。
+        com.ovo.sablestopnow.client.gui.lib.Ui.commitPendingText();
         ensureGroups();
         if (body == null) {
             ModelMode.prompt("model.anim.no_body");
@@ -738,15 +740,14 @@ public final class AnimUi {
         return AnimationMath.bezierEase(previewT, bx1, by1, bx2, by2);
     }
 
-    /** gizmo 当前应显示的坐标系朝向（含“坐标系相对全局”的旋转，随预览 u）。 */
+    /** gizmo 当前应显示的坐标系朝向（坐标系是静态参照，不随预览变化）。 */
     public static double[] gizmoFrame() {
-        return AnimationMath.frameWithRotation(frame, frx, fry, frz, previewEased());
+        return AnimationMath.frameWithRotation(frame, frx, fry, frz, 1.0);
     }
 
-    /** gizmo 原点：枢轴 + 坐标系平移×u。 */
+    /** gizmo 原点：枢轴 + 坐标系平移（静态，不随预览变化）。 */
     public static double[] gizmoOrigin() {
-        final double u = previewEased();
-        return new double[] {pivotX + ftx * u, pivotY + fty * u, pivotZ + ftz * u};
+        return new double[] {pivotX + ftx, pivotY + fty, pivotZ + ftz};
     }
 
     /** 预览进度（0=状态1，1=状态2）。 */
@@ -781,9 +782,9 @@ public final class AnimUi {
      * 局部旋转/平移为 0 时物体不会被坐标系自身推走。
      */
     private static Matrix4d buildMatrix(final double u) {
-        final double[] fEff = AnimationMath.frameWithRotation(frame, frx, fry, frz, u);
-        // ft 只在 gizmo 原点体现；动画计算全程用原枢轴 + 旋转后的坐标系。
-        return AnimationMath.stateMatrix(pivotX, pivotY, pivotZ,
+        // 坐标系是静态参照系：朝向/原点不随 u 插值；局部变换才插值。
+        final double[] fEff = AnimationMath.frameWithRotation(frame, frx, fry, frz, 1.0);
+        return AnimationMath.stateMatrix(pivotX + ftx, pivotY + fty, pivotZ + ftz,
                 fEff,
                 rx, ry, rz, tx, ty, tz, sx, sy, sz, u);
     }

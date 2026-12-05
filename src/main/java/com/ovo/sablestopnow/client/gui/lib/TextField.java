@@ -201,7 +201,7 @@ public class TextField extends Widget {
         commitValue(value == null ? "" : value, false);
     }
 
-    /** 结束编辑；{@code commit} 为真且内容有变化时提交。 */
+    /** 结束编辑；{@code commit} 为真时提交当前 draft（即使它等于 Prop 投影）。 */
     public void endEdit(final boolean commit) {
         if (!editing) {
             return;
@@ -209,14 +209,16 @@ public class TextField extends Widget {
         final String committed = draft;
         editing = false;
         anchor = -1;
-        if (commit && !committed.equals(canonical())) {
+        if (commit) {
             commitValue(committed, true);
         }
     }
 
-    /** 立即提交当前文本。 */
+    /** 立即提交当前文本（编辑中的 draft 优先；即使与 Prop 相等也通知一次）。 */
     public void commitNow() {
-        commitValue(text(), true);
+        final String value = editing ? draft : text();
+        endEdit(false);
+        commitValue(value, true);
     }
 
     /** 走命令写值 + 发提交通知。 */

@@ -91,6 +91,11 @@ public class ControlTerminalBlockEntity extends BlockEntity {
         setChanged();
         SablestopNow.LOGGER.info("[terminal] bind body={} at {}",
                 shortId(body), worldPosition);
+        // body 绑好后顺手绑定最近屏幕；没有文字特征时静默等待，
+        // tick / 第一次 getSize 会继续重试。
+        if (level instanceof final ServerLevel serverLevel) {
+            bindNearestScreen(serverLevel);
+        }
     }
 
     /** 绑定一个文字特征并把它变成屏幕；已有画布则沿用。 */

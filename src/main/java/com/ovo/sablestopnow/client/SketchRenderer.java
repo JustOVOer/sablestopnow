@@ -2889,6 +2889,7 @@ public final class SketchRenderer {
             final int colour = (t.argb() & 0xFFFFFF) | 0xFF000000;
             final double radians = Math.toRadians(-t.rotationDeg());
             final float textScale = 0.022f * (float) Math.max(0.1, Math.min(8.0, t.scale()));
+            final com.ovo.sablestopnow.sketch.Screen screen = t.screen();
             // 必须在**世界/相机相对空间**里做法线偏移；不能对已经带 U/V/N
             // 基向量的矩阵做 translate（那会把 nW 当成局部坐标再转一次，
             // 两份文字都偏不到平面外 —— 用户实测“没有两层、仍被遮挡”）。
@@ -2911,10 +2912,17 @@ public final class SketchRenderer {
                                 (float) (atCam.z + (back ? uW.z * t.w() : 0.0)
                                         + side * 0.012 * nW.z))
                         .mul(orient)
-                        .rotateZ((float) (back ? -radians : radians))
-                        .scale(textScale);
+                        .rotateZ((float) (back ? -radians : radians));
+                if (screen != null) {
+                    // 自绘画布：背景 + 图元。每条图元立即 endBatch，保证
+                    // 文字与图形的追加顺序就是最终叠加顺序（sub 才能擦到文字）。
+                    // 注意这里不能乘旧文字 textScale：画布坐标已经是世界单位。
+                    drawScreenOps(mc, buf, m2, t, screen);
+                    continue;
+                }
+                final org.joml.Matrix4f textM = new org.joml.Matrix4f(m2).scale(textScale);
                 for (int li = 0; li < lines.length; li++) {
-                    mc.font.drawInBatch(lines[li], 0, li * 9, colour, false, m2, buf,
+                    mc.font.drawInBatch(lines[li], 0, li * 9, colour, false, textM, buf,
                             net.minecraft.client.gui.Font.DisplayMode.NORMAL, 0, 0xF000F0);
                 }
             }
@@ -2922,6 +2930,157 @@ public final class SketchRenderer {
         }
         buf.endBatch();
         return drawn;
+    }
+
+    /**
+     * 画一块自绘画布（CC 屏幕）。
+     *
+     * <p>坐标全部在屏幕局部单位：左上角 (0,0)，x 向右、y 向下，
+     * 宽度 = {@code t.w()}、高度 = {@code t.h()}。虚拟像素按
+     * {@code screen.width()/height()} 等比映射。
+     *
+     * <p>每画一条图元就 {@code endBatch()} 一次：文字走字体批次、图形走
+     * {@link ModRenderTypes#SCREEN_QUADS}，只有立即提交才能保证“后画的图元
+     * 真的盖住/擦掉先画的文字”。图元数量上限 1024，第一版可以接受。
+     */
+    private static void drawScreenOps(final Minecraft mc,
+                                      final MultiBufferSource.BufferSource buf,
+                                      final org.joml.Matrix4f base,
+                                      final Solid.Shape.Text t,
+                                      final com.ovo.sablestopnow.sketch.Screen screen) {
+        final float pxU = (float) (t.w() / Math.max(1, screen.width()));
+        final float pxV = (float) (t.h() / Math.max(1, screen.height()));
+        final int bg = screen.backgroundArgb();
+        if (((bg >>> 24) & 0xFF) != 0) {
+            screenRect(buf, base, 0.0f, 0.0f, (float) t.w(), (float) t.h(), bg);
+        }
+        for (final com.ovo.sablestopnow.sketch.Screen.Op op : screen.ops()) {
+            switch (op) {
+                case com.ovo.sablestopnow.sketch.Screen.TextOp tx -> {
+                    if (tx.text().isEmpty()
+                            || tx.x() >= screen.width() || tx.y() >= screen.height()) {
+                        continue;
+                    }
+                    drawScreenText(mc, buf, base, tx, pxU, pxV);
+                }
+                case com.ovo.sablestopnow.sketch.Screen.RectOp r -> {
+                    final double x0 = Math.max(0.0, Math.min(r.x(), r.x() + r.w()));
+                    final double y0 = Math.max(0.0, Math.min(r.y(), r.y() + r.h()));
+                    final double x1 = Math.min(screen.width(), Math.max(r.x(), r.x() + r.w()));
+                    final double y1 = Math.min(screen.height(), Math.max(r.y(), r.y() + r.h()));
+                    if (x1 <= x0 || y1 <= y0) {
+                        continue;
+                    }
+                    final int colour = r.mode() == com.ovo.sablestopnow.sketch.Screen.Mode.SUB
+                            ? bg : r.argb();
+                    screenRect(buf, base, (float) (x0 * pxU), (float) (y0 * pxV),
+                            (float) (x1 * pxU), (float) (y1 * pxV), colour);
+                }
+                case com.ovo.sablestopnow.sketch.Screen.PointOp p -> {
+                    final double half = Math.max(0.5, p.size()) * 0.5;
+                    final double x0 = Math.max(0.0, p.x() - half);
+                    final double y0 = Math.max(0.0, p.y() - half);
+                    final double x1 = Math.min(screen.width(), p.x() + half);
+                    final double y1 = Math.min(screen.height(), p.y() + half);
+                    if (x1 <= x0 || y1 <= y0) {
+                        continue;
+                    }
+                    final int colour = p.mode() == com.ovo.sablestopnow.sketch.Screen.Mode.SUB
+                            ? bg : p.argb();
+                    screenRect(buf, base, (float) (x0 * pxU), (float) (y0 * pxV),
+                            (float) (x1 * pxU), (float) (y1 * pxV), colour);
+                }
+                case com.ovo.sablestopnow.sketch.Screen.LineOp l -> {
+                    final double x1 = Math.max(0.0, Math.min(screen.width(), l.x1()));
+                    final double y1 = Math.max(0.0, Math.min(screen.height(), l.y1()));
+                    final double x2 = Math.max(0.0, Math.min(screen.width(), l.x2()));
+                    final double y2 = Math.max(0.0, Math.min(screen.height(), l.y2()));
+                    final float lx1 = (float) (x1 * pxU);
+                    final float ly1 = (float) (y1 * pxV);
+                    final float lx2 = (float) (x2 * pxU);
+                    final float ly2 = (float) (y2 * pxV);
+                    final float dx = lx2 - lx1;
+                    final float dy = ly2 - ly1;
+                    final float len = (float) Math.sqrt(dx * dx + dy * dy);
+                    if (len < 1.0e-6f) {
+                        continue;
+                    }
+                    final float half = (float) (Math.max(0.5, l.thickness()) * 0.5
+                            * Math.min(pxU, pxV));
+                    final float nx = -dy / len * half;
+                    final float ny = dx / len * half;
+                    final int colour = l.mode() == com.ovo.sablestopnow.sketch.Screen.Mode.SUB
+                            ? bg : l.argb();
+                    final VertexConsumer vc = buf.getBuffer(ModRenderTypes.SCREEN_QUADS);
+                    screenVertex(vc, base, lx1 + nx, ly1 + ny, colour);
+                    screenVertex(vc, base, lx1 - nx, ly1 - ny, colour);
+                    screenVertex(vc, base, lx2 - nx, ly2 - ny, colour);
+                    screenVertex(vc, base, lx2 + nx, ly2 + ny, colour);
+                    buf.endBatch();
+                }
+            }
+        }
+    }
+
+    private static void drawScreenText(final Minecraft mc,
+                                       final MultiBufferSource.BufferSource buf,
+                                       final org.joml.Matrix4f base,
+                                       final com.ovo.sablestopnow.sketch.Screen.TextOp tx,
+                                       final float pxU, final float pxV) {
+        final float scale = (float) (tx.size() / 9.0 * pxV);
+        if (!(scale > 1.0e-6f) || !Float.isFinite(scale)) {
+            return;
+        }
+        final float x = (float) (tx.x() * pxU);
+        final float y = (float) (tx.y() * pxV);
+        final float line = (float) (tx.size() * pxV);
+        final int colour = tx.argb();
+        if (tx.vertical()) {
+            int i = 0;
+            for (int cp : tx.text().codePoints().toArray()) {
+                if (i > 256) {
+                    break;
+                }
+                final org.joml.Matrix4f m = new org.joml.Matrix4f(base)
+                        .translate(x, y + i * line, 0.0f)
+                        .scale(scale);
+                mc.font.drawInBatch(new String(Character.toChars(cp)), 0.0f, 0.0f,
+                        colour, false, m, buf,
+                        net.minecraft.client.gui.Font.DisplayMode.NORMAL, 0, 0xF000F0);
+                buf.endBatch();
+                i++;
+            }
+            return;
+        }
+        final String[] lines = tx.text().split("\n", -1);
+        for (int li = 0; li < lines.length; li++) {
+            if (lines[li].isEmpty()) {
+                continue;
+            }
+            final org.joml.Matrix4f m = new org.joml.Matrix4f(base)
+                    .translate(x, y + li * line, 0.0f)
+                    .scale(scale);
+            mc.font.drawInBatch(lines[li], 0.0f, 0.0f, colour, false, m, buf,
+                    net.minecraft.client.gui.Font.DisplayMode.NORMAL, 0, 0xF000F0);
+            buf.endBatch();
+        }
+    }
+
+    private static void screenRect(final MultiBufferSource.BufferSource buf,
+                                    final org.joml.Matrix4f base,
+                                    final float x0, final float y0,
+                                    final float x1, final float y1, final int argb) {
+        final VertexConsumer vc = buf.getBuffer(ModRenderTypes.SCREEN_QUADS);
+        screenVertex(vc, base, x0, y0, argb);
+        screenVertex(vc, base, x0, y1, argb);
+        screenVertex(vc, base, x1, y1, argb);
+        screenVertex(vc, base, x1, y0, argb);
+        buf.endBatch();
+    }
+
+    private static void screenVertex(final VertexConsumer vc, final org.joml.Matrix4f m,
+                                     final float x, final float y, final int argb) {
+        vc.addVertex(m, x, y, 0.0f).setColor(argb);
     }
 
     /** 高亮一个基准面特征（橙色方框）✓ */

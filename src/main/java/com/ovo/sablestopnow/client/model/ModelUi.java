@@ -4030,7 +4030,7 @@ public final class ModelUi {
                         t.ox(), t.oy(), t.oz(), t.nx(), t.ny(), t.nz(),
                         t.ux(), t.uy(), t.uz(), t.w(), t.h(),
                         textDraft, textArgb, textScale, textRotation,
-                        t.sourceSolid(), t.sourceFace());
+                        t.sourceSolid(), t.sourceFace(), t.screen());
         final com.ovo.sablestopnow.sketch.Solid next = textEditingSolid.withShape(updated);
         com.ovo.sablestopnow.network.SolidNetworking.sendSave(next);
         textEditingSolid = next;
@@ -4129,7 +4129,7 @@ public final class ModelUi {
                                         t.ox(), t.oy(), t.oz(), t.nx(), t.ny(), t.nz(),
                                         t.ux(), t.uy(), t.uz(), t.w(), t.h(),
                                         text, argb, scale, rotationDeg,
-                                        t.sourceSolid(), t.sourceFace());
+                                        t.sourceSolid(), t.sourceFace(), t.screen());
                         com.ovo.sablestopnow.network.SolidNetworking.sendSave(
                                 new com.ovo.sablestopnow.sketch.Solid(solid.id(), solid.body(),
                                         solid.sketchId(), solid.index(), updated,

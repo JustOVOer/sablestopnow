@@ -52,6 +52,11 @@ public class SablestopNow {
         com.ovo.sablestopnow.network.TriggerNetworking.init();
         // 模型动画：数据/状态机/同步（渲染与 UI 在后续阶段接入）
         com.ovo.sablestopnow.anim.AnimationNetworking.init();
+        // 控制终端：方块/画布始终注册；CC 外设能力只在装了 CC 时注册。
+        com.ovo.sablestopnow.terminal.ModTerminal.register(modEventBus);
+        if (net.neoforged.fml.ModList.get().isLoaded("computercraft")) {
+            com.ovo.sablestopnow.compat.computercraft.CCIntegration.register(modEventBus);
+        }
         // 体素碰撞体实验的触发包（验证类功能，挂在 debug 标签页下）
         com.ovo.sablestopnow.network.VoxelColliderTestNetworking.init();
         // 模组列表里的“配置”按钮 → 本模组的自定义设置界面（仅客户端）

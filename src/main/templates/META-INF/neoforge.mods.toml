@@ -25,6 +25,14 @@ versionRange = "${minecraft_version_range}"
 ordering = "NONE"
 side = "BOTH"
 
+# ComputerCraft 是可选联动：没有它时本模组正常启动，只是不注册外设能力。
+[[dependencies.${mod_id}]]
+modId = "computercraft"
+type = "optional"
+versionRange = "[1.120.2,)"
+ordering = "AFTER"
+side = "BOTH"
+
 [[mixins]]
 config = "sablestopnow.mixins.json"
 #  正交相机（草图编辑时自动开正交，SolidWorks 式体验）

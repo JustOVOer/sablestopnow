@@ -263,6 +263,10 @@ public class SolidData extends SavedData {
                       entry.put("srcSolid", NbtUtils.createUUID(t.sourceSolid()));
                   }
                   entry.putInt("srcFace", t.sourceFace());
+                  // 自绘画布：缺失 = 旧文字，保持原渲染
+                  if (t.screen() != null) {
+                      entry.put("screen", t.screen().save());
+                  }
               }
               case Solid.Shape.Fillet f -> {
                   // ★ item 8：圆角特征 ✓（半径 + 每条棱的源实体与两个端点）
@@ -509,7 +513,9 @@ public class SolidData extends SavedData {
                           entry.getDouble("scale"), entry.getDouble("rot"),
                           entry.contains("srcSolid")
                                   ? NbtUtils.loadUUID(entry.get("srcSolid")) : null,
-                          entry.getInt("srcFace"));
+                          entry.getInt("srcFace"),
+                          entry.contains("screen")
+                                  ? Screen.load(entry.getCompound("screen")) : null);
                 case "cut" -> new Solid.Shape.Cut(new Extrude.Params(
                         Extrude.Mode.valueOf(entry.getString("mode")),
                         entry.getDouble("d1"), entry.getDouble("d2")));

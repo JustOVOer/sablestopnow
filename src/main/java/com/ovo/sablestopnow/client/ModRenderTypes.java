@@ -141,6 +141,32 @@ public class ModRenderTypes {
                     .createCompositeState(false)
     );
 
+    /**
+     * CC 自绘画布：带深度测试的彩色四边形。
+     *
+     * <p>用 {@code POSITION_COLOR} 而不是字体批次：矩形/点/线都是普通四边形，
+     * 和文字按追加顺序交替提交（见 {@code SketchRenderer.drawScreenOps}）。
+     * 写深度：正反两面各自 ±0.012，靠深度测试决定哪一面可见；同一面内
+     * 后画的图元与先画图元深度相同，{@code LEQUAL} 仍然通过，覆盖顺序不变。
+     */
+    public static final RenderType SCREEN_QUADS = RenderType.create(
+            "sablestopnow_screen_quads",
+            DefaultVertexFormat.POSITION_COLOR,
+            VertexFormat.Mode.QUADS,
+            1536,
+            false,
+            true,
+            RenderType.CompositeState.builder()
+                    .setShaderState(RenderStateShard.POSITION_COLOR_SHADER)
+                    .setLayeringState(RenderStateShard.NO_LAYERING)
+                    .setTransparencyState(RenderStateShard.TRANSLUCENT_TRANSPARENCY)
+                    .setOutputState(RenderStateShard.ITEM_ENTITY_TARGET)
+                    .setWriteMaskState(RenderStateShard.COLOR_DEPTH_WRITE)
+                    .setCullState(RenderStateShard.NO_CULL)
+                    .setDepthTestState(RenderStateShard.LEQUAL_DEPTH_TEST)
+                    .createCompositeState(false)
+    );
+
     /** 草图线条专用（QUADS 细条）✓ 与网格同设置但**不同实例**，避免同帧互抢缓冲。 */
     public static final RenderType SKETCH_LINES_QUADS_FLAT = RenderType.create(
             "sablestopnow_sketch_lines_quads_flat",

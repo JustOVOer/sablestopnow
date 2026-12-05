@@ -1,0 +1,641 @@
+package com.ovo.sablestopnow.compat.computercraft;
+
+import com.ovo.sablestopnow.anim.Animation;
+import com.ovo.sablestopnow.anim.AnimationData;
+import com.ovo.sablestopnow.anim.AnimationInput;
+import com.ovo.sablestopnow.anim.AnimationMode;
+import com.ovo.sablestopnow.anim.AnimationNetworking;
+import com.ovo.sablestopnow.anim.AnimationRuntime;
+import com.ovo.sablestopnow.anim.AnimationService;
+import com.ovo.sablestopnow.sketch.Screen;
+import com.ovo.sablestopnow.sketch.Solid;
+import com.ovo.sablestopnow.sketch.SolidData;
+import com.ovo.sablestopnow.terminal.ControlTerminalBlockEntity;
+import dan200.computercraft.api.lua.LuaFunction;
+import dan200.computercraft.api.peripheral.AttachedComputerSet;
+import dan200.computercraft.api.peripheral.IComputerAccess;
+import dan200.computercraft.api.peripheral.IPeripheral;
+import dev.ryanhcode.sable.api.sublevel.ServerSubLevelContainer;
+import dev.ryanhcode.sable.api.sublevel.SubLevelContainer;
+import dev.ryanhcode.sable.sublevel.ServerSubLevel;
+import net.minecraft.server.level.ServerLevel;
+import net.minecraft.world.phys.Vec3;
+import org.jetbrains.annotations.Nullable;
+
+import java.util.ArrayList;
+import java.util.LinkedHashMap;
+import java.util.List;
+import java.util.Locale;
+import java.util.Map;
+import java.util.Optional;
+import java.util.Set;
+import java.util.UUID;
+
+/**
+ * 控制终端的唯一外设：动画 + 自绘画布。
+ *
+ * <p>所有方法都标注 {@code mainThread = true}，因为要读服务端世界、动画运行期和
+ * {@link SolidData}。返回值只用 CC 能转换的 Map/List/String/数字/布尔。
+ */
+public final class ControlTerminalPeripheral implements IPeripheral {
+
+    private static final double MAX_RANGE = 64.0;
+
+    private final ControlTerminalBlockEntity terminal;
+    private final AttachedComputerSet computers = new AttachedComputerSet();
+
+    private final Map<UUID, AnimSnapshot> lastStates = new LinkedHashMap<>();
+    private UUID lastBody;
+    private UUID lastScreen;
+
+    public ControlTerminalPeripheral(final ControlTerminalBlockEntity terminal) {
+        this.terminal = terminal;
+    }
+
+    @Override
+    public String getType() {
+        return "sable_terminal";
+    }
+
+    @Override
+    public Set<String> getAdditionalTypes() {
+        return Set.of("anim_terminal");
+    }
+
+    @Override
+    public void attach(final IComputerAccess computer) {
+        computers.add(computer);
+        computer.queueEvent("anim_attach", str(terminal.body()), str(terminal.screenId()));
+    }
+
+    @Override
+    public void detach(final IComputerAccess computer) {
+        computers.remove(computer);
+    }
+
+    @Override
+    public boolean equals(@Nullable final IPeripheral other) {
+        return other instanceof final ControlTerminalPeripheral p && p.terminal == terminal;
+    }
+
+    // ================================================================
+    // 状态 / 绑定
+    // ================================================================
+
+    @LuaFunction(mainThread = true)
+    public final Map<String, Object> status() {
+        final Map<String, Object> out = new LinkedHashMap<>();
+        out.put("body", str(terminal.body()));
+        out.put("screen", str(terminal.screenId()));
+        out.put("bound", terminal.body() != null);
+        out.put("owner", str(terminal.owner()));
+        return out;
+    }
+
+    @LuaFunction(mainThread = true)
+    public final List<Map<String, Object>> listBodies() {
+        final ServerLevel level = terminal.serverLevel();
+        final List<Map<String, Object>> out = new ArrayList<>();
+        if (level == null
+                || !(SubLevelContainer.getContainer(level) instanceof final ServerSubLevelContainer container)) {
+            return out;
+        }
+        final Vec3 center = Vec3.atCenterOf(terminal.getBlockPos());
+        for (final ServerSubLevel sub : container.getAllSubLevels()) {
+            if (sub == null || sub.isRemoved() || sub.logicalPose() == null) {
+                continue;
+            }
+            final var p = sub.logicalPose().position();
+            final Map<String, Object> row = new LinkedHashMap<>();
+            row.put("id", sub.getUniqueId().toString());
+            row.put("name", shortId(sub.getUniqueId()));
+            row.put("distance", Math.sqrt(center.distanceToSqr(p.x(), p.y(), p.z())));
+            out.add(row);
+        }
+        out.sort((a, b) -> Double.compare(
+                ((Number) a.get("distance")).doubleValue(),
+                ((Number) b.get("distance")).doubleValue()));
+        return out;
+    }
+
+    @LuaFunction(mainThread = true)
+    public final boolean bindBody(final String idOrNearest) {
+        final ServerLevel level = terminal.serverLevel();
+        if (level == null) {
+            return false;
+        }
+        if (idOrNearest != null && "nearest".equalsIgnoreCase(idOrNearest.trim())) {
+            final boolean ok = terminal.bindNearestBody(level);
+            if (ok) {
+                onBindingChanged();
+            }
+            return ok;
+        }
+        final UUID id = parseUuid(idOrNearest);
+        if (id == null || AnimationService.bodyOf(level, id) == null) {
+            return false;
+        }
+        terminal.bindBody(id);
+        onBindingChanged();
+        return true;
+    }
+
+    @LuaFunction(mainThread = true)
+    public final String getBody() {
+        return str(terminal.body());
+    }
+
+    @LuaFunction(mainThread = true)
+    public final List<Map<String, Object>> listScreens() {
+        final ServerLevel level = terminal.serverLevel();
+        final List<Map<String, Object>> out = new ArrayList<>();
+        if (level == null || terminal.body() == null) {
+            return out;
+        }
+        final UUID body = terminal.body();
+        for (final Solid solid : SolidData.get(level).ofBody(body)) {
+            final Solid.Shape.Text text = solid.textShape();
+            if (text == null) {
+                continue;
+            }
+            final Screen screen = text.screen();
+            final Map<String, Object> row = new LinkedHashMap<>();
+            row.put("id", solid.id().toString());
+            row.put("index", solid.index());
+            row.put("name", "文字 " + solid.index());
+            row.put("width", text.w());
+            row.put("height", text.h());
+            row.put("canvasWidth", screen == null
+                    ? Screen.widthFor(text.w(), text.h()) : screen.width());
+            row.put("canvasHeight", screen == null
+                    ? Screen.DEFAULT_HEIGHT : screen.height());
+            row.put("bound", solid.id().equals(terminal.screenId()));
+            out.add(row);
+        }
+        out.sort((a, b) -> Integer.compare((Integer) a.get("index"), (Integer) b.get("index")));
+        return out;
+    }
+
+    @LuaFunction(mainThread = true)
+    public final boolean bindScreen(final String idNearestOrIndex) {
+        final ServerLevel level = terminal.serverLevel();
+        if (level == null || terminal.body() == null) {
+            return false;
+        }
+        if (idNearestOrIndex != null && "nearest".equalsIgnoreCase(idNearestOrIndex.trim())) {
+            final boolean ok = terminal.bindNearestScreen(level);
+            if (ok) {
+                onBindingChanged();
+            }
+            return ok;
+        }
+        UUID id = parseUuid(idNearestOrIndex);
+        if (id == null) {
+            id = screenIdByIndex(level, idNearestOrIndex);
+        }
+        if (id == null || !terminal.bindScreen(id)) {
+            return false;
+        }
+        onBindingChanged();
+        return true;
+    }
+
+    @LuaFunction(mainThread = true)
+    public final String getScreen() {
+        return str(terminal.screenId());
+    }
+
+    // ================================================================
+    // 动画
+    // ================================================================
+
+    @LuaFunction(mainThread = true)
+    public final List<Map<String, Object>> listAnimations() {
+        final ServerLevel level = terminal.serverLevel();
+        final List<Map<String, Object>> out = new ArrayList<>();
+        if (level == null || terminal.body() == null) {
+            return out;
+        }
+        for (final Animation animation : AnimationData.get(level).ofBody(terminal.body())) {
+            final AnimationRuntime runtime = AnimationService.runtime(level, animation.id());
+            out.add(animationMap(animation, runtime));
+        }
+        return out;
+    }
+
+    @LuaFunction(mainThread = true)
+    public final Map<String, Object> getState(final String idOrName) {
+        final Animation animation = resolveAnimation(idOrName);
+        if (animation == null) {
+            return null;
+        }
+        final ServerLevel level = terminal.serverLevel();
+        if (level == null) {
+            return null;
+        }
+        return animationMap(animation, AnimationService.runtime(level, animation.id()));
+    }
+
+    @LuaFunction(mainThread = true)
+    public final int getOutput(final String idOrName) {
+        final Animation animation = resolveAnimation(idOrName);
+        final ServerLevel level = terminal.serverLevel();
+        if (animation == null || level == null) {
+            return 0;
+        }
+        final AnimationRuntime runtime = AnimationService.runtime(level, animation.id());
+        return runtime == null ? 0 : runtime.output();
+    }
+
+    @LuaFunction(mainThread = true)
+    public final boolean pulse(final String idOrName) {
+        return manualAction(idOrName, AnimationMode.PULSE);
+    }
+
+    @LuaFunction(mainThread = true)
+    public final boolean toggle(final String idOrName) {
+        return manualAction(idOrName, AnimationMode.TOGGLE);
+    }
+
+    @LuaFunction(mainThread = true)
+    public final boolean setAnalog(final String idOrName, final int value15) {
+        final Animation animation = resolveAnimation(idOrName);
+        final ServerLevel level = terminal.serverLevel();
+        if (animation == null || level == null
+                || animation.input() != AnimationInput.MANUAL
+                || animation.mode() != AnimationMode.ANALOG
+                || !inRange(level, animation)) {
+            return false;
+        }
+        final AnimationRuntime runtime = AnimationService.runtime(level, animation.id());
+        if (runtime == null) {
+            return false;
+        }
+        runtime.manualAnalog(Math.max(0, Math.min(15, value15)) / 15.0);
+        AnimationNetworking.broadcastState(level, animation, runtime);
+        return true;
+    }
+
+    @LuaFunction(mainThread = true)
+    public final boolean setState(final String idOrName, final int state) {
+        final Animation animation = resolveAnimation(idOrName);
+        final ServerLevel level = terminal.serverLevel();
+        if (animation == null || level == null
+                || animation.input() != AnimationInput.MANUAL
+                || !inRange(level, animation)) {
+            return false;
+        }
+        final AnimationRuntime runtime = AnimationService.runtime(level, animation.id());
+        if (runtime == null) {
+            return false;
+        }
+        final boolean target2 = state != 0;
+        final long now = level.getGameTime();
+        switch (animation.mode()) {
+            case ANALOG -> runtime.manualAnalog(target2 ? 1.0 : 0.0);
+            case PULSE -> {
+                if (!target2) {
+                    return true;
+                }
+                runtime.manualPulse(now);
+            }
+            case TOGGLE -> {
+                final double target = runtime.phase() == AnimationRuntime.Phase.IDLE
+                        ? runtime.t() : runtime.toT();
+                if (target2 != (target >= 0.5)) {
+                    runtime.manualToggle(now);
+                }
+            }
+        }
+        AnimationNetworking.broadcastState(level, animation, runtime);
+        return true;
+    }
+
+    /** 事件推送：只在 attach 的电脑存在时做，不进入每 tick 的网络包。 */
+    public void tick() {
+        if (!computers.hasComputers()) {
+            return;
+        }
+        final ServerLevel level = terminal.serverLevel();
+        if (level == null) {
+            return;
+        }
+        if (!same(lastBody, terminal.body()) || !same(lastScreen, terminal.screenId())) {
+            lastBody = terminal.body();
+            lastScreen = terminal.screenId();
+            lastStates.clear();
+            computers.queueEvent("anim_attach", str(lastBody), str(lastScreen));
+        }
+        if (terminal.body() == null) {
+            lastStates.clear();
+            return;
+        }
+        final List<Animation> animations = AnimationData.get(level).ofBody(terminal.body());
+        final Set<UUID> alive = new java.util.HashSet<>();
+        for (final Animation animation : animations) {
+            final AnimationRuntime runtime = AnimationService.runtime(level, animation.id());
+            if (runtime == null) {
+                continue;
+            }
+            alive.add(animation.id());
+            final AnimSnapshot next = new AnimSnapshot(runtime.t(), runtime.output(), runtime.running());
+            final AnimSnapshot previous = lastStates.get(animation.id());
+            if (previous == null || previous.differs(next)) {
+                lastStates.put(animation.id(), next);
+                computers.queueEvent("anim_state", animation.id().toString(),
+                        next.t(), next.output(), next.running());
+            }
+        }
+        lastStates.keySet().removeIf(id -> !alive.contains(id));
+    }
+
+    // ================================================================
+    // 画布
+    // ================================================================
+
+    @LuaFunction(mainThread = true)
+    public final Map<String, Object> getSize() {
+        final Screen screen = ensureScreen();
+        final Map<String, Object> out = new LinkedHashMap<>();
+        out.put("width", screen == null ? 0 : screen.width());
+        out.put("height", screen == null ? 0 : screen.height());
+        return out;
+    }
+
+    @LuaFunction(mainThread = true)
+    public final boolean clear(final Optional<Double> argb) {
+        final Screen screen = ensureScreen();
+        if (screen == null) {
+            return false;
+        }
+        terminal.setScreen(screen.cleared(color(
+                argb.orElse((double) Screen.DEFAULT_BACKGROUND))));
+        return true;
+    }
+
+    @LuaFunction(mainThread = true)
+    public final boolean setBackground(final double argb) {
+        final Screen screen = ensureScreen();
+        if (screen == null) {
+            return false;
+        }
+        terminal.setScreen(screen.withBackground(color(argb)));
+        return true;
+    }
+
+    @LuaFunction(value = {"drawText", "text"}, mainThread = true)
+    public final boolean drawText(final double x, final double y, final String text,
+                                  final double argb, final Optional<Double> size,
+                                  final Optional<Boolean> vertical) {
+        final Screen screen = ensureScreen();
+        if (screen == null || text == null || text.isEmpty()) {
+            return false;
+        }
+        final Screen.TextOp op = new Screen.TextOp(x, y, text, color(argb),
+                size.orElse(8.0), vertical.orElse(false));
+        return append(screen, op);
+    }
+
+    @LuaFunction(value = {"drawRect", "rect"}, mainThread = true)
+    public final boolean drawRect(final double x, final double y, final double w,
+                                  final double h, final double argb,
+                                  final Optional<String> mode) {
+        final Screen screen = ensureScreen();
+        if (screen == null) {
+            return false;
+        }
+        return append(screen, new Screen.RectOp(x, y, w, h, color(argb),
+                Screen.Mode.fromId(mode.orElse("over"))));
+    }
+
+    @LuaFunction(value = {"drawPoint", "point"}, mainThread = true)
+    public final boolean drawPoint(final double x, final double y, final double argb,
+                                   final Optional<Double> size,
+                                   final Optional<String> mode) {
+        final Screen screen = ensureScreen();
+        if (screen == null) {
+            return false;
+        }
+        return append(screen, new Screen.PointOp(x, y, size.orElse(1.0),
+                color(argb), Screen.Mode.fromId(mode.orElse("over"))));
+    }
+
+    @LuaFunction(value = {"drawLine", "line"}, mainThread = true)
+    public final boolean drawLine(final double x1, final double y1,
+                                  final double x2, final double y2,
+                                  final double argb, final Optional<Double> thickness,
+                                  final Optional<String> mode) {
+        final Screen screen = ensureScreen();
+        if (screen == null) {
+            return false;
+        }
+        return append(screen, new Screen.LineOp(x1, y1, x2, y2, color(argb),
+                thickness.orElse(1.0), Screen.Mode.fromId(mode.orElse("over"))));
+    }
+
+    @LuaFunction(mainThread = true)
+    public final boolean flush() {
+        final ServerLevel level = terminal.serverLevel();
+        return level != null && terminal.flushScreen(level);
+    }
+
+    // ================================================================
+    // 内部
+    // ================================================================
+
+    private boolean append(final Screen screen, final Screen.Op op) {
+        if (!screen.canAppend()) {
+            return false;
+        }
+        terminal.setScreen(screen.append(op));
+        return true;
+    }
+
+    private Screen ensureScreen() {
+        if (terminal.screenId() != null) {
+            if (terminal.screen() != null) {
+                return terminal.screen();
+            }
+            final ServerLevel level = terminal.serverLevel();
+            if (level != null) {
+                terminal.bindScreen(terminal.screenId());
+                if (terminal.screen() != null) {
+                    return terminal.screen();
+                }
+            }
+        }
+        final ServerLevel level = terminal.serverLevel();
+        if (level == null || !ensureBody()) {
+            return null;
+        }
+        if (terminal.bindNearestScreen(level)) {
+            onBindingChanged();
+            return terminal.screen();
+        }
+        return null;
+    }
+
+    private boolean ensureBody() {
+        if (terminal.body() != null) {
+            return true;
+        }
+        final ServerLevel level = terminal.serverLevel();
+        if (level == null) {
+            return false;
+        }
+        final boolean ok = terminal.bindNearestBody(level);
+        if (ok) {
+            onBindingChanged();
+        }
+        return ok;
+    }
+
+    private boolean manualAction(final String idOrName, final AnimationMode expected) {
+        final Animation animation = resolveAnimation(idOrName);
+        final ServerLevel level = terminal.serverLevel();
+        if (animation == null || level == null
+                || animation.input() != AnimationInput.MANUAL
+                || animation.mode() != expected
+                || !inRange(level, animation)) {
+            return false;
+        }
+        final AnimationRuntime runtime = AnimationService.runtime(level, animation.id());
+        if (runtime == null) {
+            return false;
+        }
+        final long now = level.getGameTime();
+        if (expected == AnimationMode.PULSE) {
+            runtime.manualPulse(now);
+        } else if (expected == AnimationMode.TOGGLE) {
+            runtime.manualToggle(now);
+        } else {
+            return false;
+        }
+        AnimationNetworking.broadcastState(level, animation, runtime);
+        return true;
+    }
+
+    private boolean inRange(final ServerLevel level, final Animation animation) {
+        final ServerSubLevel sub = AnimationService.bodyOf(level, animation.body());
+        if (sub == null || sub.logicalPose() == null) {
+            return false;
+        }
+        final Vec3 pivot = sub.logicalPose().transformPosition(
+                new Vec3(animation.px(), animation.py(), animation.pz()));
+        return Vec3.atCenterOf(terminal.getBlockPos()).distanceTo(pivot) <= MAX_RANGE;
+    }
+
+    @Nullable
+    private Animation resolveAnimation(final String idOrName) {
+        final ServerLevel level = terminal.serverLevel();
+        if (level == null || terminal.body() == null || idOrName == null) {
+            return null;
+        }
+        final AnimationData data = AnimationData.get(level);
+        final UUID id = parseUuid(idOrName);
+        if (id != null) {
+            final Animation animation = data.byId(id);
+            return animation != null && animation.body().equals(terminal.body()) ? animation : null;
+        }
+        final String key = idOrName.trim().toLowerCase(Locale.ROOT);
+        for (final Animation animation : data.ofBody(terminal.body())) {
+            final int no = animation.nameNo();
+            if (key.equals(String.valueOf(no))
+                    || key.equals("anim_" + no)
+                    || key.equals("animation_" + no)
+                    || key.equals("动画 " + no)
+                    || key.equals("动画" + no)) {
+                return animation;
+            }
+        }
+        return null;
+    }
+
+    private Map<String, Object> animationMap(final Animation animation,
+                                             final AnimationRuntime runtime) {
+        final Map<String, Object> row = new LinkedHashMap<>();
+        row.put("id", animation.id().toString());
+        row.put("name", "动画 " + animation.nameNo());
+        row.put("no", animation.nameNo());
+        row.put("mode", animation.mode().id());
+        row.put("input", animation.input().id());
+        row.put("order", animation.order());
+        row.put("valid", animation.valid());
+        row.put("t", runtime == null ? 0.0 : runtime.t());
+        row.put("output", runtime == null ? 0 : runtime.output());
+        row.put("running", runtime != null && runtime.running());
+        return row;
+    }
+
+    @Nullable
+    private UUID screenIdByIndex(final ServerLevel level, final String key) {
+        if (key == null) {
+            return null;
+        }
+        final int index;
+        try {
+            index = Integer.parseInt(key.trim());
+        } catch (final NumberFormatException e) {
+            return null;
+        }
+        for (final Solid solid : SolidData.get(level).ofBody(terminal.body())) {
+            if (solid.index() == index && solid.textShape() != null) {
+                return solid.id();
+            }
+        }
+        return null;
+    }
+
+    private void onBindingChanged() {
+        lastBody = terminal.body();
+        lastScreen = terminal.screenId();
+        lastStates.clear();
+        if (computers.hasComputers()) {
+            computers.queueEvent("anim_attach", str(lastBody), str(lastScreen));
+        }
+    }
+
+    private static boolean same(final UUID a, final UUID b) {
+        return a == null ? b == null : a.equals(b);
+    }
+
+    /**
+     * Lua 的 0xFFRRGGBB 会以 double 传入（可能超过 {@link Integer#MAX_VALUE}）；
+     * 这里截成 32 位。传 RGB 时由 {@link Screen#normalizeArgb(int)} 补 alpha。
+     */
+    private static int color(final double value) {
+        if (!Double.isFinite(value)) {
+            return 0xFFFFFFFF;
+        }
+        return (int) (long) value;
+    }
+
+    @Nullable
+    private static UUID parseUuid(final String value) {
+        if (value == null) {
+            return null;
+        }
+        try {
+            return UUID.fromString(value.trim());
+        } catch (final IllegalArgumentException e) {
+            return null;
+        }
+    }
+
+    private static String str(final UUID id) {
+        return id == null ? "" : id.toString();
+    }
+
+    private static String shortId(final UUID id) {
+        return id.toString().substring(0, 8);
+    }
+
+    private record AnimSnapshot(double t, int output, boolean running) {
+        boolean differs(final AnimSnapshot other) {
+            return other == null
+                    || Math.abs(this.t - other.t) > 0.02
+                    || this.output != other.output
+                    || this.running != other.running;
+        }
+    }
+}

@@ -1,0 +1,7 @@
+{
+  "variants": {
+    "": {
+      "model": "sablestopnow:block/control_terminal"
+    }
+  }
+}

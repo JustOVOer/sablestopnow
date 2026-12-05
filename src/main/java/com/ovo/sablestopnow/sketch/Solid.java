@@ -412,7 +412,8 @@ public record Solid(UUID id, UUID body, UUID sketchId, int index, Solid.Shape sh
                     double ux, double uy, double uz,
                     double w, double h,
                     String text, int argb, double scale, double rotationDeg,
-                    UUID sourceSolid, int sourceFace) implements Shape {
+                    UUID sourceSolid, int sourceFace,
+                    Screen screen) implements Shape {
 
             public Text {
                 final double nl = Math.sqrt(nx * nx + ny * ny + nz * nz);
@@ -454,6 +455,16 @@ public record Solid(UUID id, UUID body, UUID sketchId, int index, Solid.Shape sh
                 w = Math.max(0.05, Math.abs(w));
                 h = Math.max(0.05, Math.abs(h));
                 scale = Math.max(0.1, Math.min(8.0, scale));
+            }
+
+            /** 换画布数据（null = 回到普通文字）。 */
+            public Text withScreen(final Screen next) {
+                return new Text(ox, oy, oz, nx, ny, nz, ux, uy, uz, w, h,
+                        text, argb, scale, rotationDeg, sourceSolid, sourceFace, next);
+            }
+
+            public boolean hasScreen() {
+                return screen != null;
             }
         }
     }
@@ -711,9 +722,23 @@ public record Solid(UUID id, UUID body, UUID sketchId, int index, Solid.Shape sh
                                    final String text, final int argb,
                                    final double scale, final double rotationDeg,
                                    final UUID sourceSolid, final int sourceFace) {
+        return createText(body, sketchId, index, ox, oy, oz, nx, ny, nz, ux, uy, uz, w, h,
+                text, argb, scale, rotationDeg, sourceSolid, sourceFace, null);
+    }
+
+    /** 新建文字特征，可同时带一块画布（CC 屏幕）。 */
+    public static Solid createText(final UUID body, final UUID sketchId, final int index,
+                                   final double ox, final double oy, final double oz,
+                                   final double nx, final double ny, final double nz,
+                                   final double ux, final double uy, final double uz,
+                                   final double w, final double h,
+                                   final String text, final int argb,
+                                   final double scale, final double rotationDeg,
+                                   final UUID sourceSolid, final int sourceFace,
+                                   final Screen screen) {
         return new Solid(UUID.randomUUID(), body, sketchId, index,
                 new Shape.Text(ox, oy, oz, nx, ny, nz, ux, uy, uz, w, h,
-                        text, argb, scale, rotationDeg, sourceSolid, sourceFace),
+                        text, argb, scale, rotationDeg, sourceSolid, sourceFace, screen),
                 SolidAppearance.EMPTY);
     }
 

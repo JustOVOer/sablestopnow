@@ -944,5 +944,12 @@
   "model.text.scale": "Scale",
   "model.text.rotation": "Rotation (deg)",
   "model.text.apply": "Apply",
-  "model.text.done": "Done"
+  "model.text.done": "Done",
+  "block.sablestopnow.control_terminal": "Control Terminal",
+  "item.sablestopnow.control_terminal": "Control Terminal",
+  "terminal.sablestopnow.cleared": "Terminal bindings cleared",
+  "terminal.sablestopnow.no_body": "No physics structure within 64 blocks",
+  "terminal.sablestopnow.no_screen": "No text feature on that structure; create one first",
+  "terminal.sablestopnow.bound": "Bound structure %s, screen %s",
+  "terminal.sablestopnow.status": "Terminal: structure %s, screen %s"
 }

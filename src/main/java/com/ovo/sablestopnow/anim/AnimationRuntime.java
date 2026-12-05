@@ -128,9 +128,9 @@ public final class AnimationRuntime {
                 }
             }
             case TOGGLE -> {
-                if (clamped > 0 && this.lastSignal == 0) {
-                    toggle(now);
-                }
+                // 红石切换是**电平语义**：0 → 状态1，1–15 → 状态2。
+                // 不能按上升沿 toggle，否则信号反复变化会在两态之间来回跳。
+                setLinkLevel(now, clamped > 0 ? 1.0 : 0.0);
             }
         }
         this.lastSignal = clamped;
@@ -218,6 +218,28 @@ public final class AnimationRuntime {
 
     /** 红石模拟的单次变化：从当前 t 按曲线走到目标，时长按变化量折算。 */
     private void startLinkAnalog(final long now, final double target) {
+        final double seconds = target > this.t ? this.anim.time12() : this.anim.time21();
+        final long ticks = Animation.durationTicks(seconds * Math.abs(target - this.t));
+        this.fromT = this.t;
+        this.toT = target;
+        this.phase = target > this.t ? Phase.TO_2 : Phase.TO_1;
+        this.startTick = now;
+        this.endTick = now + ticks;
+        if (ticks <= 0L) {
+            this.t = target;
+            this.phase = Phase.IDLE;
+        }
+    }
+
+    /** 红石切换的电平目标：0=状态1，1=状态2；已经在目标/路上就不重启动画。 */
+    private void setLinkLevel(final long now, final double target) {
+        if (this.phase == Phase.IDLE) {
+            if (Math.abs(this.t - target) < 1.0e-6) {
+                return;
+            }
+        } else if (Math.abs(this.toT - target) < 1.0e-6) {
+            return;
+        }
         final double seconds = target > this.t ? this.anim.time12() : this.anim.time21();
         final long ticks = Animation.durationTicks(seconds * Math.abs(target - this.t));
         this.fromT = this.t;

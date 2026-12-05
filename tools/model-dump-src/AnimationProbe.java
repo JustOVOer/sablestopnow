@@ -44,6 +44,7 @@ public final class AnimationProbe {
         frameOffsetAndOvershoot();
         runtimePulse();
         runtimeToggle();
+        runtimeLinkToggle();
         runtimeToggleReverse();
         runtimeAnalog();
         dataRoundTrip();
@@ -303,6 +304,24 @@ public final class AnimationProbe {
         expect("toggle back to 0", rt.t(), 0.0, 1e-9);
         expect("toggle out state1", rt.output(), 0, 0.0);
         log("toggle state=" + rt.describe());
+    }
+
+    private static void runtimeLinkToggle() {
+        final AnimationRuntime rt = new AnimationRuntime(
+                testAnimation(AnimationMode.TOGGLE, AnimationInput.LINK, 1.0, 1.0, 0));
+        rt.tick(0, 15);
+        expect("link toggle rises", rt.phase() != AnimationRuntime.Phase.IDLE, true);
+        rt.tick(20, 15);
+        expect("link toggle state2", rt.t(), 1.0, 1e-9);
+        rt.tick(21, 15);
+        expect("link toggle stays state2", rt.t(), 1.0, 1e-9);
+        rt.tick(22, 0);
+        expect("link toggle falls", rt.phase() != AnimationRuntime.Phase.IDLE, true);
+        rt.tick(42, 0);
+        expect("link toggle state1", rt.t(), 0.0, 1e-9);
+        rt.tick(43, 15);
+        expect("link toggle rises again", rt.phase() != AnimationRuntime.Phase.IDLE, true);
+        log("link toggle state=" + rt.describe());
     }
 
     private static void runtimeToggleReverse() {

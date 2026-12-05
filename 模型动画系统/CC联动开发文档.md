@@ -329,7 +329,8 @@ screen: {
 
 - `idOrName` 接受 UUID 字符串、`动画序号` 数字字符串、`anim_<n>` / `animation_<n>`。
 - 只允许触发 `input=manual`；红石输入动画不接受 CC 触发，避免双主控。
-- 权限：第一版 owner-only 写；`owner` 为空时允许所有人写（老存档/命令放置）。
+- 权限：第一版只记录 `owner`，**不做写权限拦截**（CC 外设方法拿不到玩家身份，
+  无法可靠判断 owner；后续可在终端 UI/命令里补）。`owner` 仍写入 NBT，供以后用。
 - 距离：终端与动画枢轴世界距离 ≤ 64 格；结构移动后每 tick 重算。
 
 ### 6.3 画布
@@ -346,6 +347,9 @@ screen: {
 | `flush()` | boolean | 立即落盘/同步（正常每 tick 也会自动 flush） |
 
 - `mode`：`"over"`（默认）/ `"add"`（同 over）/ `"sub"`（擦除为背景色）。
+- **颜色参数是 Lua number → Java double**：`0xFFRRGGBB` 可能超过 `Integer.MAX_VALUE`，
+  所以外设方法不直接收 `int`，而是在边界截成 32 位；`0xRRGGBB` 会自动补 alpha。
+- `drawPoint` 的参数顺序是 `x, y, argb[, size[, mode]]`（argb 必填，size 缺省 1）。
 - 未绑定屏幕时，第一次画布调用会尝试自动绑定该 body 上最近的文字特征；
   没有文字特征则返回 false 并在日志说明。
 - 画布方法只改 BE 工作副本；返回 true 表示“已接受”，不表示已同步到客户端。
@@ -372,7 +376,7 @@ src/main/java/com/ovo/sablestopnow/terminal/
   ModTerminal.java                 -- block/item/BE 注册
   ControlTerminalBlock.java        -- 右键绑定、ticker、codec
   ControlTerminalBlockEntity.java  -- body/screen/NBT/工作副本/flush
-  TerminalHooks.java               -- CC tick 钩子（主包不依赖 CC）
+  TerminalHooks.java               -- CC tick/remove 钩子（主包不依赖 CC）
 
 src/main/java/com/ovo/sablestopnow/sketch/
   Screen.java                      -- 画布数据/图元/NBT
@@ -439,8 +443,9 @@ terminal.sablestopnow.no_screen
 
 ### C4 实机验证（用户）
 
-- [ ] 无 CC 启动
-- [ ] 装 CC 后电脑贴终端能 `peripheral.getType()`
+- [x] 无 CC 启动（GameTestServer 已加载 `control_terminal`，无 CC 集成日志/崩溃）
+- [x] 装 CC 1.120.2 后启动，日志出现 `ComputerCraft detected`
+- [ ] 电脑贴终端能 `peripheral.getType()`（需在游戏内放电脑）
 - [ ] 动画触发/读取
 - [ ] 屏幕文字/图形/颜色/横竖排
 - [ ] `sub` 擦除文字

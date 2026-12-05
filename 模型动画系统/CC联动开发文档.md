@@ -260,8 +260,9 @@ screen: {
 - 新增可选 `ccName`：文字在 CC 外设里的注册名，空 = 自动 `screen_<index>`。
 - `SolidData.writeSolid/readSolid` 负责读写；网络全量同步天然复用。
 - 文字编辑器修改内容/颜色/缩放/旋转时，必须保留 `t.screen()`/`t.ccName()`。
-- **文字左栏编辑统一入口**：右侧树「编辑文字…」不再弹旧模态框，
-  而是复用文字落下后的左栏编辑器（内容/颜色/缩放/旋转/CC 注册名）。
+- **文字左栏编辑统一入口**：右侧树不再单独挂「编辑文字…」行；
+  文字特征和其他特征一样只使用统一的「编辑」子行，进入后复用文字落下后的
+  左栏编辑器（内容/颜色/缩放/旋转/CC 注册名）。
   旧 `TextNoteEditScreen` 只保留给旧的草图文字，不再用于 `Shape.Text` 特征。
 - 动画记录同样新增 `ccName`：空 = 自动 `anim_<nameNo>`，NBT/网络一起走。
 
@@ -358,7 +359,8 @@ screen: {
 | `flush()` | boolean | 立即落盘/同步（正常每 tick 也会自动 flush） |
 
 - 文字左栏有「CC 外设注册名」输入框，默认预填 `screen_<序号>`；
-  `bindScreen` 可传这个名字。
+  `bindScreen` 可传这个名字。名字在**整个维度**查找，找到后会把终端 body
+  校正到文字所在结构（应对 Sable split/合并后 body 暂时不对）。
 - `mode`：`"over"`（默认）/ `"add"`（同 over）/ `"sub"`（擦除为背景色）。
 - **颜色参数是 Lua number → Java double**：`0xFFRRGGBB` 可能超过 `Integer.MAX_VALUE`，
   所以外设方法不直接收 `int`，而是在边界截成 32 位；`0xRRGGBB` 会自动补 alpha。
@@ -567,3 +569,4 @@ hud.reset()
 | 2026-12-05 | v0.4 | 文字/动画左栏增加「CC 外设注册名」（默认 `screen_<n>` / `anim_<n>`，外设优先按该名查找）；控制终端在 Sable 子结构上时自动绑定所在 body；新增柳州公交19路车内报站 HUD Lua 测试示例（出发/到站/重置） |
 | 2026-12-05 | v0.5 | 修 HUD 无反应：绑定 body 后自动绑定最近文字屏幕；`getSize/flush` 增加诊断日志。修「编辑文字…」：右侧树入口改为复用左栏编辑器，不再调用旧 `TextNoteEditScreen` |
 | 2026-12-05 | v0.6 | HUD 根因：终端在 Sable plot 内时 `bindNearestScreen` 仍用 `logicalPose` 把文字 plot 坐标投到世界，距离巨大 ⇒ 永远绑不上屏幕。现在同时算 plot 直接距离和 world 投影距离取较小值；`getSize` 日志确认 `screen=none -> 0x0`，修复后应变成 `screen=xxxxxxxx` |
+| 2026-12-05 | v0.7 | ①文字不再有单独「编辑文字…」行，统一走特征「编辑」子行 → 左栏文字编辑器；②`bindScreen("screen_9")` 改为跨 body 按名字查找，找到后把终端 body 校正到文字所在结构；③`bindScreen/listScreens/listAnimations` 首次调用先 `ensureBody`，避免 body 还没绑就返回空 |

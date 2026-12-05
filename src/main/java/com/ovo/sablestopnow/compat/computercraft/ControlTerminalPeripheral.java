@@ -539,9 +539,14 @@ public final class ControlTerminalPeripheral implements IPeripheral {
         if (sub == null || sub.logicalPose() == null) {
             return false;
         }
+        final Vec3 center = Vec3.atCenterOf(terminal.getBlockPos());
+        // 终端在结构上时两边都是 plot 坐标；终端在世界时动画枢轴要过 logicalPose。
+        // 取两种空间的较小距离，避免“终端在结构上 ⇒ 永远超距”拒绝所有动画调用。
+        final double dLocal = center.distanceToSqr(animation.px(), animation.py(), animation.pz());
         final Vec3 pivot = sub.logicalPose().transformPosition(
                 new Vec3(animation.px(), animation.py(), animation.pz()));
-        return Vec3.atCenterOf(terminal.getBlockPos()).distanceTo(pivot) <= MAX_RANGE;
+        final double dWorld = center.distanceToSqr(pivot);
+        return Math.min(dLocal, dWorld) <= MAX_RANGE * MAX_RANGE;
     }
 
     @Nullable

@@ -521,7 +521,8 @@ term.flush()
 - 左上角线路号 `19`
 - 顶部线路名 + 当前站
 - 中部从左到右箭头
-- 箭头下方按 3 列排列全部站点，当前站用蓝色背景
+- 箭头下方每个站名**竖向排版**，按从左到右一列列排列
+- 当前站有窄背景条，并在箭头对应位置画一个**空心小圆圈**
 - `hud.depart()` / `hud.arrive()` / `hud.reset()` 分别对应出发/到站/重置
 - 站名是示例数据，直接改 `STATIONS` 即可
 
@@ -580,3 +581,4 @@ hud.reset()
 | 2026-12-05 | v0.8 | 实测确认终端自动绑定 body `f3bf6593`，而文字 `screen_9` 在另一个 body `30bb0de4`；`bindNearestScreen` 之前只搜终端 body，所以 HUD 永远 `screen=none`。现在“最近屏幕”也跨 body 搜索，找到后把终端 body 校正到文字 body；`bindScreen("screen_9")` 同样跨 body 校正 |
 | 2026-12-05 | v0.9 | 截图确认两问题：①屏幕背景默认黑（程序未启动就黑底）→ 默认背景改透明，`clear(0)` 保持透明；②文字/图形同平面 z-fighting → 每条图元加 0.00006 格局部 z 层偏移；③中文变 `æŸ³` → 在 `drawText` 入口按 ISO-8859-1/Windows-1252 回收字节并严格 UTF-8 解码 |
 | 2026-12-05 | v0.10 | 性能：逐条 draw 每次约 0.05s（CC mainThread 排队）。新增 `submit(commands)` 整帧批量入口：一次 Lua 调用处理 clear/text/rect/point/line/pulse/toggle/analog/state，服务器线程只构建一次 Screen、只 flush/广播一次；HUD 改为 `submit` + 旧版回退。层偏移方向修正为向观察者 `-z`，并迁移旧 `0xFF101018` 深色默认背景 |
+| 2026-12-05 | v0.11 | HUD 站点布局：站名改小一号、竖排，15 站从左到右排成 15 列；当前站箭头位置画空心小圆圈，保留窄背景条 |

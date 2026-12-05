@@ -65,6 +65,10 @@ public final class AnimationLink {
     @Nullable
     private static Method withinRangeMethod;
     @Nullable
+    private static Method updateNetworkOfMethod;
+    @Nullable
+    private static Method isListeningMethod;
+    @Nullable
     private static Field connectionsField;
     private static boolean reflected;
     private static boolean warned;
@@ -109,6 +113,9 @@ public final class AnimationLink {
                     LevelAccessor.class, linkableClass);
             withinRangeMethod = handlerClass.getMethod("withinRange",
                     linkableClass, linkableClass);
+            updateNetworkOfMethod = handlerClass.getMethod("updateNetworkOf",
+                    LevelAccessor.class, linkableClass);
+            isListeningMethod = linkableClass.getMethod("isListening");
             try {
                 connectionsField = handlerClass.getDeclaredField("connections");
                 connectionsField.setAccessible(true);
@@ -314,15 +321,15 @@ public final class AnimationLink {
                 out.lastSent = out.strength;
                 if (getNetworkOf != null) {
                     final Object net = getNetworkOf.invoke(handler, level, out.proxy);
-                    final int size = net instanceof Set<?> set ? set.size() : -1;
-                    if (size != out.lastNetSize) {
-                        out.lastNetSize = size;
-                        SablestopNow.LOGGER.info(
-                                "[anim-link] net id={} size={} loc={}",
-                                animation.id().toString().substring(0, 8), size,
-                                out.handler.location);
-                        if (net instanceof Set<?> members) {
-                            for (final Object member : members) {
+                    if (net instanceof Set<?> netSet) {
+                        final int size = netSet.size();
+                        if (size != out.lastNetSize) {
+                            out.lastNetSize = size;
+                            SablestopNow.LOGGER.info(
+                                    "[anim-link] net id={} size={} loc={}",
+                                    animation.id().toString().substring(0, 8), size,
+                                    out.handler.location);
+                            for (final Object member : netSet) {
                                 if (member == out.proxy) {
                                     continue;
                                 }
@@ -339,6 +346,23 @@ public final class AnimationLink {
                                         "[anim-link] member id={} class={} inRange={}",
                                         animation.id().toString().substring(0, 8),
                                         member.getClass().getName(), inRange);
+                            }
+                        }
+                        // Create 的 LinkBehaviour.setReceivedStrength 只在
+                        // newPosition=true 时生效，而 updateNetworkOf(proxy) 不会
+                        // 给其他成员置这个标志。必须逐个对“接收端”再跑一次
+                        // updateNetworkOf，它会把 newPosition 置 true 并写入强度。
+                        for (final Object member : new java.util.ArrayList<>(netSet)) {
+                            if (member == out.proxy) {
+                                continue;
+                            }
+                            try {
+                                if (isListeningMethod != null && updateNetworkOfMethod != null
+                                        && Boolean.TRUE.equals(isListeningMethod.invoke(member))) {
+                                    updateNetworkOfMethod.invoke(handler, level, member);
+                                }
+                            } catch (final Throwable ignored) {
+                                // 单个接收端失败不影响其他
                             }
                         }
                     }

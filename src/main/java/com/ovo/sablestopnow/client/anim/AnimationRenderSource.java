@@ -173,6 +173,7 @@ public final class AnimationRenderSource implements AnimationRender.Source {
             return null;
         }
         Matrix4d out = null;
+        boolean affected = false;
         for (final Animation animation : AnimationClientState.ofBody(body)) {
             if (!animation.valid() || animation.groups().isEmpty()) {
                 continue;
@@ -190,6 +191,7 @@ public final class AnimationRenderSource implements AnimationRender.Source {
             if (missing || !hit) {
                 continue;
             }
+            affected = true;
             final boolean override = overrideId != null && overrideId.equals(animation.id());
             final double t = override ? overrideT : AnimationClientState.t(animation.id());
             if (t <= 1.0e-6) {
@@ -198,6 +200,8 @@ public final class AnimationRenderSource implements AnimationRender.Source {
             final Matrix4d m = animation.matrixAt(t);
             out = out == null ? new Matrix4d(m) : new Matrix4d(m).mul(out);
         }
-        return out;
+        // 所有影响该分量的动画都在状态1（t≈0）时矩阵是单位阵，但分量仍然
+        // **可以被右键/高亮**；返回 null 会让命中/线框直接放弃。
+        return out == null && affected ? new Matrix4d() : out;
     }
 }

@@ -141,8 +141,35 @@ public final class AnimationClientState {
         return out;
     }
 
-    /** 渲染用的平滑 t。 */
-    public static double t(final UUID id) {
+    /**
+     * 按**源特征**动态找动画：文字在动画创建之后才落下时，动画的
+     * {@code attachedTexts} 里没有它，但源特征已经在组里 —— 直接按
+     * featureIds 匹配，避免“文字不跟随动画”。
+     */
+    @Nullable
+    public static org.joml.Matrix4d attachedMatrixForFeature(final UUID featureId) {
+        org.joml.Matrix4d out = null;
+        for (final Animation animation : current()) {
+            if (!animation.valid() || featureId == null) {
+                continue;
+            }
+            boolean contains = false;
+            for (final AnimGroupRef ref : animation.groups()) {
+                if (ref.featureIds().contains(featureId)) {
+                    contains = true;
+                    break;
+                }
+            }
+            if (!contains) {
+                continue;
+            }
+            final org.joml.Matrix4d m = animation.matrixAt(t(animation.id()));
+            out = out == null ? m : new org.joml.Matrix4d(m).mul(out);
+        }
+        return out;
+    }
+
+    /** 渲染用的平滑 t。 */    public static double t(final UUID id) {
         final Minecraft mc = Minecraft.getInstance();
         if (mc.level == null) {
             return 0.0;

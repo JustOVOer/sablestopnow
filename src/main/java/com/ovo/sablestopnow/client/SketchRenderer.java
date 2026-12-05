@@ -489,12 +489,14 @@ public final class SketchRenderer {
             }
         }
         // 文字特征：贴在面上的多行文字（不是材料，单独画）
-        drawn += drawTextFeatures(pose, cameraPos, level, byId);
-        // 两条独立管线各自收尾（它们用的是自己的 immediate 源，不会和上面的 buffers 互相影响）
+        // ⚠ 必须在实体批次 `texBuf.endBatch()` **之后**再画：否则文字先提交、
+        // 模型后提交，深度上会被模型盖住（用户实测“文字仍被遮挡”）。
         texBuf.endBatch();
         if (dbgBuf != null) {
             dbgBuf.endBatch();
         }
+        drawn += drawTextFeatures(pose, cameraPos, level, byId);
+        // 两条独立管线各自收尾（它们用的是自己的 immediate 源，不会和上面的 buffers 互相影响）
         // ★ 用户要求：草图视图不再渲染基准面（编辑/选面阶段都隐藏）。
         //   基准面拾取仍由 PlanePick 工作，不依赖这里画出来的框。
         // ⚠ 正在编辑的那张草图是**独立对象**（SketchMode.working），**不在 SketchClientState 里** ——
@@ -2852,8 +2854,13 @@ public final class SketchRenderer {
                 continue;
             }
             final Pose3dc rp = sub.renderPose();
-            final org.joml.Matrix4d anim =
+            org.joml.Matrix4d anim =
                     com.ovo.sablestopnow.anim.AnimationClientState.attachedMatrix(solid.id(), false);
+            if (anim == null && t.sourceSolid() != null) {
+                // 文字在动画提交之后才创建：按源特征动态匹配。
+                anim = com.ovo.sablestopnow.anim.AnimationClientState
+                        .attachedMatrixForFeature(t.sourceSolid());
+            }
             final Vector3d o = new Vector3d(t.ox(), t.oy(), t.oz());
             final Vector3d u = new Vector3d(t.ux(), t.uy(), t.uz());
             final Vector3d n = new Vector3d(t.nx(), t.ny(), t.nz());

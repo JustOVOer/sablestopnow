@@ -89,6 +89,19 @@ local function emitOps(t, ops)
   t.flush()
 end
 
+-- 空心圈：用 12 段折线画在箭头对应位置
+local function addRing(add, cx, cy, radius, color)
+  local segments = 12
+  for k = 0, segments - 1 do
+    local a0 = (math.pi * 2 * k) / segments
+    local a1 = (math.pi * 2 * (k + 1)) / segments
+    add("line",
+        cx + math.cos(a0) * radius, cy + math.sin(a0) * radius,
+        cx + math.cos(a1) * radius, cy + math.sin(a1) * radius,
+        color, 1)
+  end
+end
+
 function M.draw()
   local t, w, h = ensureTerm()
   local ops = {}
@@ -118,23 +131,23 @@ function M.draw()
   add("line", w - 5, arrowY, w - 9, arrowY - 3, YELLOW, 1)
   add("line", w - 5, arrowY, w - 9, arrowY + 3, YELLOW, 1)
 
-  -- 箭头下方：3 列排列全部站点
-  local cols = 3
-  local top = stationListTop(h)
-  local rows = math.max(1, math.ceil(#STATIONS / cols))
-  local rowH = math.max(3.5, math.min(6.0, (h - top - 1) / rows))
-  local colW = math.floor(w / cols)
-  local size = math.min(4.5, rowH - 0.7)
+  -- 箭头下方：站名竖向排版，从左到右排成一列列
+  local top = arrowY + 4
+  local colW = math.max(3, math.floor((w - 2) / #STATIONS))
+  local size = math.max(2.2, math.min(3.0, (h - top - 1) / 6))
 
   for i, name in ipairs(STATIONS) do
-    local col = (i - 1) % cols
-    local row = math.floor((i - 1) / cols)
-    local x = col * colW + 1
-    local y = top + row * rowH
+    local x0 = 1 + (i - 1) * colW
+    local cx = x0 + colW * 0.5
     if i == current then
-      add("rect", col * colW, y - 0.5, colW - 1, rowH - 0.5, BLUE)
+      -- 当前站窄背景条；空心圈画在箭头上
+      add("rect", x0, top - 0.5, colW - 1, h - top, BLUE)
     end
-    add("text", x, y, name, i == current and WHITE or GRAY, size, false)
+    add("text", cx - size * 0.45, top, name,
+        i == current and WHITE or GRAY, size, true)
+    if i == current then
+      addRing(add, cx, arrowY, 2.4, WHITE)
+    end
   end
 
   emitOps(t, ops)

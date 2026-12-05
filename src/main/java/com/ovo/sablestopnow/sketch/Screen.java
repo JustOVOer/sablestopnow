@@ -44,7 +44,9 @@ public record Screen(int width, int height, int backgroundArgb, List<Op> ops) {
             }
         }
         ops = List.copyOf(copy);
-        backgroundArgb = bg;
+        // 旧版本默认背景是 0xFF101018；迁移成透明，避免文字特征刚变成屏幕时
+        // 被旧存档里的黑底盖住。HUD 显式 clear 的深色不受影响。
+        backgroundArgb = bg == 0xFF101018 ? 0 : bg;
     }
 
     /** 空白屏幕（默认透明背景）。 */

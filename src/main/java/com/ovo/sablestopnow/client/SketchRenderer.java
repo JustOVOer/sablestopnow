@@ -2955,12 +2955,14 @@ public final class SketchRenderer {
             screenRect(buf, base, 0.0f, 0.0f, (float) t.w(), (float) t.h(), bg);
         }
         // 同一条屏幕上的背景/图形/文字之前都在 z=0，深度写 + LEQUAL 会互相
-        // z-fighting（截图里整块文字被切碎）。给每条图元一个极小的局部 +z：
-        // 局部 +z 在正面指向相机、背面也指向该面的相机，因此正反两面都安全。
+        // z-fighting（截图里整块文字被切碎）。给每条图元一个极小的局部 z 偏移。
+        // ⚠ 局部 +z 对正反两面都指向**远离观察者**：正面的 zAxis=-nW，背面的
+        // zAxis=+nW。所以必须用**负** z 才会向观察者靠近；否则背景先写深度，
+        // 文字反而在背景后面，整块被黑底遮住（用户反馈的实际现象）。
         // 每层 0.00006 格；HUD 约 20 条 → 0.0012 格，肉眼看不出，但足够分深度。
         float layerZ = 0.0f;
         for (final com.ovo.sablestopnow.sketch.Screen.Op op : screen.ops()) {
-            layerZ += 0.00006f;
+            layerZ -= 0.00006f;
             final org.joml.Matrix4f opBase =
                     new org.joml.Matrix4f(base).translate(0.0f, 0.0f, layerZ);
             switch (op) {

@@ -142,7 +142,7 @@ public final class ControlTerminalPeripheral implements IPeripheral {
 
     @LuaFunction(mainThread = true)
     public final String getBody() {
-        return str(terminal.body());
+        return terminal.body() == null ? null : terminal.body().toString();
     }
 
     @LuaFunction(mainThread = true)
@@ -202,7 +202,7 @@ public final class ControlTerminalPeripheral implements IPeripheral {
 
     @LuaFunction(mainThread = true)
     public final String getScreen() {
-        return str(terminal.screenId());
+        return terminal.screenId() == null ? null : terminal.screenId().toString();
     }
 
     // ================================================================

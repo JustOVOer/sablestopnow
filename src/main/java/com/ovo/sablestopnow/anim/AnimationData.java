@@ -186,6 +186,12 @@ public class AnimationData extends SavedData {
         e.put("groups", groups);
 
         e.put("frame", doubles(a.frame()));
+        e.putDouble("frx", a.frx());
+        e.putDouble("fry", a.fry());
+        e.putDouble("frz", a.frz());
+        e.putDouble("ftx", a.ftx());
+        e.putDouble("fty", a.fty());
+        e.putDouble("ftz", a.ftz());
         e.putDouble("px", a.px());
         e.putDouble("py", a.py());
         e.putDouble("pz", a.pz());
@@ -251,6 +257,8 @@ public class AnimationData extends SavedData {
                 id, body, e.getInt("nameNo"), e.getInt("order"), groups,
                 e.getDouble("px"), e.getDouble("py"), e.getDouble("pz"),
                 getDoubles(e, "frame", AnimationMath.IDENTITY_FRAME),
+                e.getDouble("frx"), e.getDouble("fry"), e.getDouble("frz"),
+                e.getDouble("ftx"), e.getDouble("fty"), e.getDouble("ftz"),
                 e.getDouble("rx"), e.getDouble("ry"), e.getDouble("rz"),
                 e.getDouble("tx"), e.getDouble("ty"), e.getDouble("tz"),
                 e.getDouble("sx"), e.getDouble("sy"), e.getDouble("sz"),

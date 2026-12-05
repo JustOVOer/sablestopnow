@@ -22,6 +22,8 @@ public record Animation(
         List<AnimGroupRef> groups,
         double px, double py, double pz,
         double[] frame,
+        double frx, double fry, double frz,
+        double ftx, double fty, double ftz,
         double rx, double ry, double rz,
         double tx, double ty, double tz,
         double sx, double sy, double sz,
@@ -41,6 +43,12 @@ public record Animation(
         groups = groups == null ? List.of() : List.copyOf(groups);
         frame = frame == null || frame.length != 9
                 ? AnimationMath.IDENTITY_FRAME.clone() : frame.clone();
+        frx = finiteOr0(frx);
+        fry = finiteOr0(fry);
+        frz = finiteOr0(frz);
+        ftx = finiteOr0(ftx);
+        fty = finiteOr0(fty);
+        ftz = finiteOr0(ftz);
         time12 = clampTime(time12);
         time21 = clampTime(time21);
         bx1 = clamp01(bx1);
@@ -59,8 +67,11 @@ public record Animation(
 
     /** 进度 {@code t}（0=状态1，1=状态2，已过曲线）对应的 plot 局部矩阵。 */
     public Matrix4d matrixAt(final double t) {
-        return AnimationMath.stateMatrix(px, py, pz, this.frame,
+        final Matrix4d base = AnimationMath.stateMatrix(px, py, pz, this.frame,
                 rx, ry, rz, tx, ty, tz, sx, sy, sz, t);
+        // 物体坐标系相对全局的旋转/平移：绕枢轴转 F_extra，再整体平移。
+        return AnimationMath.withFrameOffset(base, t, px, py, pz,
+                frx, fry, frz, ftx, fty, ftz);
     }
 
     /** 时间进度 {@code u∈[0,1]} → 曲线后的动画进度（曲线永远从左到右）。 */
@@ -80,7 +91,9 @@ public record Animation(
 
     public Animation withGroups(final List<AnimGroupRef> newGroups) {
         return new Animation(id, body, nameNo, order, newGroups,
-                px, py, pz, frame, rx, ry, rz, tx, ty, tz, sx, sy, sz,
+                px, py, pz, frame,
+                frx, fry, frz, ftx, fty, ftz,
+                rx, ry, rz, tx, ty, tz, sx, sy, sz,
                 time12, time21, bx1, by1, bx2, by2, mode, input, output,
                 channelItem, channelItem2, channelName,
                 attachedTriggers, attachedTexts, valid, savedT);
@@ -88,7 +101,9 @@ public record Animation(
 
     public Animation withValidity(final boolean newValid) {
         return new Animation(id, body, nameNo, order, groups,
-                px, py, pz, frame, rx, ry, rz, tx, ty, tz, sx, sy, sz,
+                px, py, pz, frame,
+                frx, fry, frz, ftx, fty, ftz,
+                rx, ry, rz, tx, ty, tz, sx, sy, sz,
                 time12, time21, bx1, by1, bx2, by2, mode, input, output,
                 channelItem, channelItem2, channelName,
                 attachedTriggers, attachedTexts, newValid, savedT);
@@ -96,7 +111,9 @@ public record Animation(
 
     public Animation withSavedT(final double newT) {
         return new Animation(id, body, nameNo, order, groups,
-                px, py, pz, frame, rx, ry, rz, tx, ty, tz, sx, sy, sz,
+                px, py, pz, frame,
+                frx, fry, frz, ftx, fty, ftz,
+                rx, ry, rz, tx, ty, tz, sx, sy, sz,
                 time12, time21, bx1, by1, bx2, by2, mode, input, output,
                 channelItem, channelItem2, channelName,
                 attachedTriggers, attachedTexts, valid, newT);
@@ -104,7 +121,9 @@ public record Animation(
 
     public Animation withOrder(final int newOrder) {
         return new Animation(id, body, nameNo, newOrder, groups,
-                px, py, pz, frame, rx, ry, rz, tx, ty, tz, sx, sy, sz,
+                px, py, pz, frame,
+                frx, fry, frz, ftx, fty, ftz,
+                rx, ry, rz, tx, ty, tz, sx, sy, sz,
                 time12, time21, bx1, by1, bx2, by2, mode, input, output,
                 channelItem, channelItem2, channelName,
                 attachedTriggers, attachedTexts, valid, savedT);
@@ -112,7 +131,9 @@ public record Animation(
 
     public Animation withNameNo(final int newNameNo) {
         return new Animation(id, body, newNameNo, order, groups,
-                px, py, pz, frame, rx, ry, rz, tx, ty, tz, sx, sy, sz,
+                px, py, pz, frame,
+                frx, fry, frz, ftx, fty, ftz,
+                rx, ry, rz, tx, ty, tz, sx, sy, sz,
                 time12, time21, bx1, by1, bx2, by2, mode, input, output,
                 channelItem, channelItem2, channelName,
                 attachedTriggers, attachedTexts, valid, savedT);
@@ -130,6 +151,10 @@ public record Animation(
             return 0.0;
         }
         return Math.max(0.0, Math.min(3600.0, v));
+    }
+
+    private static double finiteOr0(final double v) {
+        return Double.isFinite(v) ? v : 0.0;
     }
 
     private static double clamp01(final double v) {

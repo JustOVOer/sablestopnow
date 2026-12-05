@@ -85,7 +85,9 @@ public final class AnimationMath {
                                        final double tx, final double ty, final double tz,
                                        final double sx, final double sy, final double sz,
                                        final double t) {
-        final double u = clamp01(t);
+        // 不 clamp：贝塞尔允许过冲（y>1 / y<0），夹住会把回弹直接抹掉。
+        // 只挡掉 NaN/∞，避免把无效值带进矩阵。
+        final double u = Double.isFinite(t) ? t : 0.0;
         final Matrix3d f = frameMatrix(frame);
         final Matrix3d fT = new Matrix3d(f).transpose();
         final Matrix3d r = rotation(rx * u, ry * u, rz * u);
@@ -103,6 +105,29 @@ public final class AnimationMath {
                 .mul(affine(rs))
                 .mul(affine(fT))
                 .translate(-px, -py, -pz);
+    }
+
+    /**
+     * 物体坐标系（相对全局）的额外变换：先绕枢轴旋转，再整体平移。
+     * <p>{@code M' = T(ft·u) · T(P) · R(fr·u) · T(-P) · base}；
+     * 这些量属于**状态2**，必须随进度 u 插值，否则状态1 就会被推走。
+     * 全部为 0 或 u==0 时直接返回 base，保持原快路径。
+     */
+    public static Matrix4d withFrameOffset(final Matrix4d base, final double u,
+                                           final double px, final double py, final double pz,
+                                           final double frx, final double fry, final double frz,
+                                           final double ftx, final double fty, final double ftz) {
+        if (u == 0.0 || (frx == 0.0 && fry == 0.0 && frz == 0.0
+                && ftx == 0.0 && fty == 0.0 && ftz == 0.0)) {
+            return base;
+        }
+        final Matrix3d fr = rotation(frx * u, fry * u, frz * u);
+        final Matrix4d frameXf = new Matrix4d().identity()
+                .translate(ftx * u, fty * u, ftz * u)
+                .translate(px, py, pz)
+                .mul(affine(fr))
+                .translate(-px, -py, -pz);
+        return frameXf.mul(base);
     }
 
     /** 3×3 线性部分 → 4×4（平移为 0）。 */

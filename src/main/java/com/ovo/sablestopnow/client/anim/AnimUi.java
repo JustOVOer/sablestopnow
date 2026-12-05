@@ -56,6 +56,12 @@ public final class AnimUi {
     private static final String CMD_RX = "anim.rx";
     private static final String CMD_RY = "anim.ry";
     private static final String CMD_RZ = "anim.rz";
+    private static final String CMD_FRX = "anim.frx";
+    private static final String CMD_FRY = "anim.fry";
+    private static final String CMD_FRZ = "anim.frz";
+    private static final String CMD_FTX = "anim.ftx";
+    private static final String CMD_FTY = "anim.fty";
+    private static final String CMD_FTZ = "anim.ftz";
     private static final String CMD_TX = "anim.tx";
     private static final String CMD_TY = "anim.ty";
     private static final String CMD_TZ = "anim.tz";
@@ -73,6 +79,12 @@ public final class AnimUi {
     private static final Prop<Double> P_RX = Prop.of(CMD_RX, 0.0);
     private static final Prop<Double> P_RY = Prop.of(CMD_RY, 0.0);
     private static final Prop<Double> P_RZ = Prop.of(CMD_RZ, 0.0);
+    private static final Prop<Double> P_FRX = Prop.of(CMD_FRX, 0.0);
+    private static final Prop<Double> P_FRY = Prop.of(CMD_FRY, 0.0);
+    private static final Prop<Double> P_FRZ = Prop.of(CMD_FRZ, 0.0);
+    private static final Prop<Double> P_FTX = Prop.of(CMD_FTX, 0.0);
+    private static final Prop<Double> P_FTY = Prop.of(CMD_FTY, 0.0);
+    private static final Prop<Double> P_FTZ = Prop.of(CMD_FTZ, 0.0);
     private static final Prop<Double> P_TX = Prop.of(CMD_TX, 0.0);
     private static final Prop<Double> P_TY = Prop.of(CMD_TY, 0.0);
     private static final Prop<Double> P_TZ = Prop.of(CMD_TZ, 0.0);
@@ -119,6 +131,13 @@ public final class AnimUi {
     private static double rx;
     private static double ry;
     private static double rz;
+    // 物体坐标系相对全局的旋转/平移（与上面“物体相对物体坐标系”分开）
+    private static double frx;
+    private static double fry;
+    private static double frz;
+    private static double ftx;
+    private static double fty;
+    private static double ftz;
     private static double tx;
     private static double ty;
     private static double tz;
@@ -167,6 +186,8 @@ public final class AnimUi {
         expanded.clear();
         previewT = 1.0;
         rx = ry = rz = 0.0;
+        frx = fry = frz = 0.0;
+        ftx = fty = ftz = 0.0;
         tx = ty = tz = 0.0;
         sx = sy = sz = 1.0;
         time12 = 0.5;
@@ -209,6 +230,12 @@ public final class AnimUi {
         rx = animation.rx();
         ry = animation.ry();
         rz = animation.rz();
+        frx = animation.frx();
+        fry = animation.fry();
+        frz = animation.frz();
+        ftx = animation.ftx();
+        fty = animation.fty();
+        ftz = animation.ftz();
         tx = animation.tx();
         ty = animation.ty();
         tz = animation.tz();
@@ -313,6 +340,7 @@ public final class AnimUi {
                 old == null ? 0 : old.order(),
                 refs,
                 pivot[0], pivot[1], pivot[2], frame,
+                frx, fry, frz, ftx, fty, ftz,
                 rx, ry, rz, tx, ty, tz, sx, sy, sz,
                 time12, time21, bx1, by1, bx2, by2,
                 mode, input, output, channel1, channel2, channelName,
@@ -483,6 +511,14 @@ public final class AnimUi {
         center.prefW = Widget.FILL;
         body.add(center);
 
+        body.add(new Label(Component.translatable("model.anim.frame")).color(0xFFFFCC55));
+        addNumber(body, "model.anim.frame_rot_x", CMD_FRX, P_FRX, -3600, 3600, 15, v -> frx = v);
+        addNumber(body, "model.anim.frame_rot_y", CMD_FRY, P_FRY, -3600, 3600, 15, v -> fry = v);
+        addNumber(body, "model.anim.frame_rot_z", CMD_FRZ, P_FRZ, -3600, 3600, 15, v -> frz = v);
+        addNumber(body, "model.anim.frame_move_x", CMD_FTX, P_FTX, -64, 64, 0.125, v -> ftx = v);
+        addNumber(body, "model.anim.frame_move_y", CMD_FTY, P_FTY, -64, 64, 0.125, v -> fty = v);
+        addNumber(body, "model.anim.frame_move_z", CMD_FTZ, P_FTZ, -64, 64, 0.125, v -> ftz = v);
+
         final Container axes = new Container();
         axes.layout = Layouts.hbox(0, 3);
         axes.prefH = 13;
@@ -503,6 +539,7 @@ public final class AnimUi {
             body.add(new Label(Component.translatable("model.anim.pick_axis_face")).color(0xFFFFCC55));
         }
 
+        body.add(new Label(Component.translatable("model.anim.object")).color(0xFF8FA0D8));
         addNumber(body, "model.anim.rot_x", CMD_RX, P_RX, -3600, 3600, 15, v -> rx = v);
         addNumber(body, "model.anim.rot_y", CMD_RY, P_RY, -3600, 3600, 15, v -> ry = v);
         addNumber(body, "model.anim.rot_z", CMD_RZ, P_RZ, -3600, 3600, 15, v -> rz = v);
@@ -656,8 +693,10 @@ public final class AnimUi {
         if (!selected.contains(groups.components().get(componentId).fingerprint())) {
             return null;
         }
-        return AnimationMath.stateMatrix(pivotX, pivotY, pivotZ, frame,
+        final Matrix4d base = AnimationMath.stateMatrix(pivotX, pivotY, pivotZ, frame,
                 rx, ry, rz, tx, ty, tz, sx, sy, sz, 1.0);
+        return AnimationMath.withFrameOffset(base, 1.0, pivotX, pivotY, pivotZ,
+                frx, fry, frz, ftx, fty, ftz);
     }
 
     @Nullable
@@ -682,13 +721,26 @@ public final class AnimUi {
         return groups == null ? -1 : groups.componentOfEdge(placed, edgeIndex);
     }
 
+    /** 该模型组是否被勾选（渲染高亮用；越界/未建图返回 false）。 */
+    public static boolean isComponentSelected(final int componentId) {
+        if (groups == null || componentId < 0 || componentId >= groups.componentCount()) {
+            return false;
+        }
+        return selected.contains(groups.components().get(componentId).fingerprint());
+    }
+
     public static int componentOfPoint(final Solid.Placed placed, final Vector3d point) {
         return groups == null ? -1 : groups.componentOfPoint(placed, point);
     }
 
     private static Matrix4d matrix() {
-        return AnimationMath.stateMatrix(pivotX, pivotY, pivotZ, frame,
-                rx, ry, rz, tx, ty, tz, sx, sy, sz, previewT);
+        // 预览滑块给的是**时间进度 u**；真正驱动姿态的是曲线后的 t。
+        // 过冲曲线会在 u=1 前把 t 推过 1，这部分不能在预览里被抹掉。
+        final double eased = AnimationMath.bezierEase(previewT, bx1, by1, bx2, by2);
+        final Matrix4d base = AnimationMath.stateMatrix(pivotX, pivotY, pivotZ, frame,
+                rx, ry, rz, tx, ty, tz, sx, sy, sz, eased);
+        return AnimationMath.withFrameOffset(base, eased, pivotX, pivotY, pivotZ,
+                frx, fry, frz, ftx, fty, ftz);
     }
 
     // ================================================================
@@ -766,6 +818,12 @@ public final class AnimUi {
         P_RX.set(rx);
         P_RY.set(ry);
         P_RZ.set(rz);
+        P_FRX.set(frx);
+        P_FRY.set(fry);
+        P_FRZ.set(frz);
+        P_FTX.set(ftx);
+        P_FTY.set(fty);
+        P_FTZ.set(ftz);
         P_TX.set(tx);
         P_TY.set(ty);
         P_TZ.set(tz);

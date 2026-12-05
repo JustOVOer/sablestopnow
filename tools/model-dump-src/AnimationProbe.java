@@ -41,6 +41,7 @@ public final class AnimationProbe {
         composeOrder();
         normalTransform();
         negativeScale();
+        frameOffsetAndOvershoot();
         runtimePulse();
         runtimeToggle();
         runtimeToggleReverse();
@@ -218,10 +219,44 @@ public final class AnimationProbe {
                                            final double savedT) {
         return new Animation(UUID.randomUUID(), BODY, 1, 1, List.of(),
                 0, 0, 0, AnimationMath.IDENTITY_FRAME,
+                0, 0, 0, 0, 0, 0,
                 0, 0, 0, 0, 0, 0, 1, 1, 1,
                 time12, time21, 0.42, 0, 0.58, 1,
                 mode, input, false, "", "", "",
                 List.of(), List.of(), true, savedT);
+    }
+
+    /** 贝塞尔过冲不能被 clamp；物体坐标系相对全局的旋转/平移要独立生效。 */
+    private static void frameOffsetAndOvershoot() {
+        final Matrix4d over = AnimationMath.stateMatrix(0, 0, 0,
+                AnimationMath.IDENTITY_FRAME,
+                0, 0, 0, 1, 0, 0, 1, 1, 1, 1.5);
+        final Vector3d p = over.transformPosition(new Vector3d());
+        expect("overshoot t>1 translation", p.x, 1.5, 1e-9);
+
+        final Matrix4d base = AnimationMath.stateMatrix(0, 0, 0,
+                AnimationMath.IDENTITY_FRAME,
+                0, 0, 0, 0, 0, 0, 1, 1, 1, 0);
+        // u=0 时物体坐标系偏移不能推走状态1
+        final Matrix4d atZero = AnimationMath.withFrameOffset(new Matrix4d(), 0.0,
+                2, 0, 0, 0, 0, 90, 1, 2, 3);
+        expect("frame offset at u=0", AnimationMath.isIdentity(atZero, 1e-12), true);
+
+        final Matrix4d moved = AnimationMath.withFrameOffset(base, 1.0,
+                0, 0, 0, 0, 0, 0, 1, 2, 3);
+        final Vector3d q = moved.transformPosition(new Vector3d());
+        expect("frame translation x", q.x, 1.0, 1e-9);
+        expect("frame translation y", q.y, 2.0, 1e-9);
+        expect("frame translation z", q.z, 3.0, 1e-9);
+
+        // 绕枢轴 P=(2,0,0) 转 90°：P 固定，(3,0,0) → (2,1,0)
+        final Matrix4d rot = AnimationMath.withFrameOffset(new Matrix4d(), 1.0,
+                2, 0, 0, 0, 0, 90, 0, 0, 0);
+        final Vector3d pivot = rot.transformPosition(new Vector3d(2, 0, 0));
+        expect("frame pivot fixed", pivot.length(), 2.0, 1e-9);
+        final Vector3d arm = rot.transformPosition(new Vector3d(3, 0, 0));
+        expect("frame rotate x", arm.x, 2.0, 1e-9);
+        expect("frame rotate y", arm.y, 1.0, 1e-9);
     }
 
     private static void runtimePulse() {
@@ -303,6 +338,7 @@ public final class AnimationProbe {
                 AnimationMath.IDENTITY_FRAME, 0, 0, 1, 0, false);
         final Animation a = new Animation(UUID.randomUUID(), BODY, 3, 2, List.of(group),
                 1, 2, 3, frame,
+                1.5, -2.5, 3.5, 0.25, -0.5, 0.75,
                 10, 20, 30, 0.5, 0.25, 0.75, 1, 2, 3,
                 0.5, 0.25, 0.2, 0.1, 0.8, 0.9,
                 AnimationMode.TOGGLE, AnimationInput.MANUAL, true,
@@ -332,6 +368,9 @@ public final class AnimationProbe {
             expect("nbt frame " + i, b.frame()[i], frame[i], 1e-12);
         }
         expect("nbt px", b.px(), 1, 1e-12);
+        expect("nbt frame rot x", b.frx(), 1.5, 1e-12);
+        expect("nbt frame rot z", b.frz(), 3.5, 1e-12);
+        expect("nbt frame move y", b.fty(), -0.5, 1e-12);
         expect("nbt rx", b.rx(), 10, 1e-12);
         expect("nbt sz", b.sz(), 3, 1e-12);
         expect("nbt time12", b.time12(), 0.5, 1e-12);

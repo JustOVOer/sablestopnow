@@ -7,12 +7,15 @@ import com.ovo.sablestopnow.anim.AnimationMath;
 import com.ovo.sablestopnow.anim.AnimationMode;
 import com.ovo.sablestopnow.anim.AnimationNetworking;
 import com.ovo.sablestopnow.anim.ModelGroups;
+import com.ovo.sablestopnow.client.model.BoxPick;
 import com.ovo.sablestopnow.client.model.FeatureHover;
 import com.ovo.sablestopnow.client.model.ModelMode;
 import com.ovo.sablestopnow.client.model.TriggerClient;
 import com.ovo.sablestopnow.sketch.Solid;
 import com.ovo.sablestopnow.sketch.SolidClientState;
 import com.ovo.sablestopnow.sketch.SolidMesh;
+import dev.ryanhcode.sable.companion.math.Pose3dc;
+import dev.ryanhcode.sable.sublevel.ClientSubLevel;
 import net.minecraft.client.Minecraft;
 import net.minecraft.client.player.LocalPlayer;
 import net.minecraft.network.chat.Component;
@@ -155,10 +158,21 @@ public final class AnimClient {
             final Matrix4d m = animation.matrixAt(AnimationClientState.t(animation.id()));
             final Matrix4d inv = AnimationMath.isIdentity(m, 1.0e-9)
                     ? new Matrix4d() : new Matrix4d(m).invert();
+            // ⚠ 正常游玩时眼睛/视线是**世界坐标**，而 placed 几何与动画矩阵都在
+            // plot 局部空间（Sable 子结构绕原点几百万格）。必须先过 renderPose 的
+            // 逆变换回到 plot，再进动画的 M⁻¹；只做 M⁻¹ 在模型视图里碰巧能用
+            // （模型相机本身就在 plot 空间），进世界后永远打不中。
+            final ClientSubLevel sub = BoxPick.sub(level, animation.body());
+            if (sub == null || sub.renderPose() == null) {
+                continue;
+            }
+            final Pose3dc pose = sub.renderPose();
+            final Vec3 eyePlot = pose.transformPositionInverse(eye);
+            final Vec3 dirPlot = pose.transformNormalInverse(look).normalize();
             final Vector3d localEye = inv.transformPosition(
-                    new Vector3d(eye.x, eye.y, eye.z));
+                    new Vector3d(eyePlot.x, eyePlot.y, eyePlot.z));
             final Vector3d localDir = inv.transformDirection(
-                    new Vector3d(look.x, look.y, look.z)).normalize();
+                    new Vector3d(dirPlot.x, dirPlot.y, dirPlot.z)).normalize();
             final boolean[] allowed = new boolean[groups.componentCount()];
             for (final int c : match) {
                 if (c >= 0 && c < allowed.length) {

@@ -67,6 +67,7 @@ public final class AnimRenderer {
                 if (body != null && sub != null && sub.renderPose() != null) {
                     final Pose3dc pose = sub.renderPose();
                     drawGizmo(vc, ps, cam, pose);
+                    drawSelectedGroups(vc, ps, cam, pose, level, body);
                     drawState2Ghost(vc, ps, cam, pose, level, body);
                     drawHoveredFace(vc, ps, cam, body);
                     drew = true;
@@ -184,13 +185,43 @@ public final class AnimRenderer {
         }
     }
 
+    /** 模型视图：把选中的模型组描成青色线框（预览时跟着当前姿态走）。 */
+    private static void drawSelectedGroups(final VertexConsumer vc, final PoseStack.Pose ps,
+                                           final Vec3 cam, final Pose3dc pose,
+                                           final Level level, final UUID body) {
+        final Map<Integer, Matrix4d> cache = new HashMap<>();
+        for (final Solid.Placed placed : SolidClientState.placedOfBody(level, body)) {
+            final List<Vector3d[]> edges = placed.edges();
+            if (edges == null) {
+                continue;
+            }
+            for (int i = 0; i < edges.size(); i++) {
+                final int component = AnimUi.componentOfEdge(placed, i);
+                if (!AnimUi.isComponentSelected(component)) {
+                    continue;
+                }
+                Matrix4d m = cache.get(component);
+                if (m == null && !cache.containsKey(component)) {
+                    m = AnimUi.previewMatrix(body, component);
+                    cache.put(component, m);
+                }
+                final Vector3d[] seg = edges.get(i);
+                if (seg == null || seg.length < 2) {
+                    continue;
+                }
+                final Vector3d a = m == null ? seg[0] : m.transformPosition(new Vector3d(seg[0]));
+                final Vector3d b = m == null ? seg[1] : m.transformPosition(new Vector3d(seg[1]));
+                line(vc, ps, world(cam, pose, a), world(cam, pose, b),
+                        0.30f, 0.90f, 1.0f, 220);
+            }
+        }
+    }
+
     private static void drawState2Ghost(final VertexConsumer vc, final PoseStack.Pose ps,
                                         final Vec3 cam, final Pose3dc pose, final Level level,
                                         final UUID body) {
-        // 滑块已经在状态2时，实际渲染就是目标姿态；再画一份线框只会 z-fighting
-        if (AnimUi.previewT() >= 0.999) {
-            return;
-        }
+        // 状态2 的线框是“目标姿态”的参照，进入编辑就该一直可见；
+        // 预览=1 时它与实体网格重合，但线框仍能描出轮廓，不做隐藏。
         final Map<Integer, Matrix4d> cache = new HashMap<>();
         for (final Solid.Placed placed : SolidClientState.placedOfBody(level, body)) {
             final List<Vector3d[]> edges = placed.edges();

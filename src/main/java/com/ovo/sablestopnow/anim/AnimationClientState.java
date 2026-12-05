@@ -156,13 +156,13 @@ public final class AnimationClientState {
             return;
         }
         final ResourceLocation dim = mc.level.dimension().location();
-        map(TARGET, dim).put(id, AnimationMath.clamp01(targetT));
+        map(TARGET, dim).put(id, clampNetworkT(targetT));
         map(OUTPUT, dim).put(id, output);
         if (!running) {
-            map(RENDER, dim).put(id, AnimationMath.clamp01(targetT));
+            map(RENDER, dim).put(id, clampNetworkT(targetT));
         } else {
             // 保证第一次收到时不会从 0 开始追
-            map(RENDER, dim).putIfAbsent(id, AnimationMath.clamp01(targetT));
+            map(RENDER, dim).putIfAbsent(id, clampNetworkT(targetT));
             // 已经在追的值保持不动（由 tick 平滑）
         }
     }
@@ -203,5 +203,16 @@ public final class AnimationClientState {
     private static <V> Map<UUID, V> map(final Map<ResourceLocation, Map<UUID, V>> source,
                                         final ResourceLocation dimension) {
         return source.computeIfAbsent(dimension, k -> new HashMap<>());
+    }
+
+    /**
+     * 网络 t 允许贝塞尔过冲：服务端推进出来的 t 可以 &gt;1 / &lt;0。
+     * 这里只做防爆范围（[-1,2]）和 NaN 保护，不能再 clamp01。
+     */
+    private static double clampNetworkT(final double v) {
+        if (!Double.isFinite(v)) {
+            return 0.0;
+        }
+        return Math.max(-1.0, Math.min(2.0, v));
     }
 }

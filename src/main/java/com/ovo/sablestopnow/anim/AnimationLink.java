@@ -82,6 +82,7 @@ public final class AnimationLink {
     private static final Map<String, Integer> SIGNAL_CACHE = new HashMap<>();
     /** 诊断用：每个动画上次看到的输入强度。 */
     private static final Map<String, Integer> LAST_INPUT = new HashMap<>();
+    private static final Map<String, Integer> LAST_DIRECT = new HashMap<>();
     private static long signalCacheTick = -1L;
 
     private AnimationLink() {
@@ -160,8 +161,9 @@ public final class AnimationLink {
         if (animation.input() != AnimationInput.LINK || !animation.valid()) {
             return 0;
         }
+        final int direct = directSignal(level, animation);
         if (!ensure() || !worldReady(level)) {
-            return 0;
+            return direct;
         }
         final Object couple = coupleOf(animation);
         if (couple == null || networksIn == null) {
@@ -202,6 +204,19 @@ public final class AnimationLink {
         } catch (final Throwable t) {
             value = 0;
         }
+        // 同频道的手动输出动画直接联动（不依赖 Create 网络；网络出问题时
+        // 两个动画之间也应该能互相驱动）。
+        if (direct > value) {
+            value = direct;
+            final String directKey = level.dimension().location() + "|" + animation.id();
+            final Integer lastDirect = LAST_DIRECT.put(directKey, value);
+            if (lastDirect == null || lastDirect != value) {
+                SablestopNow.LOGGER.info(
+                        "[anim-link] direct id={} ch={}/{} signal={}",
+                        animation.id().toString().substring(0, 8),
+                        animation.channelItem(), animation.channelItem2(), value);
+            }
+        }
         SIGNAL_CACHE.put(key, value);
         final String idKey = level.dimension().location() + "|" + animation.id();
         final Integer previous = LAST_INPUT.put(idKey, value);
@@ -210,6 +225,28 @@ public final class AnimationLink {
                     animation.id().toString().substring(0, 8),
                     animation.channelItem(), animation.channelItem2(),
                     animation.channelName(), value);
+        }
+        return value;
+    }
+
+    /** 同频道、手动 + 输出的动画之间直接取当前输出（Create 网络的兜底）。 */
+    private static int directSignal(final ServerLevel level, final Animation inputAnimation) {
+        int value = 0;
+        for (final Animation other : AnimationData.get(level).all().values()) {
+            if (other.id().equals(inputAnimation.id())
+                    || other.input() != AnimationInput.MANUAL
+                    || !other.output() || !other.valid()) {
+                continue;
+            }
+            if (!other.channelItem().equals(inputAnimation.channelItem())
+                    || !other.channelItem2().equals(inputAnimation.channelItem2())
+                    || !other.channelName().equals(inputAnimation.channelName())) {
+                continue;
+            }
+            final AnimationRuntime runtime = AnimationService.runtime(level, other.id());
+            if (runtime != null) {
+                value = Math.max(value, runtime.output());
+            }
         }
         return value;
     }

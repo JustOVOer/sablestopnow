@@ -17,7 +17,10 @@
     "scale.RapierPhysicsPipelineMixin",
     "scale.SableBufferUtilsMixin",
     "scale.SableNBTUtilsMixin",
-    "rapier.Rapier3DNativeOverrideMixin"
+    "rapier.Rapier3DNativeOverrideMixin",
+    "create.RedstoneLinkNetworkHandlerDebugMixin",
+    "create.LinkBehaviourDebugMixin",
+    "create.RedstoneLinkBlockEntityDebugMixin"
   ],
   "client": [
     "input.MouseHandlerStaffEnhanceMixin",

@@ -201,9 +201,15 @@ public class ControlTerminalBlockEntity extends BlockEntity {
             if (text == null) {
                 continue;
             }
+            // 文字坐标和终端坐标可能在**同一 plot 空间**（终端在结构上），
+            // 也可能终端在世界、文字在 plot（终端在结构外）。两种距离都算，取近的：
+            // 之前只用 logicalPose 变换，终端在结构上时会把 plot 坐标再投到世界，
+            // 距离变得巨大 ⇒ bindNearestScreen 永远失败（HUD 无反应的实际原因）。
+            final double dLocal = center.distanceToSqr(text.ox(), text.oy(), text.oz());
             final Vector3d p = sub.logicalPose().transformPosition(
                     new Vector3d(text.ox(), text.oy(), text.oz()), new Vector3d());
-            final double d = center.distanceToSqr(p.x, p.y, p.z);
+            final double dWorld = center.distanceToSqr(p.x, p.y, p.z);
+            final double d = Math.min(dLocal, dWorld);
             if (d <= bestDistance) {
                 bestDistance = d;
                 best = solid;
@@ -287,10 +293,15 @@ public class ControlTerminalBlockEntity extends BlockEntity {
         if (body == null) {
             bindToContainingSubLevel(serverLevel);
         }
-        // body 有了但还没屏幕：自动绑定该 body 上最近的文字特征。
+        // body 有了但还没屏幕：先按已有 screenId 恢复（防止 NBT 只有 id 没有工作副本），
+        // 再退回到“该 body 上最近的文字特征”。
         // 这样 CC 侧 getSize/draw 不需要先手动 bindScreen；多屏幕时仍可用 Lua 显式覆盖。
-        if (body != null && screenId == null) {
-            bindNearestScreen(serverLevel);
+        if (body != null) {
+            if (screenId != null && screen == null) {
+                bindScreen(screenId);
+            } else if (screenId == null) {
+                bindNearestScreen(serverLevel);
+            }
         }
         // CC 事件钩子：没装 CC 时列表为空，无额外依赖。
         TerminalHooks.tick(this);

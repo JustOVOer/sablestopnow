@@ -197,6 +197,18 @@ public final class ControlTerminalPeripheral implements IPeripheral {
         if (id == null) {
             id = screenIdByName(level, idNearestOrIndex);
         }
+        // 名字是跨 body 唯一的，按名字找到文字后允许把终端 body 校正到文字所在结构。
+        // 这对“终端/电脑都在结构上，但 body 自动绑定到了另一个 plot”的情况是必要的。
+        if (id != null) {
+            final Solid target = SolidData.get(level).all().get(id);
+            if (target != null && target.textShape() != null
+                    && !target.body().equals(terminal.body())) {
+                com.ovo.sablestopnow.SablestopNow.LOGGER.info(
+                        "[terminal] bind screen re-target body {} -> {}",
+                        terminal.shortBody(), target.body().toString().substring(0, 8));
+                terminal.bindBody(target.body());
+            }
+        }
         if (id == null || !terminal.bindScreen(id)) {
             com.ovo.sablestopnow.SablestopNow.LOGGER.info(
                     "[terminal] bind screen failed key={} body={} resolved={}",
@@ -604,7 +616,9 @@ public final class ControlTerminalPeripheral implements IPeripheral {
             return null;
         }
         final String wanted = key.trim();
-        for (final Solid solid : SolidData.get(level).ofBody(terminal.body())) {
+        // 名字允许跨 body 查找：终端 body 可能因 Sable split/合并而暂时不对，
+        // 但用户在同一个结构上按名字调用时应该仍能找到那个文字特征。
+        for (final Solid solid : SolidData.get(level).all().values()) {
             final Solid.Shape.Text text = solid.textShape();
             if (text != null && text.ccNameOrDefault(solid.index()).equalsIgnoreCase(wanted)) {
                 return solid.id();

@@ -11,6 +11,8 @@ import com.ovo.sablestopnow.sketch.Screen;
 import com.ovo.sablestopnow.sketch.Solid;
 import com.ovo.sablestopnow.sketch.SolidData;
 import com.ovo.sablestopnow.terminal.ControlTerminalBlockEntity;
+import dan200.computercraft.api.lua.IArguments;
+import dan200.computercraft.api.lua.LuaException;
 import dan200.computercraft.api.lua.LuaFunction;
 import dan200.computercraft.api.peripheral.AttachedComputerSet;
 import dan200.computercraft.api.peripheral.IComputerAccess;
@@ -29,6 +31,7 @@ import java.nio.charset.Charset;
 import java.nio.charset.CodingErrorAction;
 import java.nio.charset.StandardCharsets;
 import java.util.ArrayList;
+import java.util.Comparator;
 import java.util.LinkedHashMap;
 import java.util.List;
 import java.util.Locale;
@@ -480,6 +483,210 @@ public final class ControlTerminalPeripheral implements IPeripheral {
                 terminal.shortScreen(),
                 terminal.screen() == null ? -1 : terminal.screen().ops().size(), ok);
         return ok;
+    }
+
+    /**
+     * **一次 Lua 调用提交整帧**。
+     *
+     * <p>CC 的每个 {@code @LuaFunction(mainThread=true)} 都要排到服务器线程执行，
+     * 逐条 draw 的往返成本约 0.05s/次。这里把整帧命令压成一个表，服务器线程里
+     * 只构建一次 {@link Screen}、只 flush/广播一次。
+     *
+     * <p>表元素也是数组；命令：
+     * <pre>
+     * {"clear", [bg]}
+     * {"background", bg}
+     * {"text", x, y, text, argb [, size [, vertical]]}
+     * {"rect", x, y, w, h, argb [, mode]}
+     * {"point", x, y, argb [, size [, mode]]}
+     * {"line", x1, y1, x2, y2, argb [, thickness [, mode]]}
+     * {"pulse"|"toggle", idOrName}
+     * {"analog", idOrName, 0..15}
+     * {"state", idOrName, 0|1}
+     * </pre>
+     * `submit` 是**整帧替换**；增量绘制仍可用 drawText/rect/...。
+     */
+    @LuaFunction(mainThread = true)
+    public final Map<String, Object> submit(final IArguments args) throws LuaException {
+        final Map<String, Object> out = new LinkedHashMap<>();
+        final Screen screen = ensureScreen();
+        if (args.count() < 1) {
+            out.put("ok", false);
+            out.put("error", "missing command table");
+            return out;
+        }
+        final Map<?, ?> commands = args.getTable(0);
+        final List<Screen.Op> ops = new ArrayList<>();
+        int width = screen == null ? 64 : screen.width();
+        int height = screen == null ? Screen.DEFAULT_HEIGHT : screen.height();
+        int background = screen == null ? 0 : screen.backgroundArgb();
+        int applied = 0;
+        int animations = 0;
+        int skipped = 0;
+        boolean screenChanged = false;
+
+        for (final Object raw : sortedValues(commands)) {
+            if (!(raw instanceof final Map<?, ?> command)) {
+                skipped++;
+                continue;
+            }
+            final List<Object> a = sortedValues(command);
+            if (a.isEmpty() || !(a.get(0) instanceof final String name)) {
+                skipped++;
+                continue;
+            }
+            switch (name.toLowerCase(Locale.ROOT)) {
+                case "clear" -> {
+                    ops.clear();
+                    final int bg = a.size() > 1 ? colorArg(a, 1, 0) : 0;
+                    background = bg == 0 ? 0 : Screen.normalizeArgb(bg);
+                    screenChanged = true;
+                    applied++;
+                }
+                case "background", "bg" -> {
+                    final int bg = colorArg(a, 1, background);
+                    background = bg == 0 ? 0 : Screen.normalizeArgb(bg);
+                    screenChanged = true;
+                    applied++;
+                }
+                case "text" -> {
+                    if (screen == null || a.size() < 5) {
+                        skipped++;
+                        continue;
+                    }
+                    final String text = textArg(a, 3);
+                    if (text.isEmpty()) {
+                        skipped++;
+                        continue;
+                    }
+                    ops.add(new Screen.TextOp(num(a, 1, 0), num(a, 2, 0), text,
+                            colorArg(a, 4, 0xFFFFFFFF),
+                            a.size() > 5 ? num(a, 5, 8) : 8.0,
+                            a.size() > 6 && bool(a, 6, false)));
+                    screenChanged = true;
+                    applied++;
+                }
+                case "rect" -> {
+                    if (screen == null || a.size() < 6) {
+                        skipped++;
+                        continue;
+                    }
+                    ops.add(new Screen.RectOp(num(a, 1, 0), num(a, 2, 0),
+                            num(a, 3, 0), num(a, 4, 0), colorArg(a, 5, 0xFFFFFFFF),
+                            Screen.Mode.fromId(a.size() > 6 ? str(a, 6, "over") : "over")));
+                    screenChanged = true;
+                    applied++;
+                }
+                case "point" -> {
+                    if (screen == null || a.size() < 4) {
+                        skipped++;
+                        continue;
+                    }
+                    ops.add(new Screen.PointOp(num(a, 1, 0), num(a, 2, 0),
+                            a.size() > 4 ? num(a, 4, 1) : 1.0,
+                            colorArg(a, 3, 0xFFFFFFFF),
+                            Screen.Mode.fromId(a.size() > 5 ? str(a, 5, "over") : "over")));
+                    screenChanged = true;
+                    applied++;
+                }
+                case "line" -> {
+                    if (screen == null || a.size() < 6) {
+                        skipped++;
+                        continue;
+                    }
+                    ops.add(new Screen.LineOp(num(a, 1, 0), num(a, 2, 0),
+                            num(a, 3, 0), num(a, 4, 0), colorArg(a, 5, 0xFFFFFFFF),
+                            a.size() > 6 ? num(a, 6, 1) : 1.0,
+                            Screen.Mode.fromId(a.size() > 7 ? str(a, 7, "over") : "over")));
+                    screenChanged = true;
+                    applied++;
+                }
+                case "pulse" -> {
+                    if (a.size() >= 2 && manualAction(str(a, 1, ""), AnimationMode.PULSE)) {
+                        animations++;
+                    } else {
+                        skipped++;
+                    }
+                }
+                case "toggle" -> {
+                    if (a.size() >= 2 && manualAction(str(a, 1, ""), AnimationMode.TOGGLE)) {
+                        animations++;
+                    } else {
+                        skipped++;
+                    }
+                }
+                case "analog" -> {
+                    if (a.size() >= 3 && setAnalog(str(a, 1, ""), (int) num(a, 2, 0))) {
+                        animations++;
+                    } else {
+                        skipped++;
+                    }
+                }
+                case "state" -> {
+                    if (a.size() >= 3 && setState(str(a, 1, ""), (int) num(a, 2, 0))) {
+                        animations++;
+                    } else {
+                        skipped++;
+                    }
+                }
+                default -> skipped++;
+            }
+        }
+
+        boolean flushed = false;
+        if (screen != null && screenChanged) {
+            terminal.setScreen(new Screen(width, height, background, ops));
+            final ServerLevel level = terminal.serverLevel();
+            flushed = level != null && terminal.flushScreen(level);
+        }
+        out.put("ok", screenChanged || animations > 0);
+        out.put("ops", ops.size());
+        out.put("applied", applied);
+        out.put("animations", animations);
+        out.put("skipped", skipped);
+        out.put("flushed", flushed);
+        out.put("width", width);
+        out.put("height", height);
+        out.put("body", str(terminal.body()));
+        out.put("screen", str(terminal.screenId()));
+        return out;
+    }
+
+    private static List<Object> sortedValues(final Map<?, ?> map) {
+        final List<Map.Entry<?, ?>> entries = new ArrayList<>(map.entrySet());
+        entries.sort(Comparator.comparingDouble(e -> keyNumber(e.getKey())));
+        final List<Object> out = new ArrayList<>(entries.size());
+        for (final Map.Entry<?, ?> entry : entries) {
+            out.add(entry.getValue());
+        }
+        return out;
+    }
+
+    private static double keyNumber(final Object key) {
+        return key instanceof final Number n ? n.doubleValue() : 0.0;
+    }
+
+    private static double num(final List<Object> args, final int index, final double fallback) {
+        return args.size() > index && args.get(index) instanceof final Number n
+                ? n.doubleValue() : fallback;
+    }
+
+    private static int colorArg(final List<Object> args, final int index, final int fallback) {
+        return args.size() > index && args.get(index) instanceof final Number n
+                ? color(n.doubleValue()) : fallback;
+    }
+
+    private static boolean bool(final List<Object> args, final int index, final boolean fallback) {
+        return args.size() > index && args.get(index) instanceof final Boolean b ? b : fallback;
+    }
+
+    private static String textArg(final List<Object> args, final int index) {
+        return args.size() > index && args.get(index) instanceof final String s
+                ? decodeCcText(s) : "";
+    }
+
+    private static String str(final List<Object> args, final int index, final String fallback) {
+        return args.size() > index && args.get(index) instanceof final String s ? s : fallback;
     }
 
     // ================================================================

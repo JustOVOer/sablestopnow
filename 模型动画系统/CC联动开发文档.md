@@ -360,10 +360,14 @@ screen: {
 | `drawPoint(x, y, argb[, size[, mode]])` | boolean | 别名 `point` |
 | `drawLine(x1, y1, x2, y2, argb[, thickness[, mode]])` | boolean | 别名 `line` |
 | `flush()` | boolean | 立即落盘/同步（正常每 tick 也会自动 flush） |
+| `submit(commands)` | table | **整帧批量提交**：一次 Lua 调用完成 clear/文字/图形/动画命令，最后只 flush 一次 |
 
 - 文字左栏有「CC 外设注册名」输入框，默认预填 `screen_<序号>`；
   `bindScreen` 可传这个名字。名字在**整个维度**查找，找到后会把终端 body
   校正到文字所在结构（应对 Sable split/合并后 body 暂时不对）。
+- **性能**：CC 的 `@LuaFunction(mainThread=true)` 每次都要排到服务器线程，
+  逐条 draw 实测约 0.05s/次。`submit(commands)` 把整帧压成一次调用，服务器
+  线程里只构建一次 `Screen`、只 flush/广播一次；HUD 已改用这个入口。
 - `mode`：`"over"`（默认）/ `"add"`（同 over）/ `"sub"`（擦除为背景色）。
 - **颜色参数是 Lua number → Java double**：`0xFFRRGGBB` 可能超过 `Integer.MAX_VALUE`，
   所以外设方法不直接收 `int`，而是在边界截成 32 位；`0xRRGGBB` 会自动补 alpha。
@@ -575,3 +579,4 @@ hud.reset()
 | 2026-12-05 | v0.7 | ①文字不再有单独「编辑文字…」行，统一走特征「编辑」子行 → 左栏文字编辑器；②`bindScreen("screen_9")` 改为跨 body 按名字查找，找到后把终端 body 校正到文字所在结构；③`bindScreen/listScreens/listAnimations` 首次调用先 `ensureBody`，避免 body 还没绑就返回空 |
 | 2026-12-05 | v0.8 | 实测确认终端自动绑定 body `f3bf6593`，而文字 `screen_9` 在另一个 body `30bb0de4`；`bindNearestScreen` 之前只搜终端 body，所以 HUD 永远 `screen=none`。现在“最近屏幕”也跨 body 搜索，找到后把终端 body 校正到文字 body；`bindScreen("screen_9")` 同样跨 body 校正 |
 | 2026-12-05 | v0.9 | 截图确认两问题：①屏幕背景默认黑（程序未启动就黑底）→ 默认背景改透明，`clear(0)` 保持透明；②文字/图形同平面 z-fighting → 每条图元加 0.00006 格局部 z 层偏移；③中文变 `æŸ³` → 在 `drawText` 入口按 ISO-8859-1/Windows-1252 回收字节并严格 UTF-8 解码 |
+| 2026-12-05 | v0.10 | 性能：逐条 draw 每次约 0.05s（CC mainThread 排队）。新增 `submit(commands)` 整帧批量入口：一次 Lua 调用处理 clear/text/rect/point/line/pulse/toggle/analog/state，服务器线程只构建一次 Screen、只 flush/广播一次；HUD 改为 `submit` + 旧版回退。层偏移方向修正为向观察者 `-z`，并迁移旧 `0xFF101018` 深色默认背景 |

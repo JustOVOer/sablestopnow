@@ -63,31 +63,60 @@ local function stationListTop(height)
   return math.max(11, math.floor(height * 0.38))
 end
 
+local function emitOps(t, ops)
+  -- 新版本：一个 submit 调用提交整帧，避免每条 draw 都等服务器主线程。
+  if t.submit then
+    t.submit(ops)
+    return
+  end
+  -- 旧版本兜底
+  for _, op in ipairs(ops) do
+    local cmd = op[1]
+    if cmd == "clear" then
+      t.clear(op[2])
+    elseif cmd == "background" then
+      t.setBackground(op[2])
+    elseif cmd == "text" then
+      t.drawText(op[2], op[3], op[4], op[5], op[6], op[7])
+    elseif cmd == "rect" then
+      t.drawRect(op[2], op[3], op[4], op[5], op[6], op[7])
+    elseif cmd == "point" then
+      t.drawPoint(op[2], op[3], op[4], op[5], op[6])
+    elseif cmd == "line" then
+      t.drawLine(op[2], op[3], op[4], op[5], op[6], op[7], op[8])
+    end
+  end
+  t.flush()
+end
+
 function M.draw()
   local t, w, h = ensureTerm()
-  t.clear(BG)
+  local ops = {}
+  local function add(...) ops[#ops + 1] = { ... } end
+
+  add("clear", BG)
 
   -- 左上角线路号
-  t.drawRect(0, 0, 18, 8, RED)
-  t.drawText(1, 0, ROUTE, WHITE, 7, false)
+  add("rect", 0, 0, 18, 8, RED)
+  add("text", 1, 0, ROUTE, WHITE, 7, false)
 
   -- 线路名
-  t.drawText(20, 1, ROUTE_NAME, 0xFFE3F2FD, 4, false)
+  add("text", 20, 1, ROUTE_NAME, 0xFFE3F2FD, 4, false)
 
   -- 当前站（右上角）
   local cur = STATIONS[current] or "?"
   local statusText = "当前 " .. cur
   local statusX = math.max(34, w - 27)
-  t.drawText(statusX, 1, statusText, YELLOW, 3.5, false)
+  add("text", statusX, 1, statusText, YELLOW, 3.5, false)
 
   -- 运行状态（第二行，避免和线路名/箭头重叠）
-  t.drawText(20, 5, status, GRAY, 3, false)
+  add("text", 20, 5, status, GRAY, 3, false)
 
   -- 中部：从左到右箭头
   local arrowY = math.max(9, math.floor(h * 0.30))
-  t.drawLine(2, arrowY, w - 5, arrowY, YELLOW, 1)
-  t.drawLine(w - 5, arrowY, w - 9, arrowY - 3, YELLOW, 1)
-  t.drawLine(w - 5, arrowY, w - 9, arrowY + 3, YELLOW, 1)
+  add("line", 2, arrowY, w - 5, arrowY, YELLOW, 1)
+  add("line", w - 5, arrowY, w - 9, arrowY - 3, YELLOW, 1)
+  add("line", w - 5, arrowY, w - 9, arrowY + 3, YELLOW, 1)
 
   -- 箭头下方：3 列排列全部站点
   local cols = 3
@@ -103,12 +132,12 @@ function M.draw()
     local x = col * colW + 1
     local y = top + row * rowH
     if i == current then
-      t.drawRect(col * colW, y - 0.5, colW - 1, rowH - 0.5, BLUE)
+      add("rect", col * colW, y - 0.5, colW - 1, rowH - 0.5, BLUE)
     end
-    t.drawText(x, y, name, i == current and WHITE or GRAY, size, false)
+    add("text", x, y, name, i == current and WHITE or GRAY, size, false)
   end
 
-  t.flush()
+  emitOps(t, ops)
   return true
 end
 

@@ -61,6 +61,10 @@ public final class AnimationLink {
     @Nullable
     private static Method isAlive;
     @Nullable
+    private static Method getNetworkOf;
+    @Nullable
+    private static Method withinRangeMethod;
+    @Nullable
     private static Field connectionsField;
     private static boolean reflected;
     private static boolean warned;
@@ -101,6 +105,10 @@ public final class AnimationLink {
             coupleCreate = couple.getMethod("create", Object.class, Object.class);
             getStrength = linkableClass.getMethod("getTransmittedStrength");
             isAlive = linkableClass.getMethod("isAlive");
+            getNetworkOf = handlerClass.getMethod("getNetworkOf",
+                    LevelAccessor.class, linkableClass);
+            withinRangeMethod = handlerClass.getMethod("withinRange",
+                    linkableClass, linkableClass);
             try {
                 connectionsField = handlerClass.getDeclaredField("connections");
                 connectionsField.setAccessible(true);
@@ -206,6 +214,7 @@ public final class AnimationLink {
         final Handler handler;
         int strength;
         int lastSent = -1;
+        int lastNetSize = -1;
 
         Output(final UUID animationId, final Object couple, final Object proxy,
                final Handler handler) {
@@ -303,6 +312,37 @@ public final class AnimationLink {
             try {
                 addToNetwork.invoke(handler, level, out.proxy);
                 out.lastSent = out.strength;
+                if (getNetworkOf != null) {
+                    final Object net = getNetworkOf.invoke(handler, level, out.proxy);
+                    final int size = net instanceof Set<?> set ? set.size() : -1;
+                    if (size != out.lastNetSize) {
+                        out.lastNetSize = size;
+                        SablestopNow.LOGGER.info(
+                                "[anim-link] net id={} size={} loc={}",
+                                animation.id().toString().substring(0, 8), size,
+                                out.handler.location);
+                        if (net instanceof Set<?> members) {
+                            for (final Object member : members) {
+                                if (member == out.proxy) {
+                                    continue;
+                                }
+                                boolean inRange = false;
+                                try {
+                                    if (withinRangeMethod != null) {
+                                        inRange = Boolean.TRUE.equals(
+                                                withinRangeMethod.invoke(null, out.proxy, member));
+                                    }
+                                } catch (final Throwable ignored) {
+                                    // 只是诊断
+                                }
+                                SablestopNow.LOGGER.info(
+                                        "[anim-link] member id={} class={} inRange={}",
+                                        animation.id().toString().substring(0, 8),
+                                        member.getClass().getName(), inRange);
+                            }
+                        }
+                    }
+                }
             } catch (final Throwable t) {
                 // Create 世界还没准备好 / 版本不匹配：下 tick 再试
                 if (!warned) {

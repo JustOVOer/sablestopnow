@@ -5516,6 +5516,13 @@ public final class ModelUi {
         refreshLeftPanel();
     }
 
+    /** 退出动画编辑/提交后清掉树行的选中高亮，避免“看起来还在编辑”。 */
+    public static void clearTreeSelection() {
+        if (activeTree != null) {
+            activeTree.selected = null;
+        }
+    }
+
     /**
      * 左栏当前是否“正在编辑某个东西” ✓ —— **唯一判据**。
      *

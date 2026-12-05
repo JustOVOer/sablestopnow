@@ -208,7 +208,7 @@ public final class AnimUi {
     }
 
     /** 从树里编辑已有动画；无效动画会清空选择并要求重选。 */
-    public static void edit(final Animation animation) {
+    public static void edit(Animation animation) {
         if (animation == null) {
             return;
         }
@@ -216,6 +216,11 @@ public final class AnimUi {
         // 模型视图时才提交，重开读到的还是旧数据。
         if (editing) {
             commit();
+        }
+        // 树行里的 Animation 可能是提交前的旧快照；优先用刚更新的本地镜像。
+        final Animation latest = AnimationClientState.byId(animation.id());
+        if (latest != null) {
+            animation = latest;
         }
         editing = true;
         editingId = animation.id();
@@ -289,6 +294,7 @@ public final class AnimUi {
     public static void cancel() {
         editing = false;
         editingId = null;
+        ModelUi.clearTreeSelection();
         body = null;
         invalid = false;
         pendingAxis = -1;
@@ -368,12 +374,17 @@ public final class AnimUi {
         // 立刻替换本地镜像：下一帧重开编辑器就应看到新值，不等服务端回包。
         AnimationClientState.applyLocal(result);
         com.ovo.sablestopnow.SablestopNow.LOGGER.info(
-                "[anim] commit id={} body={} groups={} mode={} input={} output={} ch={}/{} name={}",
+                "[anim] commit id={} body={} groups={} mode={} input={} output={} ch={}/{} name={} "
+                        + "fr=({},{},{}) ft=({},{},{}) r=({},{},{}) t=({},{},{}) s=({},{},{})",
                 result.id().toString().substring(0, 8),
                 body.toString().substring(0, 8), refs.size(), mode.id(), input.id(),
-                output, channel1, channel2, channelName);
+                output, channel1, channel2, channelName,
+                fmt(frx), fmt(fry), fmt(frz), fmt(ftx), fmt(fty), fmt(ftz),
+                fmt(rx), fmt(ry), fmt(rz), fmt(tx), fmt(ty), fmt(tz),
+                fmt(sx), fmt(sy), fmt(sz));
         editing = false;
         editingId = null;
+        ModelUi.clearTreeSelection();
         body = null;
         selected.clear();
         expanded.clear();

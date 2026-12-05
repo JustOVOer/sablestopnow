@@ -157,6 +157,8 @@ SketchRenderer.drawTextFeatures（3D 平面，双层、跟随动画）
    若已绑定 body 但未绑定屏幕，自动绑定该 body 上距离最近的一个文字特征。
    **如果终端本身就在物理结构上（方块坐标落在 Sable plot 网格内），
    tick 会默认绑定它所在的 body**，优先于“最近结构”；世界里的普通方块不会误绑。
+   绑定 body 后，若还没有屏幕，tick / 第一次 `getSize()` 会自动绑定该 body 上最近的
+   文字特征；CC 脚本不需要先手动 `bindScreen`。多屏幕时仍可用 `bindScreen` 显式覆盖。
 3. **Shift + 右键**：清空 body/screen 绑定。
 4. CC 也可显式绑定：
    - `bindBody(id)`：UUID 或 `"nearest"`；
@@ -258,6 +260,9 @@ screen: {
 - 新增可选 `ccName`：文字在 CC 外设里的注册名，空 = 自动 `screen_<index>`。
 - `SolidData.writeSolid/readSolid` 负责读写；网络全量同步天然复用。
 - 文字编辑器修改内容/颜色/缩放/旋转时，必须保留 `t.screen()`/`t.ccName()`。
+- **文字左栏编辑统一入口**：右侧树「编辑文字…」不再弹旧模态框，
+  而是复用文字落下后的左栏编辑器（内容/颜色/缩放/旋转/CC 注册名）。
+  旧 `TextNoteEditScreen` 只保留给旧的草图文字，不再用于 `Shape.Text` 特征。
 - 动画记录同样新增 `ccName`：空 = 自动 `anim_<nameNo>`，NBT/网络一起走。
 
 ---
@@ -560,3 +565,4 @@ hud.reset()
 | 2026-12-05 | v0.2 | 按用户要求改为**统一控制终端**、**CC 可选**、**自绘画布**（任意文字/颜色/大小/横竖排 + 矩形/点/线 + 叠加/擦除）；确定 `Screen` 数据模型、渲染顺序与实施阶段 |
 | 2026-12-05 | v0.3 | 锁定 CC 1.120.2（1.122 要求 NeoForge 21.1.265+）；实现控制终端方块/外设、`Screen` NBT、画布渲染、颜色用 double 传入避免 Lua ARGB 溢出；无 CC 启动与 CC 检测均已验证 |
 | 2026-12-05 | v0.4 | 文字/动画左栏增加「CC 外设注册名」（默认 `screen_<n>` / `anim_<n>`，外设优先按该名查找）；控制终端在 Sable 子结构上时自动绑定所在 body；新增柳州公交19路车内报站 HUD Lua 测试示例（出发/到站/重置） |
+| 2026-12-05 | v0.5 | 修 HUD 无反应：绑定 body 后自动绑定最近文字屏幕；`getSize/flush` 增加诊断日志。修「编辑文字…」：右侧树入口改为复用左栏编辑器，不再调用旧 `TextNoteEditScreen` |

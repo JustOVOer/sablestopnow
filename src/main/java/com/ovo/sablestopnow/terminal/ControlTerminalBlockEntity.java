@@ -91,11 +91,9 @@ public class ControlTerminalBlockEntity extends BlockEntity {
         setChanged();
         SablestopNow.LOGGER.info("[terminal] bind body={} at {}",
                 shortId(body), worldPosition);
-        // body 绑好后顺手绑定最近屏幕；没有文字特征时静默等待，
-        // tick / 第一次 getSize 会继续重试。
-        if (level instanceof final ServerLevel serverLevel) {
-            bindNearestScreen(serverLevel);
-        }
+        // 注意：不在这里调用 bindNearestScreen —— bindNearestScreen 在找到
+        // 另一个 body 上的屏幕时会回调 bindBody，直接调用会递归。
+        // tick / 第一次 getSize / 右键都会继续尝试绑定屏幕。
     }
 
     /** 绑定一个文字特征并把它变成屏幕；已有画布则沿用。 */
@@ -185,37 +183,45 @@ public class ControlTerminalBlockEntity extends BlockEntity {
     }
 
     public boolean bindNearestScreen(final ServerLevel level) {
-        if (body == null) {
-            return false;
-        }
-        final ServerSubLevel sub = AnimationService.bodyOf(level, body);
-        if (sub == null || sub.logicalPose() == null) {
-            return false;
-        }
         final Vec3 center = Vec3.atCenterOf(worldPosition);
         final SolidData data = SolidData.get(level);
         Solid best = null;
         double bestDistance = 64.0 * 64.0;
-        for (final Solid solid : data.ofBody(body)) {
+        final java.util.Map<UUID, ServerSubLevel> subs = new java.util.HashMap<>();
+        // 跨 body 搜索：终端自动绑定的 body 可能是相邻/拆出的另一个子结构，
+        // 而文字特征在真正的那块结构上。用户按 screen_9 / nearest 找屏幕时，
+        // 只要文字在 64 格内就应该能找到，并把终端 body 校正过去。
+        for (final Solid solid : data.all().values()) {
             final Solid.Shape.Text text = solid.textShape();
             if (text == null) {
                 continue;
             }
             // 文字坐标和终端坐标可能在**同一 plot 空间**（终端在结构上），
-            // 也可能终端在世界、文字在 plot（终端在结构外）。两种距离都算，取近的：
-            // 之前只用 logicalPose 变换，终端在结构上时会把 plot 坐标再投到世界，
-            // 距离变得巨大 ⇒ bindNearestScreen 永远失败（HUD 无反应的实际原因）。
+            // 也可能终端在世界、文字在 plot（终端在结构外）。两种距离都算，取近的。
             final double dLocal = center.distanceToSqr(text.ox(), text.oy(), text.oz());
-            final Vector3d p = sub.logicalPose().transformPosition(
-                    new Vector3d(text.ox(), text.oy(), text.oz()), new Vector3d());
-            final double dWorld = center.distanceToSqr(p.x, p.y, p.z);
+            double dWorld = Double.MAX_VALUE;
+            final ServerSubLevel sub = subs.computeIfAbsent(solid.body(),
+                    b -> AnimationService.bodyOf(level, b));
+            if (sub != null && sub.logicalPose() != null) {
+                final Vector3d p = sub.logicalPose().transformPosition(
+                        new Vector3d(text.ox(), text.oy(), text.oz()), new Vector3d());
+                dWorld = center.distanceToSqr(p.x, p.y, p.z);
+            }
             final double d = Math.min(dLocal, dWorld);
             if (d <= bestDistance) {
                 bestDistance = d;
                 best = solid;
             }
         }
-        return best != null && bindScreen(best.id());
+        if (best == null) {
+            return false;
+        }
+        if (body == null || !body.equals(best.body())) {
+            SablestopNow.LOGGER.info("[terminal] nearest screen on body {} (terminal body={})",
+                    best.body().toString().substring(0, 8), shortBody());
+            bindBody(best.body());
+        }
+        return bindScreen(best.id());
     }
 
     private boolean screenBelongsToBody(final UUID id, final UUID expectedBody) {

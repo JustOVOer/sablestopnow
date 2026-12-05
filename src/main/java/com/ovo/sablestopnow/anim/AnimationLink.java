@@ -68,6 +68,8 @@ public final class AnimationLink {
     /** key = 维度 + "|" + 动画 id（不同维度的同 id 不可能，但分开清理更稳）。 */
     private static final Map<String, Output> OUTPUTS = new HashMap<>();
     private static final Map<String, Integer> SIGNAL_CACHE = new HashMap<>();
+    /** 诊断用：每个动画上次看到的输入强度。 */
+    private static final Map<String, Integer> LAST_INPUT = new HashMap<>();
     private static long signalCacheTick = -1L;
 
     private AnimationLink() {
@@ -181,6 +183,14 @@ public final class AnimationLink {
             value = 0;
         }
         SIGNAL_CACHE.put(key, value);
+        final String idKey = level.dimension().location() + "|" + animation.id();
+        final Integer previous = LAST_INPUT.put(idKey, value);
+        if (previous == null || previous != value) {
+            SablestopNow.LOGGER.info("[anim-link] in id={} ch={}/{} name='{}' signal={}",
+                    animation.id().toString().substring(0, 8),
+                    animation.channelItem(), animation.channelItem2(),
+                    animation.channelName(), value);
+        }
         return value;
     }
 
@@ -271,16 +281,31 @@ public final class AnimationLink {
                     continue;
                 }
                 OUTPUTS.put(key, out);
+                SablestopNow.LOGGER.info(
+                        "[anim-link] out create id={} ch={}/{} name='{}' loc={}",
+                        animation.id().toString().substring(0, 8),
+                        animation.channelItem(), animation.channelItem2(),
+                        animation.channelName(), out.handler.location);
             }
             out.strength = runtime.output();
+            if (out.lastSent != out.strength) {
+                SablestopNow.LOGGER.info(
+                        "[anim-link] out id={} strength={} (last={})",
+                        animation.id().toString().substring(0, 8),
+                        out.strength, out.lastSent);
+            }
             if (!worldReady(level)) {
                 continue;
             }
             try {
                 addToNetwork.invoke(handler, level, out.proxy);
                 out.lastSent = out.strength;
-            } catch (final Throwable ignored) {
+            } catch (final Throwable t) {
                 // Create 世界还没准备好 / 版本不匹配：下 tick 再试
+                if (!warned) {
+                    warned = true;
+                    SablestopNow.LOGGER.warn("[anim-link] addToNetwork failed: {}", t.toString());
+                }
             }
         }
         // 删除/关掉输出/改手动的动画：把旧代理摘掉（只清理当前维度）

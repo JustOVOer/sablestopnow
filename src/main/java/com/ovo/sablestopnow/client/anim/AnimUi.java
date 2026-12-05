@@ -168,6 +168,10 @@ public final class AnimUi {
     }
 
     public static void beginNew(final UUID bodyId) {
+        // 切换/新建前先把当前编辑提交，避免“编辑另一个动画后旧改动丢失”。
+        if (editing) {
+            commit();
+        }
         editing = true;
         editingId = null;
         body = bodyId;
@@ -207,6 +211,11 @@ public final class AnimUi {
     public static void edit(final Animation animation) {
         if (animation == null) {
             return;
+        }
+        // 从一棵树行切到另一行时先保存当前编辑；否则旧改动只会等退出
+        // 模型视图时才提交，重开读到的还是旧数据。
+        if (editing) {
+            commit();
         }
         editing = true;
         editingId = animation.id();
@@ -354,10 +363,13 @@ public final class AnimUi {
         } else {
             AnimationNetworking.sendUpdate(result);
         }
+        // 立刻替换本地镜像：下一帧重开编辑器就应看到新值，不等服务端回包。
+        AnimationClientState.applyLocal(result);
         com.ovo.sablestopnow.SablestopNow.LOGGER.info(
-                "[anim] commit id={} body={} groups={} mode={}",
+                "[anim] commit id={} body={} groups={} mode={} input={} output={} ch={}/{} name={}",
                 result.id().toString().substring(0, 8),
-                body.toString().substring(0, 8), refs.size(), mode.id());
+                body.toString().substring(0, 8), refs.size(), mode.id(), input.id(),
+                output, channel1, channel2, channelName);
         editing = false;
         editingId = null;
         body = null;
@@ -770,8 +782,8 @@ public final class AnimUi {
      */
     private static Matrix4d buildMatrix(final double u) {
         final double[] fEff = AnimationMath.frameWithRotation(frame, frx, fry, frz, u);
-        return AnimationMath.stateMatrix(
-                pivotX + ftx * u, pivotY + fty * u, pivotZ + ftz * u,
+        // ft 只在 gizmo 原点体现；动画计算全程用原枢轴 + 旋转后的坐标系。
+        return AnimationMath.stateMatrix(pivotX, pivotY, pivotZ,
                 fEff,
                 rx, ry, rz, tx, ty, tz, sx, sy, sz, u);
     }

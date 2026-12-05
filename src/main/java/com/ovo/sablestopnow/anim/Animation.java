@@ -71,7 +71,8 @@ public record Animation(
         // 坐标系是**参照系**：只改变局部旋转/平移的作用轴与旋转中心，
         // 局部变换为 0 时物体必须留在状态1（点面对齐不能推动物体）。
         final double[] fEff = AnimationMath.frameWithRotation(frame, frx, fry, frz, u);
-        return AnimationMath.stateMatrix(px + ftx * u, py + fty * u, pz + ftz * u,
+        // ftx/fty/ftz 只是**参照坐标系的原点**（给 gizmo 看），不参与动画计算。
+        return AnimationMath.stateMatrix(px, py, pz,
                 fEff, rx, ry, rz, tx, ty, tz, sx, sy, sz, u);
     }
 

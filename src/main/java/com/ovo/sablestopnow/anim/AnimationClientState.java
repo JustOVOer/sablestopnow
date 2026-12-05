@@ -60,6 +60,19 @@ public final class AnimationClientState {
         OUTPUT.put(dimension, new HashMap<>());
     }
 
+    /** 本地提交后立刻替换镜像，避免“完成/切换动画”后马上重开读到旧值。 */
+    public static void applyLocal(final Animation animation) {
+        if (animation == null) {
+            return;
+        }
+        final Minecraft mc = Minecraft.getInstance();
+        if (mc.level == null) {
+            return;
+        }
+        final ResourceLocation dim = mc.level.dimension().location();
+        DATA.computeIfAbsent(dim, k -> new HashMap<>()).put(animation.id(), animation);
+    }
+
     public static void clear() {
         DATA.clear();
         TARGET.clear();

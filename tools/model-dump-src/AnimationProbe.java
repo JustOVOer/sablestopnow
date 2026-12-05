@@ -320,19 +320,26 @@ public final class AnimationProbe {
 
     private static void runtimeAnalog() {
         final AnimationRuntime rt = new AnimationRuntime(
-                testAnimation(AnimationMode.ANALOG, AnimationInput.LINK, 0.5, 0.5, 0));
+                testAnimation(AnimationMode.ANALOG, AnimationInput.LINK, 1.0, 1.0, 0));
         rt.tick(0, 15);
-        expect("analog 15", rt.t(), 1.0, 1e-9);
-        expect("analog out 15", rt.output(), 15, 0.0);
-        rt.tick(1, 7);
-        expect("analog 7", rt.t(), 7.0 / 15.0, 1e-9);
-        expect("analog out 7", rt.output(), 7, 0.0);
-        rt.tick(2, 0);
-        expect("analog 0", rt.t(), 0.0, 1e-9);
+        expect("link analog starts", rt.phase() != AnimationRuntime.Phase.IDLE, true);
+        expect("link analog t0", rt.t(), 0.0, 1e-9);
+        rt.tick(10, 15);
+        expect("link analog half", rt.t(), 0.5, 1e-2);
+        rt.tick(20, 15);
+        expect("link analog 1", rt.t(), 1.0, 1e-9);
+        expect("link analog out 15", rt.output(), 15, 0.0);
+        rt.tick(21, 0);
+        expect("link analog down starts", rt.phase() != AnimationRuntime.Phase.IDLE, true);
+        rt.tick(31, 0);
+        expect("link analog down half", rt.t(), 0.5, 1e-2);
+        rt.tick(41, 0);
+        expect("link analog down 0", rt.t(), 0.0, 1e-9);
+
         final AnimationRuntime manual = new AnimationRuntime(
-                testAnimation(AnimationMode.ANALOG, AnimationInput.MANUAL, 0.5, 0.5, 0));
+                testAnimation(AnimationMode.ANALOG, AnimationInput.MANUAL, 1.0, 1.0, 0));
         manual.manualAnalog(0.25);
-        expect("manual analog", manual.t(), 0.25, 1e-9);
+        expect("manual analog ignores curve", manual.t(), 0.25, 1e-9);
         expect("manual analog out", manual.output(), 4, 0.0);
         log("analog state=" + rt.describe());
     }

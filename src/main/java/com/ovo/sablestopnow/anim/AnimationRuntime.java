@@ -115,8 +115,12 @@ public final class AnimationRuntime {
         final int clamped = Math.max(0, Math.min(15, signal));
         switch (this.anim.mode()) {
             case ANALOG -> {
-                this.t = clamped / 15.0;
-                this.phase = Phase.IDLE;
+                // 红石模拟：单次信号变化按曲线插值到目标；手动拖动则直接写 t。
+                final double target = clamped / 15.0;
+                if (clamped != this.lastSignal
+                        && Math.abs(target - this.t) > 1.0e-9) {
+                    startLinkAnalog(now, target);
+                }
             }
             case PULSE -> {
                 if (clamped > 0 && this.lastSignal == 0) {
@@ -210,6 +214,21 @@ public final class AnimationRuntime {
         this.phase = Phase.TO_1;
         this.startTick = now;
         this.endTick = now + ticks;
+    }
+
+    /** 红石模拟的单次变化：从当前 t 按曲线走到目标，时长按变化量折算。 */
+    private void startLinkAnalog(final long now, final double target) {
+        final double seconds = target > this.t ? this.anim.time12() : this.anim.time21();
+        final long ticks = Animation.durationTicks(seconds * Math.abs(target - this.t));
+        this.fromT = this.t;
+        this.toT = target;
+        this.phase = target > this.t ? Phase.TO_2 : Phase.TO_1;
+        this.startTick = now;
+        this.endTick = now + ticks;
+        if (ticks <= 0L) {
+            this.t = target;
+            this.phase = Phase.IDLE;
+        }
     }
 
     private void toggle(final long now) {

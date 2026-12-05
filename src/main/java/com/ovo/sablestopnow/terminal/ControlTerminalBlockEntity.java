@@ -259,7 +259,7 @@ public class ControlTerminalBlockEntity extends BlockEntity {
         final Solid updated = solid.withShape(text.withScreen(screen));
         data.put(updated);
         SolidNetworking.broadcast(level);
-        SablestopNow.LOGGER.debug("[terminal] flush screen={} ops={}",
+        SablestopNow.LOGGER.info("[terminal] flush screen={} ops={}",
                 shortId(screenId), screen.ops().size());
         return true;
     }
@@ -281,6 +281,11 @@ public class ControlTerminalBlockEntity extends BlockEntity {
         // 终端被搬到/组装进某个物理结构上时，默认绑定该结构。
         if (body == null) {
             bindToContainingSubLevel(serverLevel);
+        }
+        // body 有了但还没屏幕：自动绑定该 body 上最近的文字特征。
+        // 这样 CC 侧 getSize/draw 不需要先手动 bindScreen；多屏幕时仍可用 Lua 显式覆盖。
+        if (body != null && screenId == null) {
+            bindNearestScreen(serverLevel);
         }
         // CC 事件钩子：没装 CC 时列表为空，无额外依赖。
         TerminalHooks.tick(this);

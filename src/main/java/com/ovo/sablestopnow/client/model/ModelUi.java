@@ -4124,40 +4124,38 @@ public final class ModelUi {
         return true;
     }
 
-    /** 文字特征的编辑框：内容/颜色/缩放/旋转，保存时原地更新同一个特征。 */
+    /**
+     * 从右侧树「编辑文字…」进入：**复用左栏文字编辑器**（内容/颜色/缩放/旋转/CC 注册名）。
+     *
+     * <p>旧版这里弹 {@code TextNoteEditScreen} 模态框，和文字落下后的左栏编辑器是两套
+     * 代码，也没有 CC 注册名；现在统一到左栏，旧模态框只保留给旧的草图文字入口（如仍需要）。
+     */
     private static void openTextEditor(final com.ovo.sablestopnow.sketch.Solid solid) {
         final com.ovo.sablestopnow.sketch.Solid.Shape.Text t = solid.textShape();
         if (t == null) {
             return;
         }
-        final net.minecraft.client.Minecraft mc = net.minecraft.client.Minecraft.getInstance();
-        final com.ovo.sablestopnow.sketch.Sketch.TextNote note =
-                new com.ovo.sablestopnow.sketch.Sketch.TextNote(0, 0, t.w(), t.h(),
-                        t.text(), t.argb(), t.scale(), t.rotationDeg());
-        mc.setScreen(new com.ovo.sablestopnow.client.gui.TextNoteEditScreen(mc.screen, note,
-                new com.ovo.sablestopnow.client.gui.TextNoteEditScreen.Sink() {
-                    @Override
-                    public void save(final String text, final int argb, final double scale,
-                                     final double rotationDeg) {
-                        final com.ovo.sablestopnow.sketch.Solid.Shape.Text updated =
-                                new com.ovo.sablestopnow.sketch.Solid.Shape.Text(
-                                        t.ox(), t.oy(), t.oz(), t.nx(), t.ny(), t.nz(),
-                                        t.ux(), t.uy(), t.uz(), t.w(), t.h(),
-                                        text, argb, scale, rotationDeg,
-                                        t.sourceSolid(), t.sourceFace(), t.screen(), t.ccName());
-                        com.ovo.sablestopnow.network.SolidNetworking.sendSave(
-                                new com.ovo.sablestopnow.sketch.Solid(solid.id(), solid.body(),
-                                        solid.sketchId(), solid.index(), updated,
-                                        solid.appearance()));
-                        mc.setScreen(null);
-                    }
-
-                    @Override
-                    public void delete() {
-                        com.ovo.sablestopnow.network.SolidNetworking.sendRemove(solid.id());
-                        mc.setScreen(null);
-                    }
-                }));
+        textEditingSolid = solid;
+        textDraft = t.text();
+        textCcName = t.ccNameOrDefault(solid.index());
+        textArgb = t.argb();
+        textScale = t.scale();
+        textRotation = t.rotationDeg();
+        P_TEXT_SCALE.set(textScale);
+        P_TEXT_ROT.set(textRotation);
+        textOrigin = null;
+        textNormal = null;
+        textU = null;
+        textBody = null;
+        textSourceSolid = null;
+        textSourceFace = -1;
+        com.ovo.sablestopnow.client.model.FeaturePreview.clear();
+        startTool(ModelTools.TEXT);
+        lastLeftSignature = null;
+        refreshLeftPanel();
+        com.ovo.sablestopnow.SablestopNow.LOGGER.info(
+                "[text] edit-left id={} index={} ccName={}",
+                solid.id().toString().substring(0, 8), solid.index(), textCcName);
     }
 
     /** 左栏：功能选择（目前只有坐下）+ 触发半径 + 创建。 */

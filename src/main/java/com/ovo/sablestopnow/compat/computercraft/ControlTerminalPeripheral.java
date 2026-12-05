@@ -363,6 +363,11 @@ public final class ControlTerminalPeripheral implements IPeripheral {
         final Map<String, Object> out = new LinkedHashMap<>();
         out.put("width", screen == null ? 0 : screen.width());
         out.put("height", screen == null ? 0 : screen.height());
+        com.ovo.sablestopnow.SablestopNow.LOGGER.info(
+                "[terminal] getSize body={} screen={} -> {}x{}",
+                terminal.shortBody(), terminal.shortScreen(),
+                screen == null ? 0 : screen.width(),
+                screen == null ? 0 : screen.height());
         return out;
     }
 
@@ -440,7 +445,12 @@ public final class ControlTerminalPeripheral implements IPeripheral {
     @LuaFunction(mainThread = true)
     public final boolean flush() {
         final ServerLevel level = terminal.serverLevel();
-        return level != null && terminal.flushScreen(level);
+        final boolean ok = level != null && terminal.flushScreen(level);
+        com.ovo.sablestopnow.SablestopNow.LOGGER.info(
+                "[terminal] lua flush screen={} ops={} ok={}",
+                terminal.shortScreen(),
+                terminal.screen() == null ? -1 : terminal.screen().ops().size(), ok);
+        return ok;
     }
 
     // ================================================================

@@ -1,6 +1,7 @@
 package com.ovo.sablestopnow.compat.blueprint;
 
 import com.ovo.sablestopnow.SablestopNow;
+import net.minecraft.core.BlockPos;
 import net.minecraft.nbt.CompoundTag;
 import net.minecraft.nbt.ListTag;
 import net.minecraft.nbt.Tag;
@@ -64,7 +65,7 @@ public final class ToolgunBlueprintCompat {
                 }
                 final UUID blueprint = sublevel.hasUUID(SUBLEVEL_ID)
                         ? sublevel.getUUID(SUBLEVEL_ID) : null;
-                frames.add(new ModelBlueprintCodec.FrameRef(-1, blueprint, source));
+                frames.add(new ModelBlueprintCodec.FrameRef(-1, blueprint, source, null));
             }
             final CompoundTag model = ModelBlueprintCodec.capture(level, frames);
             if (model.isEmpty()) {
@@ -109,7 +110,7 @@ public final class ToolgunBlueprintCompat {
                 return null;
             }
             final UUID blueprint = bodyTag.getUUID(ModelBlueprintNbt.BLUEPRINT_TAG);
-            return placedBody(loadedSublevels.get(blueprint));
+            return placedInfo(loadedSublevels.get(blueprint));
         });
         if (restored > 0) {
             root.putBoolean(RESTORED_TAG, true);
@@ -121,10 +122,11 @@ public final class ToolgunBlueprintCompat {
 
     /**
      * {@code LoadedSubLevel} 是 Toolgun 的内部 record；这里用反射取
-     * {@code subLevel().getUniqueId()}，避免把 Toolgun 加进编译期依赖。
+     * {@code subLevel().getUniqueId()} 和 plot 存储原点，避免把 Toolgun
+     * 加进编译期依赖。
      */
     @Nullable
-    private static UUID placedBody(@Nullable final Object loaded) {
+    private static ModelBlueprintCodec.PlacedBody placedInfo(@Nullable final Object loaded) {
         if (loaded == null) {
             return null;
         }
@@ -136,10 +138,29 @@ public final class ToolgunBlueprintCompat {
             }
             final Method uniqueId = sub.getClass().getMethod("getUniqueId");
             final Object value = uniqueId.invoke(sub);
-            return value instanceof UUID uuid ? uuid : null;
+            if (!(value instanceof UUID uuid)) {
+                return null;
+            }
+            return new ModelBlueprintCodec.PlacedBody(uuid, plotOrigin(sub));
         } catch (final ReflectiveOperationException | RuntimeException e) {
             SablestopNow.LOGGER.warn(
                     "[blueprint-model] could not read placed sublevel: {}", e.toString());
+            return null;
+        }
+    }
+
+    @Nullable
+    private static BlockPos plotOrigin(final Object sub) {
+        try {
+            final Object plot = sub.getClass().getMethod("getPlot").invoke(sub);
+            final Object bounds = plot.getClass().getMethod("getBoundingBox").invoke(plot);
+            final int x = (int) bounds.getClass().getMethod("minX").invoke(bounds);
+            final int y = (int) bounds.getClass().getMethod("minY").invoke(bounds);
+            final int z = (int) bounds.getClass().getMethod("minZ").invoke(bounds);
+            return new BlockPos(x, y, z);
+        } catch (final ReflectiveOperationException | RuntimeException e) {
+            SablestopNow.LOGGER.warn(
+                    "[blueprint-model] could not read placed plot origin: {}", e.toString());
             return null;
         }
     }

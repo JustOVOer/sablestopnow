@@ -54,7 +54,7 @@ public final class PhotomancyBlueprintCompat implements SableBlueprintEvent {
         final List<ModelBlueprintCodec.FrameRef> frames = new ArrayList<>();
         for (final SubLevelSaveFrame frame : session.frames()) {
             frames.add(new ModelBlueprintCodec.FrameRef(
-                    frame.blueprintId(), null, frame.sourceUuid()));
+                    frame.blueprintId(), null, frame.sourceUuid(), frame.blocksOrigin()));
         }
         final CompoundTag model = ModelBlueprintCodec.capture(session.level(), frames);
         if (!model.isEmpty()) {
@@ -75,12 +75,20 @@ public final class PhotomancyBlueprintCompat implements SableBlueprintEvent {
             final int sableId = bodyTag.getInt(ModelBlueprintNbt.SABLE_ID_TAG);
             final ServerSubLevel placed = session.placedSubLevel(sableId);
             if (placed != null) {
-                return placed.getUniqueId();
+                var origin = session.placedBlockOrigin(sableId);
+                if (origin == null) {
+                    origin = ModelBlueprintCodec.plotOrigin(placed);
+                }
+                return new ModelBlueprintCodec.PlacedBody(placed.getUniqueId(), origin);
             }
-            if (bodyTag.hasUUID(ModelBlueprintNbt.SOURCE_TAG)) {
-                return session.mapSubLevel(bodyTag.getUUID(ModelBlueprintNbt.SOURCE_TAG));
+            final java.util.UUID mapped = bodyTag.hasUUID(ModelBlueprintNbt.SOURCE_TAG)
+                    ? session.mapSubLevel(bodyTag.getUUID(ModelBlueprintNbt.SOURCE_TAG))
+                    : null;
+            if (mapped == null) {
+                return null;
             }
-            return null;
+            // 极端回退：映射只给了 UUID，没有 plot 原点——模型可能留在旧坐标。
+            return new ModelBlueprintCodec.PlacedBody(mapped, null);
         });
         if (restored > 0) {
             data.putBoolean(RESTORED_TAG, true);

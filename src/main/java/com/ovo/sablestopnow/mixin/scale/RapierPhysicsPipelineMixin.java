@@ -178,8 +178,17 @@ public abstract class RapierPhysicsPipelineMixin implements ScaledColliderPipeli
                 tracker.getMass(), 0.0, 0.0, 0.0,
                 i.m00(), i.m11(), i.m22(), i.m01(), i.m02(), i.m12()));
         all.addAll(parts);
-        final com.ovo.sablestopnow.physics.SolidMassComposition.Result r =
-                com.ovo.sablestopnow.physics.SolidMassComposition.combine(all);
+        final com.ovo.sablestopnow.physics.SolidMassComposition.Result r;
+        try {
+            r = com.ovo.sablestopnow.physics.SolidMassComposition.combine(all);
+        } catch (final com.ovo.sablestopnow.physics.Check.FrameViolation e) {
+            // 旧蓝图/旧 bug 留下的坏模型坐标不能让整个服务端崩掉。
+            // 跳过模型质量合成，保留 Sable 自己的 tracker 值；日志里给出修复线索。
+            com.ovo.sablestopnow.SablestopNow.LOGGER.error(
+                    "[blueprint-model] skip invalid solid mass parts for body {}: {}",
+                    bodyId, e.getMessage());
+            return tracker;
+        }
         if (r == null) {
             return tracker;
         }

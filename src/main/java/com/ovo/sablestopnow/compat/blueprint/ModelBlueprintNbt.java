@@ -35,6 +35,7 @@ public final class ModelBlueprintNbt {
     public static final String SOLIDS_TAG = "solids";
     public static final String TOPO_TAG = "topo";
     public static final String ANIMATIONS_TAG = "animations";
+    public static final String ORIGIN_TAG = "origin";
 
     private ModelBlueprintNbt() {
     }
@@ -78,6 +79,147 @@ public final class ModelBlueprintNbt {
         rewriteTopology(out, newBody, assigned, allocator);
         rewriteAnimations(out, newBody, assigned, allocator);
         return out;
+    }
+
+    /**
+     * 把 body 快照里的**绝对局部坐标**平移一个位移。
+     *
+     * <p>蓝图把方块搬到了新的 plot 存储原点；模型数据里的草图平面、
+     * 基准面/触发点/文字、圆角棱、镜像平面、拓扑引用、动画组包围盒
+     * 仍然是源 plot 的坐标。不平移的话，模型会留在旧坐标（实测差
+     * ~10240 格，质量合成会直接抛 {@code FrameViolation}）。
+     *
+     * <p>只平移坐标，不动法线/方向/尺寸/参数。返回副本。
+     */
+    public static CompoundTag translate(final CompoundTag source,
+                                        final double dx, final double dy, final double dz) {
+        if (source == null) {
+            throw new IllegalArgumentException("model blueprint translate source");
+        }
+        final CompoundTag out = source.copy();
+        if (Math.abs(dx) < 1.0e-9 && Math.abs(dy) < 1.0e-9 && Math.abs(dz) < 1.0e-9) {
+            return out;
+        }
+
+        final ListTag sketches = out.getList(SKETCHES_TAG, Tag.TAG_COMPOUND);
+        for (int i = 0; i < sketches.size(); i++) {
+            final CompoundTag plane = sketches.getCompound(i).getCompound("plane");
+            translateKey(plane, "ox", dx);
+            translateKey(plane, "oy", dy);
+            translateKey(plane, "oz", dz);
+        }
+
+        final ListTag solids = out.getList(SOLIDS_TAG, Tag.TAG_COMPOUND);
+        for (int i = 0; i < solids.size(); i++) {
+            translateSolid(solids.getCompound(i), dx, dy, dz);
+        }
+
+        final CompoundTag topo = out.getCompound(TOPO_TAG);
+        final ListTag refs = topo.getList("refs", Tag.TAG_COMPOUND);
+        for (int i = 0; i < refs.size(); i++) {
+            final CompoundTag ref = refs.getCompound(i);
+            final String kind = ref.getString("kind");
+            final ListTag geom = ref.getList("geom", Tag.TAG_DOUBLE);
+            final int count = switch (kind) {
+                case "POINT", "FACE" -> 3;
+                case "EDGE" -> 6;
+                default -> 0;
+            };
+            translateDoubles(geom, 0, count, dx, dy, dz);
+        }
+
+        final ListTag animations = out.getList(ANIMATIONS_TAG, Tag.TAG_COMPOUND);
+        for (int i = 0; i < animations.size(); i++) {
+            final CompoundTag animation = animations.getCompound(i);
+            final ListTag groups = animation.getList("groups", Tag.TAG_COMPOUND);
+            for (int k = 0; k < groups.size(); k++) {
+                final CompoundTag group = groups.getCompound(k);
+                translateDoubles(group.getList("bbox", Tag.TAG_DOUBLE),
+                        0, 6, dx, dy, dz);
+                translateDoubles(group.getList("anchor", Tag.TAG_DOUBLE),
+                        0, 3, dx, dy, dz);
+            }
+        }
+        return out;
+    }
+
+    private static void translateSolid(final CompoundTag solid,
+                                       final double dx, final double dy, final double dz) {
+        switch (solid.getString("shape")) {
+            case "plane", "trigger", "text" -> {
+                translateKey(solid, "ox", dx);
+                translateKey(solid, "oy", dy);
+                translateKey(solid, "oz", dz);
+            }
+            case "mirror" -> {
+                translateKey(solid, "mo", dx);
+                translateKey(solid, "mo2", dy);
+                translateKey(solid, "mo3", dz);
+            }
+            case "fillet" -> {
+                final ListTag edges = solid.getList("edges", Tag.TAG_COMPOUND);
+                for (int i = 0; i < edges.size(); i++) {
+                    final CompoundTag edge = edges.getCompound(i);
+                    translateKey(edge, "ax", dx);
+                    translateKey(edge, "ay", dy);
+                    translateKey(edge, "az", dz);
+                    translateKey(edge, "bx", dx);
+                    translateKey(edge, "by", dy);
+                    translateKey(edge, "bz", dz);
+                    translateCurve(edge, dx, dy, dz);
+                }
+            }
+            default -> {
+                // 拉伸/旋转/切割/阵列/克隆的参数是草图平面内的相对值，不平移。
+            }
+        }
+    }
+
+    private static void translateKey(final CompoundTag tag, final String key,
+                                     final double delta) {
+        if (tag.contains(key, Tag.TAG_DOUBLE)) {
+            tag.putDouble(key, tag.getDouble(key) + delta);
+        }
+    }
+
+    /** 圆角的曲线棱按 long 位存 double[]；同样每三个一组平移。 */
+    private static void translateCurve(final CompoundTag edge,
+                                       final double dx, final double dy, final double dz) {
+        if (!edge.contains("curve", Tag.TAG_LONG_ARRAY)) {
+            return;
+        }
+        final long[] bits = edge.getLongArray("curve");
+        for (int i = 0; i < bits.length; i++) {
+            final double delta = switch (i % 3) {
+                case 0 -> dx;
+                case 1 -> dy;
+                default -> dz;
+            };
+            if (Math.abs(delta) < 1.0e-9) {
+                continue;
+            }
+            bits[i] = Double.doubleToRawLongBits(Double.longBitsToDouble(bits[i]) + delta);
+        }
+        edge.putLongArray("curve", bits);
+    }
+
+    /** 平移一段 double 列表；按三元组轮流加 dx/dy/dz。 */
+    private static void translateDoubles(final ListTag list, final int from, final int count,
+                                         final double dx, final double dy, final double dz) {
+        final int end = Math.min(list.size(), from + count);
+        for (int i = from; i < end; i++) {
+            final double delta = switch ((i - from) % 3) {
+                case 0 -> dx;
+                case 1 -> dy;
+                default -> dz;
+            };
+            if (Math.abs(delta) < 1.0e-9) {
+                continue;
+            }
+            if (list.get(i) instanceof net.minecraft.nbt.DoubleTag value) {
+                list.set(i, net.minecraft.nbt.DoubleTag.valueOf(value.getAsDouble() + delta));
+            }
+        }
     }
 
     /** 收集一个 body 快照里所有“应该换新”的 UUID（不含 body 本身）。 */

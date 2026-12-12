@@ -66,6 +66,7 @@ public final class SketchDataCheck {
         treeGrouping();
         solidClientMirror();
         blueprintModelRemap();
+        blueprintTranslate();
 
         System.out.println("=== " + checks + " 项检查，" + failures + " 项失败 ===");
         System.out.println("SKETCH_DATA_CHECK=" + (failures == 0 ? "OK" : "FAIL")
@@ -828,6 +829,117 @@ public final class SketchDataCheck {
         check(!containsUuid(out.getList("animations", net.minecraft.nbt.Tag.TAG_COMPOUND), sourceBody),
                 "动画里没有旧 body");
         check(containsUuid(out, sourceBody), "顶层 source 保留旧 body（诊断）");
+    }
+
+    /**
+     * 蓝图放置时要把模型从源 plot 原点平移到新 plot 原点。
+     *
+     * <p>这个检查只断言坐标字段，不碰存档；漏平移的表现是模型留在旧位置，
+     * 随后质量合成在 1e4 格量级上抛 FrameViolation。
+     */
+    private static void blueprintTranslate() {
+        final CompoundTag body = new CompoundTag();
+        final net.minecraft.nbt.ListTag sketches = new net.minecraft.nbt.ListTag();
+        final CompoundTag sketch = new CompoundTag();
+        final CompoundTag plane = new CompoundTag();
+        plane.putDouble("ox", 5.0);
+        plane.putDouble("oy", 6.0);
+        plane.putDouble("oz", 7.0);
+        sketch.put("plane", plane);
+        sketches.add(sketch);
+        body.put("sketches", sketches);
+
+        final net.minecraft.nbt.ListTag solids = new net.minecraft.nbt.ListTag();
+        final CompoundTag planeSolid = new CompoundTag();
+        planeSolid.putString("shape", "plane");
+        planeSolid.putDouble("ox", 1.0);
+        planeSolid.putDouble("oy", 2.0);
+        planeSolid.putDouble("oz", 3.0);
+        solids.add(planeSolid);
+        final CompoundTag mirror = new CompoundTag();
+        mirror.putString("shape", "mirror");
+        mirror.putDouble("mo", 4.0);
+        mirror.putDouble("mo2", 5.0);
+        mirror.putDouble("mo3", 6.0);
+        solids.add(mirror);
+        final CompoundTag fillet = new CompoundTag();
+        fillet.putString("shape", "fillet");
+        final net.minecraft.nbt.ListTag edges = new net.minecraft.nbt.ListTag();
+        final CompoundTag edge = new CompoundTag();
+        edge.putDouble("ax", 0.0);
+        edge.putDouble("ay", 0.0);
+        edge.putDouble("az", 0.0);
+        edge.putDouble("bx", 1.0);
+        edge.putDouble("by", 1.0);
+        edge.putDouble("bz", 1.0);
+        edges.add(edge);
+        fillet.put("edges", edges);
+        solids.add(fillet);
+        body.put("solids", solids);
+
+        final CompoundTag topo = new CompoundTag();
+        final net.minecraft.nbt.ListTag refs = new net.minecraft.nbt.ListTag();
+        final CompoundTag point = new CompoundTag();
+        point.putString("kind", "POINT");
+        point.put("geom", doubleList(new double[] {1, 2, 3}));
+        refs.add(point);
+        topo.put("refs", refs);
+        body.put("topo", topo);
+
+        final net.minecraft.nbt.ListTag animations = new net.minecraft.nbt.ListTag();
+        final CompoundTag animation = new CompoundTag();
+        final net.minecraft.nbt.ListTag groups = new net.minecraft.nbt.ListTag();
+        final CompoundTag group = new CompoundTag();
+        group.put("bbox", doubleList(new double[] {0, 0, 0, 2, 2, 2}));
+        group.put("anchor", doubleList(new double[] {1, 1, 1}));
+        groups.add(group);
+        animation.put("groups", groups);
+        animations.add(animation);
+        body.put("animations", animations);
+
+        final CompoundTag out = com.ovo.sablestopnow.compat.blueprint.ModelBlueprintNbt
+                .translate(body, 100.0, 200.0, 300.0);
+        final CompoundTag outPlane = out.getList("sketches", net.minecraft.nbt.Tag.TAG_COMPOUND)
+                .getCompound(0).getCompound("plane");
+        near(outPlane.getDouble("ox"), 105.0, "草图平面平移 x");
+        near(outPlane.getDouble("oy"), 206.0, "草图平面平移 y");
+        near(outPlane.getDouble("oz"), 307.0, "草图平面平移 z");
+
+        final net.minecraft.nbt.ListTag outSolids =
+                out.getList("solids", net.minecraft.nbt.Tag.TAG_COMPOUND);
+        final CompoundTag outPlaneSolid = outSolids.getCompound(0);
+        near(outPlaneSolid.getDouble("ox"), 101.0, "基准面平移 x");
+        near(outPlaneSolid.getDouble("oy"), 202.0, "基准面平移 y");
+        near(outPlaneSolid.getDouble("oz"), 303.0, "基准面平移 z");
+        final CompoundTag outMirror = outSolids.getCompound(1);
+        near(outMirror.getDouble("mo"), 104.0, "镜像平面平移 x");
+        near(outMirror.getDouble("mo3"), 306.0, "镜像平面平移 z");
+        final CompoundTag outEdge = outSolids.getCompound(2)
+                .getList("edges", net.minecraft.nbt.Tag.TAG_COMPOUND).getCompound(0);
+        near(outEdge.getDouble("ax"), 100.0, "圆角边端点 A x");
+        near(outEdge.getDouble("bz"), 301.0, "圆角边端点 B z");
+
+        final net.minecraft.nbt.ListTag outGeom = out.getCompound("topo")
+                .getList("refs", net.minecraft.nbt.Tag.TAG_COMPOUND)
+                .getCompound(0).getList("geom", net.minecraft.nbt.Tag.TAG_DOUBLE);
+        near(((net.minecraft.nbt.DoubleTag) outGeom.get(0)).getAsDouble(), 101.0,
+                "拓扑点平移 x");
+        near(((net.minecraft.nbt.DoubleTag) outGeom.get(2)).getAsDouble(), 303.0,
+                "拓扑点平移 z");
+
+        final CompoundTag outGroup = out.getList("animations", net.minecraft.nbt.Tag.TAG_COMPOUND)
+                .getCompound(0).getList("groups", net.minecraft.nbt.Tag.TAG_COMPOUND)
+                .getCompound(0);
+        final net.minecraft.nbt.ListTag bbox = outGroup.getList("bbox",
+                net.minecraft.nbt.Tag.TAG_DOUBLE);
+        near(((net.minecraft.nbt.DoubleTag) bbox.get(0)).getAsDouble(), 100.0,
+                "动画 bbox 平移 x");
+        near(((net.minecraft.nbt.DoubleTag) bbox.get(5)).getAsDouble(), 302.0,
+                "动画 bbox 平移 z");
+        final net.minecraft.nbt.ListTag anchor = outGroup.getList("anchor",
+                net.minecraft.nbt.Tag.TAG_DOUBLE);
+        near(((net.minecraft.nbt.DoubleTag) anchor.get(2)).getAsDouble(), 301.0,
+                "动画 anchor 平移 z");
     }
 
     private static net.minecraft.nbt.ListTag uuidList(final java.util.UUID id) {

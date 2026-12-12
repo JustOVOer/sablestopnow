@@ -1040,7 +1040,15 @@ public final class VoxelCollisionService {
                         0.0, 0.0, 0.0,
                         bi.m00(), bi.m11(), bi.m22(), bi.m01(), bi.m02(), bi.m12()));
                 all.addAll(parts);
-                final SolidMassComposition.Result res = SolidMassComposition.combine(all);
+                SolidMassComposition.Result res = null;
+                try {
+                    res = SolidMassComposition.combine(all);
+                } catch (final com.ovo.sablestopnow.physics.Check.FrameViolation e) {
+                    // 旧蓝图的坏模型坐标不能把蓝图放置/服务端 tick 带崩。
+                    SablestopNow.LOGGER.error(
+                            "[blueprint-model] skip invalid solid mass parts for body {}: {}",
+                            mountId, e.getMessage());
+                }
                 if (res != null) {
                     // ⚠⚠ **不能直写质量** ✗✓（2026-10-03 定位 ✓）
                     //

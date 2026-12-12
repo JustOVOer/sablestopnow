@@ -13,6 +13,7 @@ import com.ovo.sablestopnow.sketch.Solid;
 import com.ovo.sablestopnow.sketch.SolidData;
 import com.ovo.sablestopnow.sketch.TopoData;
 import com.ovo.sablestopnow.sketch.TopoRef;
+import net.minecraft.core.BlockPos;
 import net.minecraft.nbt.CompoundTag;
 import net.minecraft.nbt.ListTag;
 import net.minecraft.nbt.NbtUtils;
@@ -20,6 +21,10 @@ import net.minecraft.nbt.Tag;
 import net.minecraft.server.level.ServerLevel;
 import net.minecraft.world.level.saveddata.SavedData;
 import org.jetbrains.annotations.Nullable;
+
+import dev.ryanhcode.sable.api.sublevel.SubLevelContainer;
+import dev.ryanhcode.sable.sublevel.ServerSubLevel;
+import dev.ryanhcode.sable.sublevel.SubLevel;
 
 import java.util.ArrayList;
 import java.util.HashSet;
@@ -55,14 +60,19 @@ public final class ModelBlueprintCodec {
     }
 
     /** 一张蓝图里的一个子结构。{@code sableId} 是蓝图局部 id，{@code blueprintUuid} 是 Toolgun 的局部 UUID。 */
-    public record FrameRef(int sableId, @Nullable UUID blueprintUuid, UUID sourceUuid) {
+    public record FrameRef(int sableId, @Nullable UUID blueprintUuid, UUID sourceUuid,
+                           @Nullable BlockPos sourceOrigin) {
     }
 
-    /** 把蓝图局部 id / UUID 解析成放置后的子结构 UUID；解析不到就返回 null。 */
+    /** 蓝图放置后的子结构，以及它在新 plot 里的存储原点。 */
+    public record PlacedBody(UUID body, @Nullable BlockPos origin) {
+    }
+
+    /** 把蓝图局部 id / UUID 解析成放置后的子结构；解析不到就返回 null。 */
     @FunctionalInterface
     public interface BodyResolver {
         @Nullable
-        UUID resolve(CompoundTag bodyTag);
+        PlacedBody resolve(CompoundTag bodyTag);
     }
 
     /**
@@ -158,6 +168,12 @@ public final class ModelBlueprintCodec {
             out.putUUID(ModelBlueprintNbt.BLUEPRINT_TAG, frame.blueprintUuid());
         }
         out.putUUID(ModelBlueprintNbt.SOURCE_TAG, body);
+        final BlockPos sourceOrigin = frame.sourceOrigin() != null
+                ? frame.sourceOrigin() : plotOrigin(findSubLevel(level, body));
+        if (sourceOrigin != null) {
+            out.putIntArray(ModelBlueprintNbt.ORIGIN_TAG,
+                    new int[]{sourceOrigin.getX(), sourceOrigin.getY(), sourceOrigin.getZ()});
+        }
         out.put(ModelBlueprintNbt.SKETCHES_TAG, sketches);
         out.put(ModelBlueprintNbt.SOLIDS_TAG, solids);
         out.put(ModelBlueprintNbt.TOPO_TAG, topoTag);
@@ -184,27 +200,44 @@ public final class ModelBlueprintCodec {
         int restored = 0;
         for (int i = 0; i < bodies.size(); i++) {
             final CompoundTag bodyTag = bodies.getCompound(i);
-            UUID placedBody = null;
+            PlacedBody placed = null;
             try {
-                placedBody = resolver.resolve(bodyTag);
+                placed = resolver.resolve(bodyTag);
             } catch (final RuntimeException e) {
                 SablestopNow.LOGGER.warn("[blueprint-model] body resolver failed: {}", e.toString());
             }
-            if (placedBody == null) {
+            if (placed == null || placed.body() == null) {
                 continue;
             }
             try {
+                final BlockPos sourceOrigin = readOrigin(bodyTag);
+                final BlockPos placedOrigin = placed.origin();
+                double dx = 0.0;
+                double dy = 0.0;
+                double dz = 0.0;
+                if (sourceOrigin != null && placedOrigin != null) {
+                    dx = placedOrigin.getX() - sourceOrigin.getX();
+                    dy = placedOrigin.getY() - sourceOrigin.getY();
+                    dz = placedOrigin.getZ() - sourceOrigin.getZ();
+                } else {
+                    SablestopNow.LOGGER.warn(
+                            "[blueprint-model] body {} has no source/placed plot origin; model coordinates may be stale",
+                            placed.body());
+                }
+                // 先平移到新 plot 的存储原点，再换新 UUID。顺序反了也不会错，
+                // 但平移必须在写回存档之前。
+                final CompoundTag translated = ModelBlueprintNbt.translate(bodyTag, dx, dy, dz);
                 final CompoundTag remapped = ModelBlueprintNbt.remap(
-                        bodyTag, placedBody, UUID::randomUUID);
+                        translated, placed.body(), UUID::randomUUID);
                 if (apply(level, remapped)) {
                     restored++;
                     // 蓝图先放方块、后补模型；模型碰撞必须在这里补建，
                     // 否则物理会停在“只有方块没有模型”的状态。
-                    SolidCollisionService.rebuild(level, placedBody);
+                    SolidCollisionService.rebuild(level, placed.body());
                 }
             } catch (final RuntimeException e) {
                 SablestopNow.LOGGER.warn("[blueprint-model] apply body {} failed: {}",
-                        placedBody, e.toString());
+                        placed.body(), e.toString());
             }
         }
         if (restored > 0) {
@@ -281,8 +314,44 @@ public final class ModelBlueprintCodec {
         return changed;
     }
 
-    private static CompoundTag writeTopoRef(final TopoRef ref) {
-        final CompoundTag tag = new CompoundTag();
+    @Nullable
+    private static BlockPos readOrigin(final CompoundTag bodyTag) {
+        if (!bodyTag.contains(ModelBlueprintNbt.ORIGIN_TAG, Tag.TAG_INT_ARRAY)) {
+            return null;
+        }
+        final int[] origin = bodyTag.getIntArray(ModelBlueprintNbt.ORIGIN_TAG);
+        return origin.length >= 3 ? new BlockPos(origin[0], origin[1], origin[2]) : null;
+    }
+
+    /** 子结构 plot 的存储原点（block 最小坐标），用于蓝图放置后平移模型。 */
+    @Nullable
+    public static BlockPos plotOrigin(@Nullable final ServerSubLevel sub) {
+        if (sub == null) {
+            return null;
+        }
+        try {
+            final var bounds = sub.getPlot().getBoundingBox();
+            return new BlockPos(bounds.minX(), bounds.minY(), bounds.minZ());
+        } catch (final RuntimeException e) {
+            return null;
+        }
+    }
+
+    @Nullable
+    private static ServerSubLevel findSubLevel(final ServerLevel level, final UUID body) {
+        try {
+            final SubLevelContainer container = SubLevelContainer.getContainer(level);
+            if (container == null) {
+                return null;
+            }
+            final SubLevel sub = container.getSubLevel(body);
+            return sub instanceof ServerSubLevel server ? server : null;
+        } catch (final RuntimeException e) {
+            return null;
+        }
+    }
+
+    private static CompoundTag writeTopoRef(final TopoRef ref) {        final CompoundTag tag = new CompoundTag();
         tag.putUUID("id", ref.id());
         tag.putString("kind", ref.kind().name());
         if (ref.bodyId() != null) {

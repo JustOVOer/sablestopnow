@@ -102,7 +102,7 @@ public class RevealPanel extends Container {
             // 折线色块按整屏高度铺：折线形状是屏幕级的，不能跟着“长出来的那一段”变形
             UiDraw.chevronBand(g, x, y, y + h, chevronDepth, right, fill, edge);
         } else {
-            UiDraw.rect(g, x, y, right - x, bottom - y, fill);
+            UiDraw.panelTexture(g, UiTextures.PANEL, x, y, right - x, bottom - y, 0xFFFFFFFF);
             // 外侧压一条高光边，色块才有厚度（GUI1.png 的左侧蓝栏就是这么画的）
             UiDraw.rect(g, Math.max(x, right - edgeW), y, Math.min(edgeW, right - x), bottom - y, edge);
         }

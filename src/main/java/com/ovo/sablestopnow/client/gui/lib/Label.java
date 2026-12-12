@@ -44,6 +44,8 @@ public class Label extends Widget {
     public Supplier<Component> text;
     /** 覆盖颜色（0 = 用主题正文色）。 */
     public int color;
+    /** 动态覆盖颜色（优先级高于 {@link #color}；返回 0 = 主题正文色）。 */
+    public Supplier<Integer> colorSupplier;
     public boolean shadow;
     public Align align = Align.LEFT;
     /**
@@ -157,6 +159,12 @@ public class Label extends Widget {
         return this;
     }
 
+    /** 每帧读取颜色（例如树根行按当前 depth 决定深/浅字色）。 */
+    public Label color(final Supplier<Integer> supplier) {
+        this.colorSupplier = supplier;
+        return this;
+    }
+
     public Label align(final Align value) {
         this.align = value;
         return this;
@@ -210,7 +218,8 @@ public class Label extends Widget {
 
     @Override
     public void render(final UiContext ctx, final GuiGraphics g) {
-        final int c = UiDraw.fade(color == 0 ? ctx.theme.text : color, alpha);
+        final int base = colorSupplier == null ? color : colorSupplier.get();
+        final int c = UiDraw.fade(base == 0 ? ctx.theme.text : base, alpha);
         final float sc = scaleOf(ctx);
         final int lineH = Math.max(1, Math.round(ctx.theme.baseLine * sc));
 

@@ -56,6 +56,20 @@ public class UiTheme {
     /** 钢蓝（次要强调，参考图里的 #7092BE）。 */
     public int steel = 0xFF7092BE;
 
+    // ---- Ore UI 资源化配色（见 docs/模型视图GUI资源化-设计与进度.md §2） ----
+    /** 淡蓝 title 条。 */
+    public int title = 0xFFAFC0F2;
+    /** title 条上的深蓝字。 */
+    public int titleText = 0xFF101A4A;
+    /** 树根/tab 的米白。 */
+    public int ivory = 0xFFE8E2D2;
+    /** 树根/tab 的 hover 米白。 */
+    public int ivoryHover = 0xFFF2EDE2;
+    /** 米白上的内凹灰线。 */
+    public int ivoryLine = 0xFFA8A8A8;
+    /** 米白上的正文。 */
+    public int textOnIvory = 0xFF1A1A1A;
+
     /** 按钮点击扫光的浅蓝（用户指定：点击后从左到右刷成浅蓝色）。 */
     public int sweep = 0xFF9FD8FF;
     /** 扫光前缘的亮边。 */

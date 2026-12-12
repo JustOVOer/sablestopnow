@@ -255,6 +255,7 @@ public final class ModelForceUi {
         body.add(new Separator());
         final Checkbox toggle = new Checkbox(enabled, () -> Component.translatable("model.force.enabled"));
         toggle.command(CMD_ENABLED);
+        toggle.switchStyle();
         // ⚠ 用 onChange 而不是 enabled.subscribe(...)：订阅写在建面板里的话，
         // 左栏每重建一次就多挂一条回调，勾一下会发出 N 个包（这类「写了多次调用」正是自检要拦的）。
         toggle.onChange = v -> {

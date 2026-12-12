@@ -99,3 +99,8 @@ AGENTS.md
 
 ### SolidWorks 界面截图（用户本地参考用 ✓ 有版权 ✗ 不随仓库分发 ✓）
 /智能尺寸参考图/
+
+### Ore UI-ify 原资源包（本地参考；只提交 gen_oreui_assets.py 生成的派生 PNG）
+/OREUI风格界面设计/
+### Python 缓存
+__pycache__/

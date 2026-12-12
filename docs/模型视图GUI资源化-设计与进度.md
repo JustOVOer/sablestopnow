@@ -1,0 +1,295 @@
+# 模型视图 GUI 资源化（Ore UI 风格）——设计与进度
+
+> **本文件是本轮的唯一上下文锚点。** 下次会话（包括压缩后）先读本文件，再读代码。
+> 当前状态：**资源化实现完成；`gradlew build` 与 `verify-all` 通过；模型视图/按钮/树/控件已完成实机视觉检查，等待用户最终验收。**
+> 文档版本：v1.1（2026-12-12）。
+> 目标：把整个 GUI 从“程序画矩形/渐变/圆角”迁移为“Ore UI-ify 风格贴图 + 九宫格拉伸”，**不改变交互逻辑**，窗口缩放/三栏避让逻辑保持不变。
+
+---
+
+## 0. 已确认决策（不要再问）
+
+用户 2026-12-12 的答复，按编号固定：
+
+| # | 决策 |
+|---|---|
+| **1B** | **整个 `gui.lib` 全站换皮**：模型视图、设置页、手杖相关弹层、动画/草图编辑器等所有使用 `client/gui/lib` 的界面一起迁移。 |
+| **2A** | 配色按当前深普蓝：面板底 `#1A2168`、暗底 `#141B58`、按钮 `#232B78`、hover `#2E3AA8`、pressed `#111744`、边框 `#4A56A8`、强调 `#3A6FD8`、title 淡蓝 `#AFC0F2`、树根/tab 米白 `#E8E2D2`。 |
+| **3A** | 三个栏都加淡蓝 title 条：左“编辑”、右“树状图”、顶“模型视图”，深蓝字。顶栏允许为 title 增高（**66 → 78px**）。 |
+| **4A** | 只有**当前 tab** 用米白 + 向上箭头变体；未选中 tab 用普通蓝色按钮贴图，仍留在顶栏内。 |
+| **5A** | 所有 `depth=0` 的物理结构根节点都用米白右箭头变体，左侧伸出右边栏 **5px**；右侧箭头是装饰、不参与点击；hover/选中各一档。 |
+| **6** | 这个风格的按钮是立体的：**按下后视觉高度变化**（向下 1px、高度 -1px，模拟下沉），pressed 贴图用 normal 压暗 + 反转高光生成；**扫光保持现状**（仍是左→右刷过、保留确定绿/删除红/其它浅蓝的语义色）。 |
+| **7A** | 草图图元按键改成**纯图标 + hover tooltip**；图标 20×20，白色线稿 + 淡蓝高光；共 7 个：选择、直线、矩形、圆、圆弧、贝塞尔、辅助线。 |
+| **8A** | 资源包确认为 **MIT**。裁切/调色后的派生 PNG **随仓库提交**，在 `THIRD-PARTY-NOTICES.md` 与本文登记来源与 MIT 原文。 |
+
+### 不变量（硬性）
+
+1. **不改逻辑**：输入、命中、撤销、选择、布局、窗口缩放、三栏避让、折叠动画、tab 切换、树选择全部保持原行为。
+2. **不改世界渲染**：草图/模型的世界空间渲染不受影响，只改 GUI 层。
+3. **GUI 随窗口缩放**：`CollapsiblePanel.fraction(...)`、`UiLayer` dock/padding 保持原样。
+4. **按钮命中矩形不变**：按下只改**绘制矩形**，不改 `x/y/w/h` 与 `hit()`。
+5. **扫光不变**：`sweepClock`、`SWEEP_SECONDS`、`FADE_SECONDS`、`autoSweepColor()` 的语义保留（第二轮只把触发时机从按下改到抬起，见 §0.1）。
+6. **贴图最近邻**：像素风不糊；所有缩放走九宫格，不整体拉伸小图。
+7. **先用文档、再改代码**：任何设计变化先追加到本文件 §3/§4，再动代码。
+
+---
+
+## 0.1 第二轮修正（2026-12-12，用户 11 条）
+
+用户逐条反馈，按原编号固定；实现完成一项就在右侧打勾。
+
+| # | 要求 | 实现方式 | 状态 |
+|---|---|---|---|
+| 1 | hover 要变浅色，不要高亮外框 | 重新生成 `button_hover.png`：以 normal 为底，整体提亮，保留原深色边框，去掉 highlighted 的亮白外框。 | [x] |
+| 2 | 切换式按键不要高亮，改成按下样式 | `Button.toggled` 与 `held` 共用 pressed 贴图与 `y+1 / h-1` 下沉；toggled 不再用 active 亮色。 | [x] |
+| 3 | 边栏额外阴影去掉 | `Panel.render` 删除 `x+1,y+2` 的半透明阴影；贴图自带立体感。 | [x] |
+| 4 | 扫光从按下触发改成抬起触发 | `mouseDown` 不再启动 sweep；`mouseUp` 在命中按钮内时启动 sweep。 | [x] |
+| 5 | 米白按键更白 | `IVORY` 主色由 `#E8E2D2` 提到 `#F2EFE6`，hover 再亮一档。 | [x] |
+| 6 | 草图辅助线模式开关改成切换式 | `constructionTool` 保持 `toggled`，自动走第 2 条的“按下”外观；并配切换图标。 | [x] |
+| 7 | 草图图标用 1px 清晰线条，去毛刺 | 图标改为 20×20 原生绘制，1px 线宽、无阴影/无抗锯齿；`iconSource(20,20)`，按 20px 原尺寸画。 | [x] |
+| 8 | 按键颜色稍亮，与背景区分 | 按钮主色提到 `#2C358C`（面板仍 `#1A2168`）；pressed `#111744`。 | [x] |
+| 9 | 所有米白元素基于原 button；右箭头 45° 等腰直角三角形、无分隔线、保留立体；上箭头也 45° | 树根/tab 的米白底改为从 `button.png` 调色派生；右箭头用连续 45° 三角帽，删除竖分隔线；上箭头改成 45° 三角形。 | [x] |
+| 10 | 开关类用资源包开关；打勾类用立体风格，勾选后中心绿色正方形 | `Checkbox` 增加 `Style.SWITCH/CHECK`；开关直接用 `icon/toggle_on/off.png`；打勾用 `widget/checkbox*.png`，先旋转 45° 再缩到 12×12。 | [x] |
+| 11 | 全部记入文档，一项项对着改 | 本节 + §5 进度日志；每改一项更新状态。 | [x] |
+
+### 0.2 第三轮修正（2026-12-12，用户补充）
+
+| # | 要求 | 实现 |
+|---|---|---|
+| 12 | checkbox 贴图先旋转 45° 再转目标分辨率 | `gen_oreui_assets.py` 对 `widget/checkbox*.png` 旋转 45°、alpha 阈值、再 12×12；勾选后中心是绿色方块（旋转后的白色中心）。 |
+| 13 | 数值滑动条使用 `slider_handle.png` / `slider_handle_highlighted.png` / `slider_highlighted.png` | `Slider` 使用 pack 的 200×20 `slider.png` 轨道与 8×20 手柄；hover/drag 切到 highlighted 变体（重新调色保证可见）。 |
+| 14 | 米白贴图凹槽里箭头与本体同色，斜线要直，更白 | 树根 body/arrow 使用同一 ivory 色；内凹线延伸到箭头斜边；45° 三角；`IVORY` 提到 `#F2EFE6`。 |
+| 15 | 草图辅助线/其他图元改成切换式 | `sketchToolButton` 再次点击同一工具回到 `SELECT`；`constructionTool` 同一布尔切换；toggled 走按下样式。 |
+| 16 | 上边栏“功能触发点 / 模型动画 / 文字”动图用 1px 清晰线条重绘 | `feature_sheets()` 生成 18×18 × 24 帧、1px 线；`featureIconButton` 对这三项使用 18px 帧，其余仍是 36px。 |
+| 17 | 树状图展开小箭头不要字母 V | 用 `chevron_down.png` / `chevron_right.png`（旋转 90° 的同一图形）。 |
+
+### 0.3 第二轮配色补充
+
+| 名称 | Hex | 说明 |
+|---|---|---|
+| button | `#2C358C` | 比面板亮，保证按钮从背景里跳出来 |
+| buttonHover | `#3A4AB0` | 整体提亮，不再加亮白外框 |
+| buttonPress | `#111744` | 按下/切换共用 |
+| panel | `#1A2168` | 三栏底 |
+| ivory | `#F2EFE6` | 树根/tab 的米白 |
+| ivoryHover | `#FBFAF4` | 米白 hover |
+| switchOn | `#4F9A3A` | 开关滑块（绿色） |
+| checkGreen | `#57C86A` | 勾选框中心方块 |
+
+
+
+---
+
+## 1. 资源包与许可
+
+- 源文件：`OREUI风格界面设计/Ore_UI-ify_v1.1.zip`
+- 用户展开目录：`OREUI风格界面设计/assets/minecraft/textures/gui/sprites/{icon,widget}/`
+  （toggle/checkbox/slider 直接从该目录取）。
+- `pack.mcmeta` 描述：`Imagined from Bedrock's OreUI (by Sodie)`
+- 用户确认：**MIT 协议**。
+- 本项目：MIT（`LICENSE.md`），兼容。
+- 派生方式：读取 zip 内 PNG → 保留 alpha/立体高光 → 按 §2A 调色 → 输出到
+  `src/main/resources/assets/sablestopnow/textures/gui/oreui/`。
+- 生成脚本：`tools/gen_oreui_assets.py`（可重复生成；PNG 与脚本都入库）。
+- 声明：`THIRD-PARTY-NOTICES.md` 增加 “Ore UI-ify” 一节，附 MIT 原文与版权归属。
+
+### 1.1 关键素材
+
+| 源素材 | 尺寸 | 用途 | 源 mcmeta |
+|---|---|---|---|
+| `widget/button.png` | 200×20 | 按钮 normal | `nine_slice border=4` |
+| `widget/button_highlighted.png` | 200×20 | 按钮 hover | `border=4` |
+| `widget/button_disabled.png` | 200×20 | 按钮 disabled | `border=4` |
+| `widget/text_field.png` | 200×20 | 输入框 normal | `border 1/3/1/1` |
+| `widget/text_field_highlighted.png` | 200×20 | 输入框 focused | 同上 |
+| `widget/slider.png` | 200×20 | 滑条轨道 | `border=3` |
+| `widget/slider_highlighted.png` | 200×20 | 滑条 hover 轨道 | 同上 |
+| `widget/slider_handle.png` | 8×20 | 滑条手柄 | `border 2/2/2/3` |
+| `widget/slider_handle_highlighted.png` | 8×20 | 滑条 hover 手柄 | 同上 |
+| `widget/scroller.png` | 6×32 | 滚动条滑块 | 九宫格 |
+| `icon/toggle_on.png` / `toggle_off.png` | 26×14 | 开关（原图直接用） | — |
+| `widget/checkbox*.png` | 56×56 | 复选框（旋转 45° → 12×12） | — |
+| `container/creative_inventory/tab_top_*` | 26×32 | tab 参考 | 直接缩放/裁切 |
+| `popup/background.png` | 236×34 | 菜单/弹窗底 | `border=6` |
+| `advancements/window.png` | 256×256 | 大弹窗参考 | — |
+| 各 `icon/*.png` | 16×16 | 通用图标参考 | — |
+
+包内**没有**、需要生成/重绘的：
+- pressed 按钮（由 normal 压暗 + 高光反转）
+- 米白右箭头树根行 / 上箭头 tab（3 个状态）
+- 7 个草图图元图标
+- 展开/收起、下拉箭头的小 chevron（若不复用现有程序线条）
+
+---
+
+## 2. 调色板与贴图映射
+
+### 2.1 颜色（ARGB 取色基准）
+
+| 名称 | Hex | 用途 |
+|---|---|---|
+| panel | `#1A2168` | 面板底 |
+| panelDark | `#141B58` | 列表/输入框暗底 |
+| panelLight | `#262E86` | 行 hover/浅底 |
+| button | `#2C358C` | 按钮 normal（比面板亮一档） |
+| buttonHover | `#3A4AB0` | 按钮 hover（整体提亮、无外框） |
+| buttonPress | `#111744` | 按钮 pressed / 切换按下 |
+| border | `#4A56A8` | 外框/弱边 |
+| accent | `#3A6FD8` | 选中/强调 |
+| title | `#AFC0F2` | 三栏 title 条 |
+| titleText | `#101A4A` | title 条上的字 |
+| ivory | `#F2EFE6` | 树根/tab |
+| ivoryHover | `#FBFAF4` | 树根/tab hover |
+| ivoryLine | `#A8A8A8` | 内凹线/灰边 |
+| switchOn | `#4F9A3A` | 开关滑块（绿色） |
+| checkGreen | `#57C86A` | 勾选框中心方块 |
+| text | `#FFFFFF` | 正文 |
+| textDim | `#B9C0EE` | 次要 |
+| textOnIvory | `#1A1A1A` | 米白上的字 |
+
+### 2.2 贴图生成规则
+
+源贴图基本是中性灰。保留每个像素的相对明度做“明度 → 蓝色渐变映射”，而不是整个乘一个蓝色：
+
+- 蓝色按钮：`L30→#111744`、`L49→#181E5C`、`L72→#232B78`、`L90→#2C378C`、`L109→#3A4AA8`、`L124→#4A56A8`、`L255→#DCE4FF`
+- title 淡蓝：`L30→#7D8EC9`、`L49→#8FA0D8`、`L72→#AFC0F2`、`L90→#C2D0FA`、`L109→#D7E1FF`、`L255→#FFFFFF`
+- 米白：`L30→#6E6A60`、`L49→#9A9588`、`L72→#C9C3B4`、`L90→#D8D2C3`、`L109→#E8E2D2`、`L124→#F2EDE0`、`L255→#FFFFFF`
+
+其余 alpha 原样保留。pressed 从 normal 生成：下移 1px 的亮边压暗、整体再压一档。
+
+### 2.3 九宫格
+
+- 普通按钮/面板：`border=4`（源尺寸 200×20；高度不足时上下边各取 2/3，中心留 1px）。
+- 小控件（12–14px 高）：**compact 变体** `border=2`，避免边框吃光中心。
+- 输入框：`left=1, top=3, right=1, bottom=1`。
+- 树根行：水平三段：左帽 3px、中间 tile、右箭头 10px；高度固定 12px。
+- Tab：水平九宫格 + 单独的向上箭头 overlay；箭头不随宽度拉伸。
+- 所有贴图设置 `setFilter(false,false)`（最近邻）。
+
+---
+
+## 3. 代码结构
+
+新增/修改（逻辑不变，只改绘制）：
+
+| 文件 | 改动 |
+|---|---|
+| `client/gui/lib/UiTextures.java` | **新增**：全部 `ResourceLocation`、状态枚举、九宫格边界常量。 |
+| `client/gui/lib/UiDraw.java` | **新增** `nineSlice(...)`、`image(...)`、`texturedButton(...)`、`texturedPanel(...)`、`texturedTitle(...)`、`texturedTab(...)`、`texturedTreeRoot(...)`、`texturedInput(...)`、`texturedCheckbox(...)`、`texturedSlider(...)`、`texturedScrollbar(...)`、`texturedTooltip(...)`；保留旧方法作 fallback/程序线使用。 |
+| `client/gui/lib/UiTheme.java` | 新增 `title`、`titleText`、`ivory`、`ivoryLine`、`textOnIvory` 等字段；保留旧颜色。 |
+| `client/gui/lib/Button.java` | 按 `held/hover/toggled/enabled` 选贴图；按下绘制矩形 `y+1, h-1`，文字/图标同步下移 1px；扫光完全保持。 |
+| `client/gui/lib/Panel.java` | 贴图底 + 淡蓝 title 条；`titleH` 保持 14。 |
+| `client/gui/lib/CollapsiblePanel.java` | 折叠按钮改贴图按钮；面板本体沿用 Panel。 |
+| `client/gui/lib/Tabs.java` | 底栏贴图；当前 tab 米白+上箭头；未选中蓝色；宽度/命中不变。 |
+| `client/gui/lib/TreeView.java` | 树背景/滚动条贴图；`depth==0` 行画米白右箭头根行（左伸 5px，越过 scissor 先在树层画背景，再画行内容）。 |
+| `client/gui/lib/TextField.java` | 输入框贴图 normal/focused；文字/光标坐标不变。 |
+| `client/gui/lib/Checkbox.java` | `Style.CHECK`（打勾，pack checkbox 旋转 45° 后 12×12）与 `Style.SWITCH`（pack toggle_on/off 26×14）；默认 CHECK，开关类显式 `.switchStyle()`。 |
+| `client/gui/lib/Slider.java` | pack `slider.png` 轨道 + `slider_handle.png` 手柄；hover/drag 切 highlighted 变体。 |
+| `client/gui/lib/ScrollPane.java` | 滚动条 track/thumb 贴图。 |
+| `client/gui/lib/MenuList.java`/`Dropdown.java`/`ComboBox.java` | 菜单/下拉底贴图；箭头用 `chevron_down.png`。 |
+| `client/gui/lib/UiRoot.java` | tooltip 底贴图。 |
+| `client/model/ModelUi.java` | 顶栏/左右栏改 title；草图图元按钮改 `icon` + `tooltip`；`TOP_H=78`；`layoutSidesBelowTop()` 继续用 `TOP_H`；草图工具点击再点同一切回 `SELECT`；trigger/animation/text 使用 18×18 1px 动图帧。 |
+| `textures/gui/feature/{trigger,animation,text}.png` | 24 帧 18×18 sprite sheet，1px 线、无阴影。 |
+| `tools/gen_oreui_assets.py` | 从 pack 裁切/旋转/调色/重绘；checkbox 旋转 45°、toggle 使用原图、slider 使用原图、树根/tab/图标/动图生成。 |
+
+### 3.1 Button 状态机（不改逻辑）
+
+```
+enabled == false       -> button_disabled.png   (视觉 y, h)
+held == true           -> button_pressed.png    (视觉 y+1, h-1)
+toggled == true        -> button_active.png     (视觉 y, h)
+hover > 0              -> normal + hover 贴图叠加 alpha
+otherwise              -> button_normal.png
+```
+
+- 按下时**不**改 `x/y/w/h`，只改 `drawY = y + 1`、`drawH = h - 1`、文字 `ty + 1`。
+- 按下时原 `y..y+1` 画一条深色“凹槽”贴图/1px 阴影，强化下沉感。
+- 扫光用 `drawY/drawH` 作为裁剪/填充矩形，仍然从左到右、淡出、语义色不变。
+
+### 3.2 树根行
+
+- `TreeView.render` 在 `renderChildren` 之前，遍历 `rows` 中 `depth==0 && visible` 的行：
+  - 背景从 `x - 5` 画到 `x + w + 3`，高度 `row.h`。
+  - 用 `tree_root_normal/hover/selected.png` 水平 3 段绘制。
+  - 只在该行完整位于树可视区内时画，避免上下溢出。
+- `RowWidget.render` 对 `depth==0` 跳过自己的旧矩形底色；内容/箭头/点击不变。
+- 右侧箭头是纹理的一部分，不注册命中。
+
+### 3.3 Tab
+
+- `Tabs` 底栏贴图；每个 tab 背景按 active/inactive 选贴图。
+- active：米白 `tab_active.png` + `tab_arrow_up.png`（箭头在顶部，宽 7px，居中偏左），文字 `textOnIvory`。
+- inactive：蓝色 compact 按钮贴图，文字 `textDim`。
+- 选中指示条（旧 `accent` 底）删除，改由 active 贴图表意；hover 仍用轻微亮色覆盖。
+- `tabW`/`padX`/点击矩形不变；箭头 overlay 不影响命中。
+
+### 3.4 三栏 title
+
+- `TOP_H = 78`（原 66 + 12）。
+- 顶栏 Panel：`drawTitle=true`、`title("model.top.title")`，浅蓝 title 条。
+- 左栏：`drawTitle=true`、`title("model.left.title")`；删掉 body 里重复的 `Label`（纯视觉去重）。
+- 右栏：沿用 `title("model.tree.title")`，改浅蓝条。
+- `layoutSidesBelowTop()`、HUD 的 `TOP_H + 6` 自动跟随；窗口缩放逻辑不变。
+
+### 3.5 草图图元按钮
+
+- `sketchToolButton(...)` 增加 `icon(UiTextures.sketchIcon(tool))`、`iconSize=20`，`tooltipKey` 指向现有/新增标签。
+- 按钮不再显示文字，`buildToolRows` 按图标宽度装箱；点击/选中逻辑不变。
+- 7 个图标：`sketch_select/line/rectangle/circle/arc/bezier/construction`，32×32 PNG，最近邻绘制到 20×20。
+- 辅助线按钮（`constructionTool`）也走同一套图标。
+
+---
+
+## 4. 验收清单
+
+### 4.1 资源/构建
+
+- [ ] 生成脚本可重复运行，输出全部 PNG。
+- [ ] 贴图全部在 `src/main/resources/assets/sablestopnow/textures/gui/oreui/`。
+- [ ] `THIRD-PARTY-NOTICES.md` 有 Ore UI-ify / Sodie / MIT 原文。
+- [ ] `gradlew build` 通过。
+- [ ] `verify-all.ps1` 通过（GUI lint 不因新绘制报错）。
+
+### 4.2 视觉/实机
+
+- [ ] 按钮：normal / hover / pressed / disabled / active 五态可辨；按下有 1px 下沉；扫光仍左→右、文字变深、确定绿/删除红。
+- [ ] 三栏：淡蓝 title 条、深蓝字；左“编辑”、右“树状图”、顶“模型视图”。
+- [ ] tab：当前页米白上箭头，其它蓝色；切换/命中不变。
+- [ ] 树根：米白右箭头、左侧伸出 5px、hover/选中变化；右侧箭头不抢点击。
+- [ ] 输入框：normal/focused 贴图；光标、选区、滚动不变。
+- [ ] 复选框/滑条/滚动条/下拉/菜单/tooltip：贴图正常。
+- [ ] 草图图元：7 个纯图标、hover 出名称、选中高亮；点击工具行为不变。
+- [ ] 窗口缩放：三栏比例、折叠、避让、tab/树命中都不变。
+- [ ] 没有因为新增绘制触发 `GUI_LINT`/raw drawing 检查。
+
+### 4.3 性能/边界
+
+- [ ] 1920×1017（GUI scale 2）与 854×480 小窗口都正常。
+- [ ] 高 GUI scale 下贴图不糊、不出现九宫格接缝。
+- [ ] 折叠到 14px 窄条时 title/按钮不溢出。
+- [ ] 树根行在滚动/展开动画时不闪、不被裁剪。
+
+---
+
+## 5. 进度日志
+
+| 日期 | 提交 | 内容 | 验证 |
+|---|---|---|---|
+| 2026-12-12 | 本次提交 | 文档：登记 1B/2A/3A/4A/5A/6/7A/8A、调色板、素材表、代码结构、验收清单 | 仅文档 |
+| 2026-12-12 | 本次提交 | 资源层：生成 Ore UI 调色贴图（按钮/面板/输入框/tab/树根/开关/checkbox/slider/滚动条/图标/三张动图） | `gen_oreui_assets.py` 可重复运行 |
+| 2026-12-12 | 本次提交 | 控件层：Button 五态+按下下沉+抬起扫光；Panel 去阴影；Tabs 米白上箭头；TreeView 根行/箭头；TextField/Checkbox/Slider/Menu/Dropdown/Tooltip 贴图化 | `gradlew build` 编译通过 |
+| 2026-12-12 | 本次提交 | 模型视图：三栏淡蓝 title、顶栏 78px、草图图元 20×20 1px 图标、工具切换式、trigger/animation/text 18×18 动图 | 实机截图检查（模型视图三栏/树/按钮/工具） |
+|  |  |  |  |
+
+> 追加规则：每完成一步就加一行；不要删除旧行。
+
+---
+
+## 6. 交接提示
+
+1. 先读 §0 决策和 §3 代码结构；不要重新问用户。
+2. 资源生成脚本是唯一贴图来源；不要手改 PNG 后忘记脚本。
+3. 逻辑改动是红线：只允许改 `render/measure` 和视觉字段；命中、布局、状态机不动。
+4. 按钮的“按下下沉”只改绘制矩形，不改 `x/y/w/h`；扫光不要重写。
+5. 树根行必须绕过 `TreeView` 的 scissor 先画背景，否则左伸 5px 会被裁掉。
+6. 顶栏高度从 66 改 78 后，检查 HUD/侧栏/小窗口避让。

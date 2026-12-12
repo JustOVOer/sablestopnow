@@ -153,11 +153,11 @@ public class Dropdown<T> extends Widget {
     @Override
     public void render(final UiContext ctx, final GuiGraphics g) {
         final UiTheme th = ctx.theme;
-        int bg = 0xF01A2070;
+        UiDraw.buttonTexture(g, UiTextures.BUTTON_NORMAL, x, y, w, h, 0xFFFFFFFF);
         if (hover.value() > 0.001) {
-            bg = Anim.lerpColor(bg, th.panelLight, hover.f());
+            final int a = Math.max(0, Math.min(255, Math.round(hover.f() * 235.0f)));
+            UiDraw.buttonTexture(g, UiTextures.BUTTON_HOVER, x, y, w, h, (a << 24) | 0xFFFFFF);
         }
-        UiDraw.panel(g, x, y, w, h, bg, th.borderSoft);
         final Option<T> current = current();
         int tx = x + 3;
         if (current != null && current.icon != null) {
@@ -167,11 +167,9 @@ public class Dropdown<T> extends Widget {
         final String text = current == null ? "" : current.label.getString();
         UiDraw.text(g, ctx.font, UiDraw.ellipsize(ctx.font, text, w - (tx - x) - 10, th.fontScale),
                 tx, textY(ctx, y, h), enabled ? th.text : th.textDisabled, th.fontScale, false);
-        // 箭头：展开时上下翻转（工程界面的折线箭头，而不是原版的实心三角）
-        final double ax = x + w - 7.0;
-        final double ay = y + h / 2.0 + (openAnim.progress() - 0.5) * 1.6;
-        final double flip = 1.0 - openAnim.progress() * 2.0;
-        UiVector.line(g, ax - 2.5, ay - 1.2 * flip, ax, ay + 1.2 * flip, 1.5f, th.textDim);
-        UiVector.line(g, ax, ay + 1.2 * flip, ax + 2.5, ay - 1.2 * flip, 1.5f, th.textDim);
+        // 箭头：展开时上下翻转（Ore UI 像素 chevron）
+        final int ay = y + (h - 5) / 2 + (openAnim.progress() > 0.5 ? 1 : 0);
+        UiDraw.image(g, openAnim.progress() > 0.5 ? UiTextures.CHEVRON_UP : UiTextures.CHEVRON_DOWN,
+                x + w - 11, ay, 9, 5, 9, 5, 0xFFFFFFFF);
     }
 }

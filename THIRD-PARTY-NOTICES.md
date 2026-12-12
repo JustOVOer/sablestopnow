@@ -172,3 +172,47 @@ SOFTWARE.
 > MIT 与本项目自身的 MIT 完全兼容：无 copyleft、不要求开源我们的代码，只需保留声明。
 > **只从 csg.js 本体移植**（MIT）；没有从 JCSG（BSD，且依赖 GPL 的 vecmath）或
 > 许可不明的 Java 移植版抄任何代码。
+
+---
+
+## 6. **Ore UI-ify** —— GUI 贴图风格与派生贴图（**已打包**：调色后的 PNG）
+
+- **用途**：模型视图/设置页/草图编辑器等整个 GUI 的 Ore UI 立体贴图风格。
+- **来源**：`OREUI风格界面设计/Ore_UI-ify_v1.1.zip`（资源包内描述为
+  `Imagined from Bedrock's OreUI (by Sodie)`）。
+- **许可**：**MIT License**（用户 2026-12-12 确认；版权归 Sodie）。
+- **我们实际采用了什么**：
+  - 从资源包中裁切 `button`、`text_field`、`slider`、`scroller`、`checkbox`、
+    `tab`、`popup` 等 GUI 贴图；
+  - 用 `tools/gen_oreui_assets.py` 按本项目的普蓝/淡蓝/米白配色做**明度映射调色**，
+    保留原 alpha 与立体高光，生成派生 PNG；
+  - 额外生成 pressed 态、树根右箭头、上箭头 tab、草图图元图标等本项目专用变体；
+  - 派生 PNG 位于 `src/main/resources/assets/sablestopnow/textures/gui/oreui/`，
+    随本仓库以 MIT 分发。
+- **没有采用的部分**：资源包内与 GUI 无关的方块/物品/音效/字体资源没有引入。
+- **许可义务**：随附下方 MIT 原文；原始资源包与生成脚本的对应关系见
+  `docs/模型视图GUI资源化-设计与进度.md` §1。
+
+```
+MIT License
+
+Copyright (c) Sodie
+
+Permission is hereby granted, free of charge, to any person obtaining a copy
+of this software and associated documentation files (the "Software"), to deal
+in the Software without restriction, including without limitation the rights
+to use, copy, modify, merge, publish, distribute, sublicense, and/or sell
+copies of the Software, and to permit persons to whom the Software is
+furnished to do so, subject to the following conditions:
+
+The above copyright notice and this permission notice shall be included in all
+copies or substantial portions of the Software.
+
+THE SOFTWARE IS PROVIDED "AS IS", WITHOUT WARRANTY OF ANY KIND, EXPRESS OR
+IMPLIED, INCLUDING BUT NOT LIMITED TO THE WARRANTIES OF MERCHANTABILITY,
+FITNESS FOR A PARTICULAR PURPOSE AND NONINFRINGEMENT. IN NO EVENT SHALL THE
+AUTHORS OR COPYRIGHT HOLDERS BE LIABLE FOR ANY CLAIM, DAMAGES OR OTHER
+LIABILITY, WHETHER IN AN ACTION OF CONTRACT, TORT OR OTHERWISE, ARISING FROM,
+OUT OF OR IN CONNECTION WITH THE SOFTWARE OR THE USE OR OTHER DEALINGS IN THE
+SOFTWARE.
+```

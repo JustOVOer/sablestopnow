@@ -472,6 +472,7 @@ public final class AnimUi {
             final Checkbox out = new Checkbox(() -> output, v -> {
                 output = v;
             }, () -> Component.translatable("model.anim.output"));
+            out.switchStyle();
             body.add(out);
         }
 

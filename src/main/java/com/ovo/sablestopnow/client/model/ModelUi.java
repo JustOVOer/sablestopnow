@@ -54,8 +54,8 @@ public final class ModelUi {
     public static final String LAYER_PICKS = "model.picks";
     public static final String LAYER_HUD = "model.hud";
 
-    // 顶部栏：竖排特征键需要 36px 图标 + 文字 ⇒ 从 36 提高到 78
-    private static final int TOP_H = 66;
+    // 顶部栏：竖排特征键需要 36px 图标 + 文字 ⇒ 从 36 提高到 78（Ore UI title 条占 12）
+    private static final int TOP_H = 78;
     private static final int TREE_W = 138;
     private static final int LEFT_W = 152;
 
@@ -196,7 +196,8 @@ public final class ModelUi {
         layer.slideFromY = -TOP_H;
 
         final Panel bar = new Panel();
-        bar.drawTitle = false;
+        bar.drawTitle = true;
+        bar.title("model.top.title");
         bar.dock = Layouts.Dock.TOP;
         bar.prefH = TOP_H;
         bar.layout = Layouts.vbox(2, 2);
@@ -415,9 +416,13 @@ public final class ModelUi {
         button.iconSize(18);
         button.gap = 2;
         if (textureId != null) {
+            // trigger/animation/text are redrawn as native 18x18 1px-line sheets;
+            // the older feature sheets remain 36x36.
+            final int sheetPx = ("trigger".equals(textureId) || "animation".equals(textureId)
+                    || "text".equals(textureId)) ? 18 : 36;
             button.sheet(net.minecraft.resources.ResourceLocation.fromNamespaceAndPath(
                     "sablestopnow", "textures/gui/feature/" + textureId + ".png"),
-                    36, 36, 24, 12);
+                    sheetPx, sheetPx, 24, 12);
         }
         if (hintKey != null) {
             button.tooltipKey(hintKey);
@@ -698,7 +703,7 @@ public final class ModelUi {
         }).width(Widget.FILL));
           // item 11: connected texture toggle (needs block ctm data)
           body.add(new com.ovo.sablestopnow.client.gui.lib.Checkbox(
-                  textureConnected, "model.texture.connected"));
+                  textureConnected, "model.texture.connected").switchStyle());
 
         if (look.hasTexture()) {
             body.add(new Button(Component.translatable("model.texture.clear"),
@@ -1097,16 +1102,35 @@ public final class ModelUi {
     private static Button sketchToolButton(final String labelKey,
                                            final com.ovo.sablestopnow.sketch.SketchSession.Tool value,
                                            final com.ovo.sablestopnow.sketch.SketchSession session) {
-        final Button button = new Button(Component.translatable(labelKey), () -> {
-            com.ovo.sablestopnow.client.SketchClient.mode().setTool(value);
+        // 图元按键：纯图标 + hover 名称（Ore UI 风格）；点击/高亮逻辑保持原样。
+        final Button button = new Button(Component.empty(), () -> {
+            final var mode = com.ovo.sablestopnow.client.SketchClient.mode();
+            // 图元工具改成切换式：再点一次同一个工具回到选择态。
+            mode.setTool(session.tool() == value
+                    ? com.ovo.sablestopnow.sketch.SketchSession.Tool.SELECT : value);
             // 可观测性 ✓（放模组侧：SketchSession 被离线 harness 单独编译 ✗ 不能依赖 SablestopNow ✓）
-            com.ovo.sablestopnow.SablestopNow.LOGGER.info("[sketch] tool={}", value);
+            com.ovo.sablestopnow.SablestopNow.LOGGER.info("[sketch] tool={}", mode.session().tool());
             refreshLeftPanel();
         });
-        // ⚠ 宽度不在这里定 ✗：调用方会按**完整标签**量宽后显式 size(...) ✓
-        //   （本轮需求 ⑤：图元按键要完整显示名称 ⇒ 由 buildToolRows 装箱 ✓）
+        button.icon(sketchToolIcon(value)).iconSize(20).iconSource(20, 20);
+        button.tooltipKey(labelKey);
+        // ⚠ 宽度不在这里定 ✗：调用方会按图标 + 内边距量宽后显式 size(...) ✓
         button.toggled = session.tool() == value;
         return button;
+    }
+
+    /** 草图工具 → Ore UI 图元图标。 */
+    private static net.minecraft.resources.ResourceLocation sketchToolIcon(
+            final com.ovo.sablestopnow.sketch.SketchSession.Tool value) {
+        return switch (value) {
+            case SELECT -> com.ovo.sablestopnow.client.gui.lib.UiTextures.SKETCH_SELECT;
+            case LINE -> com.ovo.sablestopnow.client.gui.lib.UiTextures.SKETCH_LINE;
+            case RECTANGLE -> com.ovo.sablestopnow.client.gui.lib.UiTextures.SKETCH_RECTANGLE;
+            case CIRCLE -> com.ovo.sablestopnow.client.gui.lib.UiTextures.SKETCH_CIRCLE;
+            case ARC -> com.ovo.sablestopnow.client.gui.lib.UiTextures.SKETCH_ARC;
+            case BEZIER -> com.ovo.sablestopnow.client.gui.lib.UiTextures.SKETCH_BEZIER;
+            default -> com.ovo.sablestopnow.client.gui.lib.UiTextures.SKETCH_SELECT;
+        };
     }
 
     /**
@@ -1136,20 +1160,22 @@ public final class ModelUi {
         int used = 0;
         for (final Button b : buttons) {
             final String text = b.label == null ? "" : b.label.get().getString();
+            final boolean iconOnly = b.hasIcon() && text.isEmpty();
             int natural = ((b.hasIcon() ? b.iconSize : 0)
                     + (b.hasIcon() && !text.isEmpty() ? b.gap : 0)
                     + (mc == null ? 24 : th.textW(mc.font, text)))
                     + th.padX * 2 + 2;
-            natural = Math.max(24, natural);
+            natural = Math.max(iconOnly ? 24 : 24, natural);
             final int want = Math.min(natural, avail); // 极窄面板：给到可用宽，文字省成省略号
+            final int rowH = iconOnly ? Math.max(22, b.iconSize + 4) : 12;
             if (line == null || (used > 0 && used + 3 + want > avail)) {
                 line = new com.ovo.sablestopnow.client.gui.lib.Container();
                 line.layout = com.ovo.sablestopnow.client.gui.lib.Layouts.hbox(0, 3);
-                line.prefH = 12;
+                line.prefH = rowH;
                 body.add(line);
                 used = 0;
             }
-            b.size(want, 12);
+            b.size(want, rowH);
             line.add(b);
             used += (used > 0 ? 3 : 0) + want;
         }
@@ -1523,6 +1549,13 @@ public final class ModelUi {
         final UiLayer treeLayer = Ui.layer(LAYER_TREE);
         if (treeLayer != null) {
             treeLayer.root.padding(4, top, 4, 4);
+        }
+        // 提示条只占两侧栏之间，避免盖住左右栏的淡蓝 title 条。
+        final UiLayer hud = Ui.layer(LAYER_HUD);
+        if (hud != null) {
+            final int lw = leftPanelRef == null ? 0 : leftPanelRef.w;
+            final int rw = treePanelRef == null || !treeVisible ? 0 : treePanelRef.w;
+            hud.root.padding(lw + 8, TOP_H + 6, rw + 8, 0);
         }
     }
 
@@ -5457,6 +5490,7 @@ public final class ModelUi {
                 refreshLeftPanel();
             }, () -> current.get().label);
             box.prefW = Widget.FILL;
+            box.switchStyle();
             row.add(box);
             return;
         }
@@ -5467,6 +5501,9 @@ public final class ModelUi {
         }
         final Label label = new Label(() -> current.get().label);
         label.prefW = Widget.FILL;
+        // 根节点是米白右箭头变体：按当前 depth 每帧决定深色/正文色。
+        label.color(() -> current.get().depth == 0
+                ? com.ovo.sablestopnow.client.gui.lib.UiTheme.current().textOnIvory : 0);
         row.add(label);
     }
 
@@ -5489,12 +5526,11 @@ public final class ModelUi {
         layer.slideFromY = 0;
         panel.dock = Layouts.Dock.LEFT;
         panel.fraction(0.26f, 96, 160);
-        panel.drawTitle = false;
+        panel.drawTitle = true;
+        panel.title(Component.translatable("model.left.title"));
         panel.layout = Layouts.vbox(3, 3);
 
-        final Label title = new Label(Component.translatable("model.left.title"));
-        title.prefH = 11;
-        panel.add(title);
+        // title 已由 Panel 的淡蓝 title 条统一绘制，不再在内容区重复一行 Label。
 
         // ⚠ 内容区必须是滚动容器：施力点编辑器（大小滑条 + 频道输入 + 开关 + 说明）叠起来比
         // 面板高，用普通容器时它会直接顶出去，把底部的「完成 / 取消」盖住（用户实测反馈
@@ -6278,7 +6314,7 @@ public final class ModelUi {
                 // ★ **辅助线** ✓：按用户要求放在**图元按键**里 ✓ 且是**直接绘制**模式 ✓（不是转换 ✗）
                 //   开启后用直线工具画出来的图元**直接就是辅助线** ✓（虚线外观 ✓ 不计入轮廓/拉伸 ✓）
                 final var constructionTool = new com.ovo.sablestopnow.client.gui.lib.Button(
-                        Component.translatable("model.sketch.construction"), () -> {
+                        Component.empty(), () -> {
                             session.setConstructionDraw(!session.constructionDraw());
                             com.ovo.sablestopnow.client.model.ModelMode.prompt(
                                     session.constructionDraw()
@@ -6286,6 +6322,9 @@ public final class ModelUi {
                                             : "model.sketch.construction_draw_off");
                             refreshLeftPanel();
                         });
+                constructionTool.icon(com.ovo.sablestopnow.client.gui.lib.UiTextures.SKETCH_CONSTRUCTION)
+                        .iconSize(20).iconSource(20, 20);
+                constructionTool.tooltipKey("model.sketch.construction");
                 constructionTool.toggled = session.constructionDraw();
                 toolButtons.add(constructionTool);
                 buildToolRows(body, toolButtons);
@@ -6298,7 +6337,7 @@ public final class ModelUi {
                             hasClosed ? "model.sketch.closed_yes" : "model.sketch.closed_no"))
                             .color(hasClosed ? 0xFF7CFF9A : 0xFFFF8A72));
                     body.add(new com.ovo.sablestopnow.client.gui.lib.Checkbox(
-                            sketchGroupColors, "model.sketch.group_colors"));
+                            sketchGroupColors, "model.sketch.group_colors").switchStyle());
                     body.add(new Button(Component.translatable("model.sketch.close_endpoints"),
                             () -> {
                                 final int n = closeSketchEndpoints(liveSketch);

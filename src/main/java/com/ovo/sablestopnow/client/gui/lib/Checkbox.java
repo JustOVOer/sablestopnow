@@ -16,6 +16,14 @@ import java.util.function.Supplier;
  */
 public class Checkbox extends Widget {
 
+    /** 打勾方框 vs 资源包式滑动开关。 */
+    public enum Style {
+        CHECK, SWITCH
+    }
+
+    /** 默认保持打勾方框；开关类控件显式 {@link #switchStyle()}。 */
+    public Style style = Style.CHECK;
+
     /** 唯一真相；null 表示纯显示。 */
     @Nullable
     public Prop<Boolean> model;
@@ -30,7 +38,7 @@ public class Checkbox extends Widget {
     /** 归属命令名。 */
     @Nullable
     public String command;
-    public int box = 9;
+    public int box = 12;
     public int gap = 3;
 
     public final Anim check = Anim.of(0.0).speed(18.0);
@@ -82,6 +90,18 @@ public class Checkbox extends Widget {
         return this;
     }
 
+    /** 资源包式滑动开关（绿色滑块 = 开）。 */
+    public Checkbox switchStyle() {
+        this.style = Style.SWITCH;
+        return this;
+    }
+
+    /** 立体打勾方框（勾选后中心绿色方块）。 */
+    public Checkbox checkStyle() {
+        this.style = Style.CHECK;
+        return this;
+    }
+
     public Checkbox tooltip(final String key) {
         this.tooltipText = Component.translatable(key);
         return this;
@@ -108,6 +128,11 @@ public class Checkbox extends Widget {
     @Override
     public void measure(final UiContext ctx) {
         final int textW = label == null ? 0 : ctx.textW(label.get().getString());
+        if (style == Style.SWITCH) {
+            w = 26 + (textW > 0 ? gap + textW : 0);
+            h = Math.max(14, ctx.lineH());
+            return;
+        }
         w = box + (textW > 0 ? gap + textW : 0);
         h = Math.max(box, ctx.lineH());
     }
@@ -137,20 +162,29 @@ public class Checkbox extends Widget {
     @Override
     public void render(final UiContext ctx, final GuiGraphics g) {
         final UiTheme th = ctx.theme;
-        final int by = y + (h - box) / 2;
-        int bg = 0xF01A2070;
-        if (hover.value() > 0.001) {
-            bg = Anim.lerpColor(bg, th.panelLight, hover.f());
+        if (style == Style.SWITCH) {
+            final int sy = y + (h - 14) / 2;
+            UiDraw.image(g, value() ? UiTextures.SWITCH_ON : UiTextures.SWITCH_OFF,
+                    x, sy, 26, 14, 26, 14, 0xFFFFFFFF);
+            if (label != null) {
+                final String text = label.get().getString();
+                final int textColor = !enabled ? th.textDisabled
+                        : (interactive() ? th.text : th.textDim);
+                UiDraw.text(g, ctx.font, UiDraw.ellipsize(ctx.font, text, w - 26 - gap, th.fontScale),
+                        x + 26 + gap, textY(ctx, y, h), textColor, th.fontScale, false);
+            }
+            return;
         }
-        UiVector.roundRect(g, x, by, box, box, 1.5f, bg);
-        UiVector.roundRectOutline(g, x, by, box, box, 1.5f, 1.0f, th.border);
+
+        final int by = y + (h - box) / 2;
+        UiDraw.checkboxTexture(g, UiTextures.CHECKBOX_OFF, x, by, box, 0xFFFFFFFF);
         if (check.value() > 0.01) {
-            final int inner = box - 4;
-            final double k = check.value();
-            final double side = Math.max(1.0, inner * k);
-            final double cx = x + box / 2.0 - side / 2.0;
-            final double cy = by + box / 2.0 - side / 2.0;
-            UiVector.roundRect(g, (float) cx, (float) cy, (float) side, (float) side, 1.0f, th.ok);
+            UiDraw.checkboxTexture(g, hover.value() > 0.5 && enabled
+                            ? UiTextures.CHECKBOX_ON_HOVER : UiTextures.CHECKBOX_ON,
+                    x, by, box, 0xFFFFFFFF);
+        } else if (hover.value() > 0.001) {
+            UiDraw.checkboxTexture(g, UiTextures.CHECKBOX_HOVER, x, by, box,
+                    ((int) (hover.f() * 0.55f * 255.0f) << 24) | 0xFFFFFF);
         }
         if (label != null) {
             final String text = label.get().getString();

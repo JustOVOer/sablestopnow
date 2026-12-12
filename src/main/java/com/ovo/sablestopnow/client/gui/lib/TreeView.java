@@ -342,6 +342,9 @@ public class TreeView extends Container {
         if (outline != 0) {
             UiDraw.rectOutline(g, x, y, w, h, outline, 1);
         }
+        // 根节点的米白右箭头标签要越过树自身的 scissor 向左伸 5px，
+        // 所以先在未裁剪的树层画背景，再让 renderChildren 画行内容。
+        renderRootTags(ctx, g);
         renderChildren(ctx, g);
         final long nowHover = System.currentTimeMillis();
         final boolean diagHover = nowHover - lastHoverDiag > 2000L;
@@ -366,10 +369,35 @@ public class TreeView extends Container {
             final double track = h - padTop - padBottom;
             final double barH = Math.max(8.0, track * (track / contentHeight));
             final double barY = y + padTop + (track - barH) * (scroll / max);
-            UiDraw.rect(g, x + w - scrollbarW, (int) Math.round(barY), scrollbarW, (int) Math.round(barH),
-                    ctx.theme.scrollbar);
+            UiDraw.scrollTexture(g, UiTextures.SCROLL_TRACK,
+                    x + w - scrollbarW, y + padTop, scrollbarW, (int) track, 0xAAFFFFFF);
+            UiDraw.scrollTexture(g, UiTextures.SCROLL_THUMB,
+                    x + w - scrollbarW, (int) Math.round(barY), scrollbarW,
+                    Math.max(4, (int) Math.round(barH)), 0xFFFFFFFF);
         }
     }
+
+    /** 根节点（depth=0）的米白右箭头行：画在树 scissor 之外，左侧伸出 5px。 */
+    private void renderRootTags(final UiContext ctx, final GuiGraphics g) {
+        for (final Row row : rows) {
+            final RowWidget rw = row.widget;
+            if (rw.item.depth != 0 || !rw.visible || rw.w <= 0 || rw.h <= 0) {
+                continue;
+            }
+            // 只画完整落在可视区内的根行，避免滚动时上下溢到面板外。
+            if (rw.y < y || rw.y + rw.h > y + h) {
+                continue;
+            }
+            final int state = rw.item.selectAnim.value() > 0.35 ? 2
+                    : (rw.hoverValue() > 0.35 ? 1 : 0);
+            final var texture = state == 2 ? UiTextures.TREE_ROOT_SELECTED
+                    : (state == 1 ? UiTextures.TREE_ROOT_HOVER : UiTextures.TREE_ROOT);
+            final int overhang = 10;
+            UiDraw.treeRootTexture(g, texture, rw.x - overhang, rw.y,
+                    rw.w + overhang + 3, rw.h, 0xFFFFFFFF);
+        }
+    }
+
 
     // ============ 行控件 ============
 
@@ -438,15 +466,24 @@ public class TreeView extends Container {
             final UiTheme th = ctx.theme;
             final float alpha = rowOpen;
             final boolean isSelected = item.selectAnim.value() > 0.01;
-            if (isSelected) {
-                UiDraw.rect(g, x, y, w, h, Anim.lerpColor(0x00000000, th.select, item.selectAnim.f()));
-            } else if (hover.value() > 0.001) {
-                UiDraw.rect(g, x, y, w, h, Anim.lerpColor(0x00000000, th.panelLight, hover.f() * 0.6f));
+            // depth=0 的米白右箭头根行由 TreeView.renderRootTags 画（要越过 scissor 左伸），
+            // 这里不再画旧矩形底，避免把标签盖住。
+            if (item.depth != 0) {
+                if (isSelected) {
+                    UiDraw.rect(g, x, y, w, h, Anim.lerpColor(0x00000000, th.select, item.selectAnim.f()));
+                } else if (hover.value() > 0.001) {
+                    UiDraw.rect(g, x, y, w, h, Anim.lerpColor(0x00000000, th.panelLight, hover.f() * 0.6f));
+                }
             }
-            if (item.highlight) {
+            if (item.highlight && item.depth != 0) {
                 UiDraw.rect(g, x, y, 2, h, th.accentHover);
             }
             renderChildren(ctx, g);
+        }
+
+        /** 根行 hover 程度（TreeView 在 scissor 外画米白标签时用）。 */
+        public float hoverValue() {
+            return hover.f();
         }
 
         /** 展开箭头。 */
@@ -468,15 +505,11 @@ public class TreeView extends Container {
             public void render(final UiContext ctx, final GuiGraphics g) {
                 final int cx = x + w / 2;
                 final int cy = y + h / 2;
-                final int color = ctx.theme.textDim;
-                // ★ 用户要求：展开用 "V"、收起用 ">" ✓（原来是画三角形点 ✗ —— 看不清方向 ✓）
-                //   统一用字符更直白 ✓ 也更容易和别处图例保持一致 ✓
+                // 展开 = 下箭头；收起 = 同一个下箭头旋转 90°（右箭头）。
                 if (RowWidget.this.item.open.value() > 0.5) {
-                    UiDraw.text(g, net.minecraft.client.Minecraft.getInstance().font, "V",
-                            cx - 3, cy - 4, color, 1.0f, false);
+                    UiDraw.image(g, UiTextures.CHEVRON_DOWN, cx - 4, cy - 2, 9, 5, 9, 5, 0xFFFFFFFF);
                 } else {
-                    UiDraw.text(g, net.minecraft.client.Minecraft.getInstance().font, ">",
-                            cx - 3, cy - 4, color, 1.0f, false);
+                    UiDraw.image(g, UiTextures.CHEVRON_RIGHT, cx - 2, cy - 4, 5, 9, 5, 9, 0xFFFFFFFF);
                 }
             }
         }

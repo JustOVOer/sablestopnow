@@ -265,6 +265,7 @@ public final class MateEditUi {
             final Checkbox flipBox = new Checkbox(FLIP,
                     () -> Component.translatable("gui.sablestopnow.mate.reverse"));
             flipBox.id("mate.flip");
+            flipBox.switchStyle();
             flipBox.onChange = v -> {
                 markLocalWrite();
                 flipTouched = true;

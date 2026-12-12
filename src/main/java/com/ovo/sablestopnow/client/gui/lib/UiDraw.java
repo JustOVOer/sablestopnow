@@ -1,12 +1,16 @@
 package com.ovo.sablestopnow.client.gui.lib;
 
 import com.mojang.blaze3d.systems.RenderSystem;
+import net.minecraft.client.Minecraft;
 import net.minecraft.client.gui.Font;
 import net.minecraft.client.gui.GuiGraphics;
 import net.minecraft.network.chat.Component;
 import net.minecraft.util.FormattedCharSequence;
 import net.minecraft.resources.ResourceLocation;
 import net.minecraft.world.item.ItemStack;
+
+import java.util.HashSet;
+import java.util.Set;
 
 /**
  * GUI 库的绘制原语。所有界面只通过这里画东西，换主题/换渲染方式时只改这一处。
@@ -418,6 +422,160 @@ public final class UiDraw {
             rect(g, px, y + h - 1 - i, t, t, argb);
         }
     }
+
+    // ============ 贴图 / 九宫格 ============
+
+    private static final Set<ResourceLocation> CRISP = new HashSet<>();
+
+    /** 像素风：同一张贴图只设置一次最近邻过滤（失败时静默，不影响绘制）。 */
+    public static void crisp(final ResourceLocation texture) {
+        if (texture == null || !CRISP.add(texture)) {
+            return;
+        }
+        try {
+            Minecraft.getInstance().getTextureManager().getTexture(texture).setFilter(false, false);
+        } catch (final Throwable ignored) {
+            // 资源未加载/测试环境：保持默认过滤，blit 仍会画（可能模糊但不崩）。
+        }
+    }
+
+    /** 任意尺寸绘制整张贴图；必须给出源图尺寸，避免把 32×32 图标当成 20×20 采样。 */
+    public static void image(final GuiGraphics g, final ResourceLocation texture,
+                             final int x, final int y, final int w, final int h,
+                             final int srcW, final int srcH) {
+        image(g, texture, x, y, w, h, srcW, srcH, 0xFFFFFFFF);
+    }
+
+    public static void image(final GuiGraphics g, final ResourceLocation texture,
+                             final int x, final int y, final int w, final int h,
+                             final int srcW, final int srcH, final int tint) {
+        if (texture == null || w <= 0 || h <= 0 || srcW <= 0 || srcH <= 0 || (tint >>> 24) == 0) {
+            return;
+        }
+        crisp(texture);
+        applyTint(tint);
+        g.blit(texture, x, y, w, h, 0.0f, 0.0f, srcW, srcH, srcW, srcH);
+        clearTint();
+    }
+
+    /** 九宫格（等宽边框），源尺寸由调用方给出。 */
+    public static void nineSlice(final GuiGraphics g, final ResourceLocation texture,
+                                 final int x, final int y, final int w, final int h,
+                                 final int texW, final int texH, final int border, final int tint) {
+        nineSlice(g, texture, x, y, w, h, texW, texH, border, border, border, border, tint);
+    }
+
+    /**
+     * 九宫格：四角不拉伸，四边单轴拉伸，中心双轴拉伸。
+     *
+     * <p>目标小于边框总和时会自动收窄边框（例如 12px 高的小按钮），
+     * 避免出现负宽度。
+     */
+    public static void nineSlice(final GuiGraphics g, final ResourceLocation texture,
+                                 final int x, final int y, final int w, final int h,
+                                 final int texW, final int texH,
+                                 final int left, final int top, final int right, final int bottom,
+                                 final int tint) {
+        if (texture == null || w <= 0 || h <= 0 || texW <= 0 || texH <= 0 || (tint >>> 24) == 0) {
+            return;
+        }
+        crisp(texture);
+        final int l = Math.max(0, Math.min(Math.min(left, texW / 2), w / 2));
+        final int r = Math.max(0, Math.min(Math.min(right, texW - l), w - l));
+        final int t = Math.max(0, Math.min(Math.min(top, texH / 2), h / 2));
+        final int b = Math.max(0, Math.min(Math.min(bottom, texH - t), h - t));
+
+        final int srcL = Math.min(left, texW);
+        final int srcR = Math.min(right, texW - srcL);
+        final int srcT = Math.min(top, texH);
+        final int srcB = Math.min(bottom, texH - srcT);
+
+        final int[] dx = {x, x + l, x + w - r};
+        final int[] dw = {l, w - l - r, r};
+        final int[] sx = {0, srcL, texW - srcR};
+        final int[] sw = {srcL, texW - srcL - srcR, srcR};
+        final int[] dy = {y, y + t, y + h - b};
+        final int[] dh = {t, h - t - b, b};
+        final int[] sy = {0, srcT, texH - srcB};
+        final int[] sh = {srcT, texH - srcT - srcB, srcB};
+
+        applyTint(tint);
+        for (int row = 0; row < 3; row++) {
+            if (dh[row] <= 0 || sh[row] <= 0) {
+                continue;
+            }
+            for (int col = 0; col < 3; col++) {
+                if (dw[col] <= 0 || sw[col] <= 0) {
+                    continue;
+                }
+                g.blit(texture, dx[col], dy[row], dw[col], dh[row],
+                        sx[col], sy[row], sw[col], sh[row], texW, texH);
+            }
+        }
+        clearTint();
+    }
+
+    /** 按钮底：小按钮自动用 2px 边框，普通按钮 4px。 */
+    public static void buttonTexture(final GuiGraphics g, final ResourceLocation texture,
+                                     final int x, final int y, final int w, final int h, final int tint) {
+        final int border = h <= 14 ? UiTextures.BUTTON_COMPACT_BORDER : UiTextures.BUTTON_BORDER;
+        nineSlice(g, texture, x, y, w, h, UiTextures.BUTTON_W, UiTextures.BUTTON_H, border, tint);
+    }
+
+    /** 面板底（4px 九宫格）。 */
+    public static void panelTexture(final GuiGraphics g, final ResourceLocation texture,
+                                    final int x, final int y, final int w, final int h, final int tint) {
+        nineSlice(g, texture, x, y, w, h, UiTextures.BUTTON_W, UiTextures.BUTTON_H,
+                UiTextures.PANEL_BORDER, tint);
+    }
+
+    /** 淡蓝 title 条。 */
+    public static void titleTexture(final GuiGraphics g, final int x, final int y, final int w, final int h, final int tint) {
+        nineSlice(g, UiTextures.TITLE, x, y, w, h, UiTextures.BUTTON_W, UiTextures.BUTTON_H,
+                UiTextures.TITLE_BORDER, tint);
+    }
+
+    /** 输入框底；源贴图边框为 1/3/1/1。 */
+    public static void inputTexture(final GuiGraphics g, final ResourceLocation texture,
+                                    final int x, final int y, final int w, final int h, final int tint) {
+        nineSlice(g, texture, x, y, w, h, UiTextures.INPUT_W, UiTextures.INPUT_H,
+                UiTextures.INPUT_LEFT, UiTextures.INPUT_TOP, UiTextures.INPUT_RIGHT,
+                UiTextures.INPUT_BOTTOM, tint);
+    }
+
+    /** 树根行：左帽 4px、右箭头 14px，中间水平拉伸；高度固定用 12px 源。 */
+    public static void treeRootTexture(final GuiGraphics g, final ResourceLocation texture,
+                                       final int x, final int y, final int w, final int h, final int tint) {
+        nineSlice(g, texture, x, y, w, h, UiTextures.TREE_ROOT_W, UiTextures.TREE_ROOT_H,
+                UiTextures.TREE_ROOT_LEFT, UiTextures.TREE_ROOT_TOP,
+                UiTextures.TREE_ROOT_RIGHT, UiTextures.TREE_ROOT_BOTTOM, tint);
+    }
+
+    /** 滚动条：竖向九宫格。 */
+    public static void scrollTexture(final GuiGraphics g, final ResourceLocation texture,
+                                     final int x, final int y, final int w, final int h, final int tint) {
+        nineSlice(g, texture, x, y, w, h, 6, 32, 1, 2, 1, 2, tint);
+    }
+
+    /** 复选框（12×12 源缩放到 box）。 */
+    public static void checkboxTexture(final GuiGraphics g, final ResourceLocation texture,
+                                       final int x, final int y, final int box, final int tint) {
+        image(g, texture, x, y, box, box, 12, 12, tint);
+    }
+
+    /** 32×32 草图图标缩放绘制。 */
+    public static void sketchIcon(final GuiGraphics g, final ResourceLocation texture,
+                                  final int x, final int y, final int size, final int tint) {
+        image(g, texture, x, y, size, size, UiTextures.ICON_W, UiTextures.ICON_H, tint);
+    }
+
+    /** 滑轨（资源包 slider.png 200×20，3px 九宫格）。 */
+    public static void sliderTrackTexture(final GuiGraphics g, final ResourceLocation texture,
+                                          final int x, final int y, final int w, final int h, final int tint) {
+        nineSlice(g, texture, x, y, w, h, UiTextures.SLIDER_W, UiTextures.SLIDER_H,
+                UiTextures.SLIDER_BORDER, tint);
+    }
+
 
     /** 贴图图标（原始 16x16 尺寸按 size 缩放，颜色可乘算）。 */
     public static void icon(final GuiGraphics g, final ResourceLocation texture, final int x, final int y,

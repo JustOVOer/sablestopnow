@@ -129,14 +129,16 @@ public class IconTile extends Widget {
         }
         final UiTheme th = ctx.theme;
         final float hv = (float) hover.value();
-        final int bg = Anim.lerpColor(th.panelDark, th.accent, hv * 0.85f);
-        UiDraw.rect(g, x, y, w, h, UiDraw.fade(bg, a * (0.7f + 0.3f * hv)));
+        final int alpha = Math.max(0, Math.min(255, Math.round(a * 255.0f)));
+        UiDraw.buttonTexture(g, UiTextures.BUTTON_NORMAL, x, y, w, h, (alpha << 24) | 0xFFFFFF);
         if (hv > 0.01f) {
-            UiDraw.rect(g, x, y, w, 1, UiDraw.fade(th.accentHover, a * hv));
+            final int ha = Math.max(0, Math.min(255, Math.round(a * hv * 235.0f)));
+            UiDraw.buttonTexture(g, UiTextures.BUTTON_HOVER, x, y, w, h, (ha << 24) | 0xFFFFFF);
         }
 
         final int iy = y + (h - iconSize) / 2;
-        UiDraw.rect(g, x + padLeft, iy, iconSize, iconSize, UiDraw.fade(iconBg, a));
+        UiDraw.panelTexture(g, UiTextures.PANEL_DARK, x + padLeft, iy, iconSize, iconSize,
+                (alpha << 24) | 0xFFFFFF);
         UiDraw.item(g, icon.get(), x + padLeft, iy, iconSize);
 
         final int tx = x + padLeft + iconSize + textGap;

@@ -176,6 +176,7 @@ public final class ModelCouplingUi {
             return live != null && live.reversed();
         }, value -> applyGear(coupling, null, null, value),
                 () -> Component.translatable("gui.sablestopnow.mate.reverse"));
+        reversed.switchStyle();
         body.add(reversed);
 
         final Double ratio = coupling.ratio();

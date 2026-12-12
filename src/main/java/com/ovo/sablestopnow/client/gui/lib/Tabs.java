@@ -197,29 +197,40 @@ public class Tabs extends Widget {
     @Override
     public void render(final UiContext ctx, final GuiGraphics g) {
         final UiTheme th = ctx.theme;
-        UiDraw.rect(g, x, y, w, h, 0xC8181E66);
+        UiDraw.panelTexture(g, UiTextures.PANEL_DARK, x, y, w, h, 0xFFFFFFFF);
+
         if (hoverIndex >= 0 && hoverW.value() > 0.5) {
-            UiDraw.rect(g, (int) Math.round(hoverX.value()), y, Math.max(1, (int) Math.round(hoverW.value())),
-                    h - 2, 0x55353FA8);
+            final int hx = (int) Math.round(hoverX.value());
+            final int hw = Math.max(1, (int) Math.round(hoverW.value()));
+            UiDraw.buttonTexture(g, UiTextures.BUTTON_HOVER, hx, y, hw, Math.max(1, h - 2),
+                    0x44FFFFFF);
         }
-        if (indicatorInit) {
-            final int ix = (int) Math.round(indicatorX.value());
-            final int iw = Math.max(1, (int) Math.round(indicatorW.value()));
-            // 选中页：底色 + 底部一支强调条（SW 的页签就是这个形状）
-            UiDraw.rect(g, ix, y, iw, h - 2, th.accent);
-            UiVector.roundRect(g, ix + 1, y + h - 2.5f, iw - 2, 2.0f, 1.0f, th.accentHover);
-        }
+
         int cursor = x;
         for (final Tab tab : tabs) {
             final int tw = tabW(ctx, tab);
             final boolean active = tab.id.equals(selected());
+            final int bodyY = y;
+            final int bodyH = Math.max(1, h - 2);
+
+            UiDraw.nineSlice(g, active ? UiTextures.TAB_ACTIVE : UiTextures.TAB_INACTIVE,
+                    cursor, bodyY, tw, bodyH,
+                    UiTextures.TAB_W, UiTextures.TAB_H, UiTextures.TAB_BORDER, 0xFFFFFFFF);
+            if (active) {
+                // 向上突出的 45° 三角：单独画在 tab 上沿之外，不占文字宽度、不拉伸。
+                UiDraw.image(g, UiTextures.TAB_ARROW_UP,
+                        cursor + (tw - 11) / 2, y - 4, 11, 6, 11, 6, 0xFFFFFFFF);
+            }
+
             int tx = cursor + padX;
             if (tab.icon != null) {
-                UiDraw.icon(g, tab.icon, tx, y + (h - 8) / 2, 8, 0xFFFFFFFF);
+                UiDraw.icon(g, tab.icon, tx, bodyY + (bodyH - 8) / 2, 8, 0xFFFFFFFF);
                 tx += 11;
             }
-            UiDraw.text(g, ctx.font, labelOf(tab), tx, textY(ctx, y, h - 2),
-                    active ? th.text : (tab.enabled ? th.textDim : th.textDisabled), th.fontScale, false);
+            UiDraw.text(g, ctx.font, labelOf(tab), tx,
+                    textY(ctx, y, Math.max(1, h - 2)),
+                    active ? th.textOnIvory : (tab.enabled ? th.textDim : th.textDisabled),
+                    th.fontScale, false);
             cursor += tw + tabGap;
         }
     }

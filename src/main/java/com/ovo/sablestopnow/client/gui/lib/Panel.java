@@ -56,12 +56,11 @@ public class Panel extends Container {
     @Override
     public void render(final UiContext ctx, final GuiGraphics g) {
         final UiTheme th = ctx.theme;
-        UiDraw.rect(g, x + 1, y + 2, w, h, 0x66000000);
-        UiDraw.panel(g, x, y, w, h, bg == 0 ? th.panel : bg, outline == 0 ? th.border : outline);
+        UiDraw.panelTexture(g, UiTextures.PANEL, x, y, w, h, 0xFFFFFFFF);
         if (hasTitle()) {
-            UiDraw.gradientV(g, x + 1, y + 1, w - 2, titleH - 1, th.header, 0xFF2A33A0);
+            UiDraw.titleTexture(g, x + 1, y + 1, Math.max(1, w - 2), Math.max(1, titleH - 1), 0xFFFFFFFF);
             UiDraw.text(g, ctx.font, title.getString(), x + ctx.theme.padX + titleInsetX(),
-                    textY(ctx, y, titleH), th.text, th.fontScale, false);
+                    textY(ctx, y, titleH), th.titleText, th.fontScale, false);
         }
         renderChildren(ctx, g);
     }

@@ -162,8 +162,11 @@ public class ScrollPane extends Container {
             final double track = h - padTop - padBottom;
             final double barH = Math.max(8.0, track * (track / contentHeight));
             final double barY = y + padTop + (track - barH) * (scroll / Math.max(1.0, maxScroll()));
-            UiDraw.rect(g, x + w - barW, y + padTop, barW, (int) track, 0x33000000);
-            UiDraw.rect(g, x + w - barW, (int) Math.round(barY), barW, (int) Math.round(barH), ctx.theme.scrollbar);
+            UiDraw.scrollTexture(g, UiTextures.SCROLL_TRACK,
+                    x + w - barW, y + padTop, barW, (int) track, 0x99FFFFFF);
+            UiDraw.scrollTexture(g, UiTextures.SCROLL_THUMB,
+                    x + w - barW, (int) Math.round(barY), barW,
+                    Math.max(4, (int) Math.round(barH)), 0xFFFFFFFF);
         }
     }
 }

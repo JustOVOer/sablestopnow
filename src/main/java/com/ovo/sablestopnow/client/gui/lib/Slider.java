@@ -179,21 +179,25 @@ public class Slider extends Widget {
     public void render(final UiContext ctx, final GuiGraphics g) {
         final UiTheme th = ctx.theme;
         final int tw = trackW();
-        final int ty = y + h / 2 - 2;
-        UiDraw.rect(g, x, ty, tw, 4, 0xF01A2070);
-        UiDraw.rectOutline(g, x, ty, tw, 4, th.borderSoft, 1);
+        final int trackH = Math.max(6, h - 4);
+        final int ty = y + (h - trackH) / 2;
+        final boolean hot = dragging || hover.value() > 0.5;
+        UiDraw.sliderTrackTexture(g, hot ? UiTextures.SLIDER_TRACK_HIGHLIGHTED : UiTextures.SLIDER_TRACK,
+                x, ty, tw, trackH, 0xFFFFFFFF);
         final double v = value();
         final double t = max > min ? (v - min) / (max - min) : 0.0;
         final float fill = (float) Math.max(0.0, Math.min(1.0, t));
-        final int fillW = Math.round(tw * fill);
-        final int barColor = dragging ? th.accentHover
-                : (hover.value() > 0.5 ? th.accentHover : th.accent);
-        UiDraw.rect(g, x, ty, fillW, 4, barColor);
-        // 滑块：抗锯齿的圆角小方，拖动中略微放大（工程界面的手感）
+        final int fillW = Math.max(0, Math.round(tw * fill));
+        if (fillW > 0) {
+            UiDraw.sliderTrackTexture(g, hot ? UiTextures.SLIDER_FILL_HIGHLIGHTED : UiTextures.SLIDER_FILL,
+                    x, ty, fillW, trackH, 0xFFFFFFFF);
+        }
         final double knobX = x + fillW;
-        final double knobW = dragging ? 4.0 : 3.0;
-        UiVector.roundRect(g, (float) (knobX - knobW / 2.0), y + 1.5f, (float) knobW, h - 3.0f,
-                1.0f, th.text);
+        final int knobW = dragging ? 9 : 8;
+        final int knobH = Math.max(10, h - 2);
+        UiDraw.image(g, hot ? UiTextures.SLIDER_HANDLE_HIGHLIGHTED : UiTextures.SLIDER_HANDLE,
+                (int) Math.round(knobX - knobW / 2.0),
+                y + (h - knobH) / 2, knobW, knobH, 8, 20, 0xFFFFFFFF);
         if (showValue) {
             UiDraw.textRight(g, ctx.font, formatter.apply(v), x + w, textY(ctx, y, h),
                     dragging ? th.text : th.textDim, th.fontScale, false);

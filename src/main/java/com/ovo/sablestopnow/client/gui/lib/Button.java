@@ -29,6 +29,9 @@ public class Button extends Widget {
     @Nullable
     public ResourceLocation icon;
     public int iconSize = 10;
+    /** 静态图标源图尺寸（默认 16×16；草图图元图标是 20×20）。 */
+    public int iconSourceW = 16;
+    public int iconSourceH = 16;
     /**
      * **动图序列**（逐帧独立贴图 ✓）。
      *
@@ -127,6 +130,13 @@ public class Button extends Widget {
 
     public Button icon(@Nullable final ResourceLocation texture) {
         this.icon = texture;
+        return this;
+    }
+
+    /** 静态图标的源图尺寸（默认 16×16；Ore UI 草图图标用 20×20）。 */
+    public Button iconSource(final int width, final int height) {
+        this.iconSourceW = Math.max(1, width);
+        this.iconSourceH = Math.max(1, height);
         return this;
     }
 
@@ -413,7 +423,7 @@ public class Button extends Widget {
         }
         if (button == 0) {
             held = true;
-            sweepClock = 0.0;
+            // 扫光改为抬起时触发（用户第二轮 #4）：按下只保留按下态。
         } else if (button == 1 && secondaryAction != null) {
             Cmd.run((command == null ? "button" : command) + ".secondary", secondaryAction);
         }
@@ -427,11 +437,11 @@ public class Button extends Widget {
         if (!enabled || button != 0) {
             return;
         }
-        if (sweepClock >= 0.0 && sweepClock < SWEEP_SECONDS) {
-            // 松手时若还没刷完，让它先刷完再淡出（否则会看到「刷到一半就没了」）
-            sweepClock = SWEEP_SECONDS;
-        }
         final boolean inside = hit(mx, my);
+        if (wasPressed && inside) {
+            // 抬起且仍在按钮内才扫光；点空/拖出取消不扫。
+            sweepClock = 0.0;
+        }
         if (wasPressed && inside && action != null) {
             Cmd.run(command == null ? ("button." + raw()) : command, action);
         }
@@ -508,37 +518,52 @@ public class Button extends Widget {
                     sheetFrameW, sheetFrameH,
                     sheetFrameW * sheetFrameCount, sheetFrameH, 0xFFFFFFFF);
         } else if (icon != null) {
-            UiDraw.icon(g, icon, ix, iy, iconSize, 0xFFFFFFFF);
+            if (iconSourceW == 16 && iconSourceH == 16) {
+                UiDraw.icon(g, icon, ix, iy, iconSize, 0xFFFFFFFF);
+            } else {
+                UiDraw.image(g, icon, ix, iy, iconSize, iconSize, iconSourceW, iconSourceH, 0xFFFFFFFF);
+            }
         }
     }
 
     @Override
     public void render(final UiContext ctx, final GuiGraphics g) {
         final UiTheme th = ctx.theme;
-        int bg = baseColor == 0 ? th.panelLight : baseColor;
-        if (toggled) {
-            bg = toggledColor == 0 ? th.accent : toggledColor;
-        }
-        if (hover.value() > 0.001 && !sweeping()) {
-            bg = Anim.lerpColor(bg, hoverColor == 0 ? th.accentHover : hoverColor, hover.f());
-        }
-        UiDraw.panel(g, x, y, w, h, bg, borderColor == 0 ? th.border : borderColor);
+        // 按下 / 切换开启都画成“沉下去”：只改绘制矩形，不改 x/y/w/h 与命中。
+        final boolean sunk = held || toggled;
+        final int vy = sunk ? y + 1 : y;
+        final int vh = sunk ? Math.max(1, h - 1) : h;
 
-        // ---- 从左到右的浅蓝扫光 ----
+        if (sunk) {
+            // 原位置留一条凹槽，强化“按进去”的深度感。
+            UiDraw.rect(g, x, y, w, 1, 0x66000000);
+        }
+
+        if (!enabled) {
+            UiDraw.buttonTexture(g, UiTextures.BUTTON_DISABLED, x, vy, w, vh, 0xFFFFFFFF);
+        } else if (sunk) {
+            // 切换式按键（脉冲/模式等）不显示高亮，直接保持按下态。
+            UiDraw.buttonTexture(g, UiTextures.BUTTON_PRESSED, x, vy, w, vh, 0xFFFFFFFF);
+        } else {
+            UiDraw.buttonTexture(g, UiTextures.BUTTON_NORMAL, x, vy, w, vh, 0xFFFFFFFF);
+            drawHoverOverlay(g, th, vy, vh);
+        }
+
+        // ---- 从左到右的浅蓝扫光（语义/时长完全保持原样） ----
         final float progress = sweepProgress();
         final float alpha = sweepAlpha();
         if (progress > 0.0f && alpha > 0.01f) {
             final int swept = Math.round(w * progress);
             final int sweepArgb = autoSweepColor();
-            UiDraw.rect(g, x, y, swept, h,
+            UiDraw.rect(g, x, vy, swept, vh,
                     UiDraw.fade(sweepArgb == 0 ? th.sweep : sweepArgb, alpha));
             // 前缘一道更亮的细边：扫过的动作才看得出「刷」的方向
             if (progress < 1.0f && swept > 0) {
-                UiVector.line(g, x + swept - 0.5, y + 0.5, x + swept - 0.5, y + h - 0.5,
+                UiVector.line(g, x + swept - 0.5, vy + 0.5, x + swept - 0.5, vy + vh - 0.5,
                         1.5f, UiDraw.fade(0xFFFFFFFF, alpha * 0.75f));
             }
             // 扫光期间覆盖边框，避免浅蓝底 + 深蓝框显得脏
-            UiDraw.rectOutline(g, x, y, w, h,
+            UiDraw.rectOutline(g, x, vy, w, vh,
                     UiDraw.fade(sweepArgb == 0 ? th.sweepEdge : sweepArgb, alpha), 1);
         }
 
@@ -553,13 +578,13 @@ public class Button extends Widget {
             final int lineH = ctx.lineH();
             int iy;
             if (hasIcon()) {
-                iy = y + 2;
+                iy = vy + 2;
                 final int ix = x + (w - iconSize) / 2;
                 renderIcon(g, ix, iy);
                 iy += iconSize + (lines.isEmpty() ? 0 : gap);
             } else {
                 // 纯文字键（例如“删除配合”）在高度里居中
-                iy = y + Math.max(2, (h - lines.size() * lineH) / 2);
+                iy = vy + Math.max(2, (vh - lines.size() * lineH) / 2);
             }
             for (final String line : lines) {
                 final int tw = ctx.textW(line);
@@ -567,7 +592,7 @@ public class Button extends Widget {
                 UiDraw.text(g, ctx.font, line, tx, iy, normalText, th.fontScale, false);
                 if (progress > 0.0f && alpha > 0.01f) {
                     final int swept = Math.round(w * progress);
-                    UiDraw.scissor(g, x, y, swept, h);
+                    UiDraw.scissor(g, x, vy, swept, vh);
                     UiDraw.text(g, ctx.font, line, tx, iy,
                             UiDraw.fade(th.sweepText, alpha), th.fontScale, false);
                     UiDraw.unscissor(g);
@@ -580,9 +605,9 @@ public class Button extends Widget {
         int contentW = (hasIcon() ? iconSize : 0) + (!text.isEmpty() && hasIcon() ? gap : 0)
                 + ctx.textW(text);
         int cx = x + (w - contentW) / 2;
-        final int ty = textY(ctx, y, h);
+        final int ty = textY(ctx, vy, vh);
         if (hasIcon()) {
-            final int iy = y + (h - iconSize) / 2;
+            final int iy = vy + (vh - iconSize) / 2;
             renderIcon(g, cx, iy);
             cx += iconSize + (text.isEmpty() ? 0 : gap);
         }
@@ -593,11 +618,20 @@ public class Button extends Widget {
             // 同一次绘制里算出来，所以底色和字色永远在同一条分界线上。
             if (progress > 0.0f && alpha > 0.01f) {
                 final int swept = Math.round(w * progress);
-                UiDraw.scissor(g, x, y, swept, h);
+                UiDraw.scissor(g, x, vy, swept, vh);
                 UiDraw.text(g, ctx.font, shown, cx, ty,
                         UiDraw.fade(th.sweepText, alpha), th.fontScale, false);
                 UiDraw.unscissor(g);
             }
         }
+    }
+
+    /** hover 用正常按钮 + 半透明高光贴图叠加，保证过渡平滑。 */
+    private void drawHoverOverlay(final GuiGraphics g, final UiTheme th, final int vy, final int vh) {
+        if (hover.value() <= 0.001f) {
+            return;
+        }
+        final int a = Math.max(0, Math.min(255, Math.round(hover.f() * 235.0f)));
+        UiDraw.buttonTexture(g, UiTextures.BUTTON_HOVER, x, vy, w, vh, (a << 24) | 0xFFFFFF);
     }
 }

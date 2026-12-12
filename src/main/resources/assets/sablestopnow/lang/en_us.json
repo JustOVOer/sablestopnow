@@ -602,6 +602,7 @@
   "model.view.iso.short": "Isometric",
   "model.view.fit.short": "Fit",
   "model.left.title": "Edit",
+  "model.top.title": "Model View",
   "model.left.picked": "%1$s picked",
   "model.left.need": "need %1$s more",
   "model.left.pick_more": "Pick more references (at least 2)",

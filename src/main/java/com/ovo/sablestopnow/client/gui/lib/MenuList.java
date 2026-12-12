@@ -167,7 +167,7 @@ public class MenuList extends Container {
     @Override
     public void render(final UiContext ctx, final GuiGraphics g) {
         UiDraw.rect(g, x + 1, y + 2, w, h, 0x66000000);
-        UiDraw.panel(g, x, y, w, h, 0xF2141A5C, ctx.theme.border);
+        UiDraw.panelTexture(g, UiTextures.PANEL_DARK, x, y, w, h, 0xFFFFFFFF);
         renderChildren(ctx, g);
     }
 

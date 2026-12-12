@@ -544,11 +544,12 @@ public class TextField extends Widget {
     public void render(final UiContext ctx, final GuiGraphics g) {
         final UiTheme th = ctx.theme;
         final boolean focusedNow = ctx.root != null && ctx.root.focused == this;
-        int bg = 0xF01A2070;
+        UiDraw.inputTexture(g, focusedNow ? UiTextures.INPUT_FOCUSED : UiTextures.INPUT_NORMAL,
+                x, y, w, h, 0xFFFFFFFF);
         if (hover.value() > 0.001 && !focusedNow) {
-            bg = Anim.lerpColor(bg, th.panelLight, hover.f() * 0.7f);
+            UiDraw.inputTexture(g, UiTextures.INPUT_FOCUSED, x, y, w, h,
+                    ((int) (hover.f() * 0.30f * 255.0f) << 24) | 0xFFFFFF);
         }
-        UiDraw.panel(g, x, y, w, h, bg, focusedNow ? th.accentHover : th.borderSoft);
 
         final String shownText = text();
         final int textLeft = x + 3;

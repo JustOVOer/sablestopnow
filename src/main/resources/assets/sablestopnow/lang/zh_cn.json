@@ -603,6 +603,7 @@
   "model.view.iso.short": "等轴测",
   "model.view.fit.short": "缩放到合适",
   "model.left.title": "编辑",
+  "model.top.title": "模型视图",
   "model.left.picked": "已选 %1$s 个元素",
   "model.left.need": "还需要 %1$s 个",
   "model.left.pick_more": "继续选择元素（至少 2 个）",

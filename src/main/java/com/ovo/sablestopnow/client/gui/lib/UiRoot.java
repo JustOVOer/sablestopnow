@@ -155,8 +155,7 @@ public class UiRoot extends Container {
         int ty = (int) ctx.mouseY + 8;
         tx = Math.max(0, Math.min(ctx.screenW - w, tx));
         ty = Math.max(0, Math.min(ctx.screenH - h, ty));
-        UiDraw.rect(g, tx, ty, w, h, 0xF0121240);
-        UiDraw.rectOutline(g, tx, ty, w, h, ctx.theme.border, 1);
+        UiDraw.panelTexture(g, UiTextures.PANEL_DARK, tx - 2, ty - 1, w + 4, h + 3, 0xFFFFFFFF);
         UiDraw.text(g, ctx.font, text, tx + 3, ty + 2, ctx.theme.text, ctx.theme.fontScale, false);
     }
 

@@ -122,14 +122,14 @@ public class SectionPane extends Container {
     @Override
     public void render(final UiContext ctx, final GuiGraphics g) {
         final UiTheme th = ctx.theme;
-        UiDraw.rect(g, x, y, w, headerH, hover.value() > 0.5 ? th.panelLight : 0xC81E2678);
+        UiDraw.buttonTexture(g, hover.value() > 0.5 ? UiTextures.BUTTON_HOVER : UiTextures.BUTTON_NORMAL,
+                x, y, w, headerH, 0xFFFFFFFF);
         final int cx = x + 3;
         final int cy = y + headerH / 2;
         if (open.value() > 0.5) {
-            UiDraw.triangle(g, cx, cy - 2, 5, 4, true, th.textDim);
+            UiDraw.image(g, UiTextures.CHEVRON_DOWN, cx, cy - 2, 9, 5, 9, 5, 0xFFFFFFFF);
         } else {
-            UiDraw.triangle(g, cx + 1, cy - 2, 4, 5, false, th.textDim);
-            UiDraw.triangle(g, cx + 1, cy + 2, 4, 5, true, th.textDim);
+            UiDraw.image(g, UiTextures.CHEVRON_UP, cx, cy - 2, 9, 5, 9, 5, 0xFFFFFFFF);
         }
         UiDraw.text(g, ctx.font, title.getString(), x + 11, textY(ctx, y, headerH), th.text, th.fontScale, false);
         header.renderChildren(ctx, g);

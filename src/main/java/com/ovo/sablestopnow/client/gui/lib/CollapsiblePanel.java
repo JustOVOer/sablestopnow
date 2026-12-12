@@ -166,8 +166,8 @@ public class CollapsiblePanel extends Panel {
     private void drawButton(final UiContext ctx, final GuiGraphics g) {
         final int[] r = buttonRect();
         final boolean hovered = ctx.isHovered(this);
-        UiDraw.rect(g, r[0], r[1], r[2], r[3], hovered ? ctx.theme.accentHover : ctx.theme.accent);
-        UiDraw.rectOutline(g, r[0], r[1], r[2], r[3], ctx.theme.border, 1);
+        UiDraw.buttonTexture(g, hovered ? UiTextures.BUTTON_HOVER : UiTextures.BUTTON_NORMAL,
+                r[0], r[1], r[2], r[3], 0xFFFFFFFF);
         final int arrow = ctx.theme.text;
         if (this.vertical) {
             // 上/下停靠：用上下三角表示

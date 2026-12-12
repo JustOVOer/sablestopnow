@@ -354,6 +354,7 @@ public class ModSettingsCategoryScreen extends UiScreen {
                 final Checkbox box = new Checkbox(option::getBool,
                         value -> change(option, () -> option.setBool(value)), (Supplier<Component>) null);
                 box.id(option.name());
+                box.switchStyle();
                 row = new FormRow(() -> Component.translatable(option.labelKey()), box);
                 row.rowClick(() -> change(option, () -> option.setBool(!option.getBool())));
             }

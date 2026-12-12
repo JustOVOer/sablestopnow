@@ -1043,7 +1043,7 @@ public final class SketchMeasure {
     @Nullable
     public static Variant preview(final Sketch sketch, final java.util.List<Sketch.Entity> picked,
                                   final double hoverU, final double hoverV, final int locked) {
-        final SmartDimension dim = smartDimension(sketch, picked);
+        final SmartDimension dim = smartDimension(sketch, picked, hoverU, hoverV);
         if (dim == null) {
             return null;
         }

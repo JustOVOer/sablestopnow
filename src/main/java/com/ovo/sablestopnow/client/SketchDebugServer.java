@@ -266,6 +266,24 @@ public final class SketchDebugServer {
             s.addProperty("dragging", session.isDragging());
             s.add("hover", vec2(session.hoverU(), session.hoverV()));
             out.add("session", s);
+            if (work != null
+                    && session.tool() == SketchSession.Tool.DIMENSION
+                    && !session.selection().isEmpty()
+                    && session.selection().size() <= 2) {
+                final com.ovo.sablestopnow.sketch.SketchMeasure.Variant pv =
+                        com.ovo.sablestopnow.sketch.SketchMeasure.preview(
+                                work, session.selection(), session.hoverU(), session.hoverV(),
+                                session.lockedVariant());
+                if (pv != null) {
+                    final JsonObject p = new JsonObject();
+                    p.addProperty("labelKey", pv.labelKey());
+                    p.addProperty("solverKind", pv.solverKind());
+                    p.addProperty("value", pv.value());
+                    p.addProperty("displayValue", Math.abs(pv.value()));
+                    p.add("vars", ints(pv.vars()));
+                    out.add("smartPreview", p);
+                }
+            }
         }
         final SketchSolver.Result r = mode.lastSolve();
         final JsonObject solver = new JsonObject();

@@ -45,6 +45,9 @@ public class UiLayer {
      */
     public int slideFromX;
     public int slideFromY;
+    /** 额外渲染偏移（只影响绘制，不影响布局/命中；用于左栏菜单切换的滑入/滑出）。 */
+    public float renderOffsetX;
+    public float renderOffsetY;
     /** 关闭请求（由 Esc / 关闭按钮设置）。 */
     public boolean closeRequested;
 

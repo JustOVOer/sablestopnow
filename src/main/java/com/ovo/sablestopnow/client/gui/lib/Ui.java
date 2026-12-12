@@ -243,10 +243,13 @@ public final class Ui {
             CTX.tick(layer.appear);
             final float slide = 1.0f - layer.appear.progress();
             final var pose = graphics.pose();
-            final boolean shifted = slide > 0.001f && (layer.slideFromX != 0 || layer.slideFromY != 0);
+            final boolean shifted = (slide > 0.001f && (layer.slideFromX != 0 || layer.slideFromY != 0))
+                    || Math.abs(layer.renderOffsetX) > 0.01f
+                    || Math.abs(layer.renderOffsetY) > 0.01f;
             if (shifted) {
                 pose.pushPose();
-                pose.translate(layer.slideFromX * slide, layer.slideFromY * slide, 0.0f);
+                pose.translate(layer.slideFromX * slide + layer.renderOffsetX,
+                        layer.slideFromY * slide + layer.renderOffsetY, 0.0f);
             }
             layer.root.render(CTX, graphics);
             if (shifted) {

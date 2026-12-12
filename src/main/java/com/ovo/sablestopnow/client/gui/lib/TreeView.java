@@ -505,12 +505,15 @@ public class TreeView extends Container {
             public void render(final UiContext ctx, final GuiGraphics g) {
                 final int cx = x + w / 2;
                 final int cy = y + h / 2;
-                // 展开 = 下箭头；收起 = 同一个下箭头旋转 90°（右箭头）。
-                if (RowWidget.this.item.open.value() > 0.5) {
-                    UiDraw.image(g, UiTextures.CHEVRON_DOWN, cx - 4, cy - 2, 9, 5, 9, 5, 0xFFFFFFFF);
-                } else {
-                    UiDraw.image(g, UiTextures.CHEVRON_RIGHT, cx - 2, cy - 4, 5, 9, 5, 9, 0xFFFFFFFF);
-                }
+                // 同一个下箭头：收起 = 旋转 -90°（指向右），展开 = 0°；
+                // open 动画本身驱动旋转，展开/收起是连续的旋转过渡。
+                final float angle = -90.0f * (1.0f - RowWidget.this.item.open.progress());
+                final var pose = g.pose();
+                pose.pushPose();
+                pose.translate(cx, cy, 0.0f);
+                pose.mulPose(com.mojang.math.Axis.ZP.rotationDegrees(angle));
+                UiDraw.image(g, UiTextures.CHEVRON_DOWN, -3, -2, 7, 4, 9, 5, 0xFFFFFFFF);
+                pose.popPose();
             }
         }
     }

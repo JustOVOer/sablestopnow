@@ -95,6 +95,8 @@ public final class ModelUi {
         if (!ModelMode.isOn()) {
             return;
         }
+        LEFT_SLIDE.snap(0.0);
+        pendingLeftSignature = null;
         // 选择标记层先开：它是 HUD 层里最底下的一层，面板会画在它上面（层顺序 = 注册顺序）
         buildPicks();
         // 左右栏先注册、上边栏后注册 ⇒ 上边栏始终画在最上层，动画期间也不会被侧栏盖住。
@@ -111,6 +113,8 @@ public final class ModelUi {
         Ui.close(LAYER_TREE);
         Ui.close(LAYER_HUD);
         Ui.close(LAYER_PICKS);
+        LEFT_SLIDE.snap(0.0);
+        pendingLeftSignature = null;
         tree = null;
         leftBody = null;
     }
@@ -164,6 +168,15 @@ public final class ModelUi {
             openPanels();
             return;
         }
+        // 左栏菜单切换的滑出/滑入：每帧推进，只影响渲染偏移。
+        LEFT_SLIDE.tick(com.ovo.sablestopnow.client.gui.lib.UiSettings.animations, 1.0 / 60.0);
+        final UiLayer leftLayer = Ui.layer(LAYER_LEFT);
+        if (leftLayer != null) {
+            leftLayer.renderOffsetX = (float) LEFT_SLIDE.value();
+        }
+        if (pendingLeftSignature != null && System.currentTimeMillis() >= leftSlideAt) {
+            refreshLeftPanel();
+        }
         // 触发点工具的黄色预览要**每帧**跟着鼠标（不能等 12 帧的重建节奏）
         tickTriggerPreview();
         tickTextPreview();
@@ -200,17 +213,20 @@ public final class ModelUi {
         bar.title("model.top.title");
         bar.dock = Layouts.Dock.TOP;
         bar.prefH = TOP_H;
-        bar.layout = Layouts.vbox(2, 2);
+        bar.layout = Layouts.dock(2, 2);
 
         // ---- 上行：当前功能类型下的具体功能按钮 ----
         // 为什么和标签页分成两行：挤在一行的时候两者视觉同级，玩家分不清
         // 「这是切页」还是「这是执行」，实测反馈里也确实点错过。
         // 分开之后语义固定：上行永远是「做什么」，下行永远是「在哪一页」。
-        bar.add(toolButtons());
+        final com.ovo.sablestopnow.client.gui.lib.Container tools = toolButtons();
+        tools.dock = Layouts.Dock.TOP;
+        bar.add(tools);
 
-        // ---- 下行：功能类型标签页 ----
+        // ---- 下行：功能类型标签页（常驻左下角） ----
         final Tabs tabs = new Tabs(TAB);
         tabs.prefH = 15;
+        tabs.dock = Layouts.Dock.BOTTOM;
         tabs.add(new Tabs.Tab(ModelTools.TAB_MATE, Component.translatable("model.tab.mate"))
                 .compact("model.tab.mate.short"));
         tabs.add(new Tabs.Tab(ModelTools.TAB_MODEL, Component.translatable("model.tab.model"))
@@ -1653,6 +1669,16 @@ public final class ModelUi {
     /** 左栏内容指纹：只有这些输入变化时才重建（见 {@link #refreshLeftPanel()}）。 */
     @Nullable
     private static String lastLeftSignature;
+
+    /** 左栏菜单切换的渲染偏移：先向右滑出旧内容，再从左侧滑入新内容。 */
+    private static final com.ovo.sablestopnow.client.gui.lib.Anim LEFT_SLIDE =
+            com.ovo.sablestopnow.client.gui.lib.Anim.of(0.0).speed(18.0);
+    private static long leftSlideAt;
+    @Nullable
+    private static String pendingLeftSignature;
+    /** 只有「菜单级别」变化才触发左栏滑出/滑入；普通控件状态变化不滑。 */
+    @Nullable
+    private static String lastLeftMenuKey;
 
     /** 诊断：左栏每秒重建次数（用户怀疑"每次点击都触发重建"）✓ */
     private static int perfPanelBuilds;
@@ -4827,6 +4853,21 @@ public final class ModelUi {
     }
 
     /** 左栏内容的输入：功能、已选元素、已选类型、当前模型、选中的施力点/耦合。 */
+    /** 左栏“菜单”的粗粒度身份：只有它变化才做整栏滑出/滑入。 */
+    private static String leftMenuKey() {
+        return ModelMode.tool()
+                + "|" + com.ovo.sablestopnow.client.anim.AnimUi.isEditing()
+                + "|" + com.ovo.sablestopnow.client.SketchClient.active()
+                + "|" + com.ovo.sablestopnow.client.SketchClient.mode().stage()
+                + "|" + ModelMode.selectedModel()
+                + "|" + (textureSolidId == null ? "-" : textureSolidId)
+                + "|" + (editingSolidId == null ? "-" : editingSolidId)
+                + "|" + ModelForceUi.selectedId()
+                + "|" + ModelCouplingUi.selectedId()
+                + "|" + (MateClientState.highlightedMate() == null
+                        ? "-" : MateClientState.highlightedMate().id());
+    }
+
     private static String leftPanelSignature() {
         final StringBuilder sb = new StringBuilder(ModelMode.tool());
         // ★★ 修实测"进草图时左栏无变化" ✓✓
@@ -5761,7 +5802,29 @@ public final class ModelUi {
         if (signature.equals(lastLeftSignature)) {
             return;
         }
+        final boolean firstBuild = lastLeftSignature == null;
+        final String menuKey = leftMenuKey();
+        final boolean menuChanged = !menuKey.equals(lastLeftMenuKey);
+        lastLeftMenuKey = menuKey;
+        if (pendingLeftSignature != null) {
+            if (System.currentTimeMillis() < leftSlideAt) {
+                return;
+            }
+            pendingLeftSignature = null;
+        } else if (!firstBuild && menuChanged
+                && com.ovo.sablestopnow.client.gui.lib.UiSettings.animations
+                && leftPanelRef != null) {
+            // 旧菜单先向右滑出；到时间后由 tickRefresh 再次调用本方法重建。
+            pendingLeftSignature = signature;
+            leftSlideAt = System.currentTimeMillis() + 130L;
+            LEFT_SLIDE.snap(0.0).to(Math.max(120.0, leftPanelRef.w));
+            return;
+        }
         lastLeftSignature = signature;
+        if (!firstBuild) {
+            // 新菜单从左侧滑入。
+            LEFT_SLIDE.snap(-Math.max(120.0, leftPanelRef == null ? 120 : leftPanelRef.w)).to(0.0);
+        }
         // ★ 诊断：左栏每秒重建几次（用户怀疑"每次点击都触发重建"；>5 就说明在抖）
         perfPanelBuilds++;
         final long perfNow = System.currentTimeMillis();
@@ -6311,23 +6374,22 @@ public final class ModelUi {
                 toolButtons.add(sketchToolButton("model.sketch.tool.bezier",
                         com.ovo.sablestopnow.sketch.SketchSession.Tool.BEZIER, session));
                 // （已移除草图文字工具：文字改成独立的模型特征，见上边栏「文字」）
-                // ★ **辅助线** ✓：按用户要求放在**图元按键**里 ✓ 且是**直接绘制**模式 ✓（不是转换 ✗）
-                //   开启后用直线工具画出来的图元**直接就是辅助线** ✓（虚线外观 ✓ 不计入轮廓/拉伸 ✓）
-                final var constructionTool = new com.ovo.sablestopnow.client.gui.lib.Button(
-                        Component.empty(), () -> {
-                            session.setConstructionDraw(!session.constructionDraw());
-                            com.ovo.sablestopnow.client.model.ModelMode.prompt(
-                                    session.constructionDraw()
-                                            ? "model.sketch.construction_draw_on"
-                                            : "model.sketch.construction_draw_off");
-                            refreshLeftPanel();
-                        });
-                constructionTool.icon(com.ovo.sablestopnow.client.gui.lib.UiTextures.SKETCH_CONSTRUCTION)
-                        .iconSize(20).iconSource(20, 20);
-                constructionTool.tooltipKey("model.sketch.construction");
-                constructionTool.toggled = session.constructionDraw();
-                toolButtons.add(constructionTool);
+                // ★ **辅助线**：改成资源包式开关（不是图元按钮），开启后直线直接画成辅助线。
                 buildToolRows(body, toolButtons);
+                final com.ovo.sablestopnow.client.gui.lib.Checkbox constructionSwitch =
+                        new com.ovo.sablestopnow.client.gui.lib.Checkbox(
+                                () -> session.constructionDraw(),
+                                value -> {
+                                    session.setConstructionDraw(value);
+                                    com.ovo.sablestopnow.client.model.ModelMode.prompt(
+                                            value ? "model.sketch.construction_draw_on"
+                                                    : "model.sketch.construction_draw_off");
+                                    lastLeftSignature = null;
+                                },
+                                "model.sketch.construction");
+                constructionSwitch.switchStyle();
+                constructionSwitch.prefW = Widget.FILL;
+                body.add(constructionSwitch);
                 // ★ 实时闭合轮廓状态 + 分组着色 + 一键闭合端点
                 final com.ovo.sablestopnow.sketch.Sketch liveSketch =
                         com.ovo.sablestopnow.client.SketchClient.mode().working();

@@ -280,6 +280,51 @@ while true do
 end
 ```
 
+### 5.1 同时监听多个动画
+
+所有动画共用一个 `anim_state` 事件名，用 UUID 分发即可：
+
+```lua
+local handlers = {}
+
+local function watch(name, fn)
+  local s = term.getState(name)
+  if not s then error("找不到动画 " .. name) end
+  handlers[s.id] = { name = name, fn = fn }
+end
+
+watch("anim_4", function(running)
+  if not running then
+    now = now + 1
+    draw()
+  end
+end)
+
+watch("anim_5", function(running)
+  if not running then
+    now = now - 1
+    draw()
+  end
+end)
+
+while true do
+  local event, id, t, output, running = os.pullEvent()
+  if event == "anim_state" then
+    local h = handlers[id]
+    if h then h.fn(running, t, output) end
+  end
+end
+```
+
+注意：
+
+- 不要在循环里为每个动画各调用一次阻塞的 `os.pullEvent("anim_state")`；
+- `anim_state` 在 t 每 tick 变化时都会发，只处理 `running=false`；
+- **不同动画不隔离 Lua 状态**。如果 `anim_4` 做 `+1`、`anim_5` 做 `-1`，
+  两次脉冲都结束时站号会加一再减一，看起来没变化；
+- 方向键/两个模型如果是独立 HUD，请用各自独立的 `now`；
+- 如果两个动画属于同一个动作，让两个 handler 做同一方向，或只让一个驱动。
+
 ---
 
 ## 6. 完整示例
@@ -323,6 +368,7 @@ moveTo(0, 0, 90, 2, 0, 0, 1.0, "ease_in_out")
 | 文字乱码 | 用最新外设版本；中文直接写 UTF-8 |
 | 屏幕黑底 | `clear(0)` 或 `submit` 里 `{"clear", 0}` |
 | 逐条 draw 很慢 | 改用 `submit` |
+| 两个动画结束后 HUD 没变化 | 两个 handler 对同一个 `now` 做了 `+1` 和 `-1`，互相抵消；改成独立状态或只保留一个方向 |
 
 日志关键字：
 

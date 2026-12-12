@@ -7560,6 +7560,20 @@ public final class SketchModelCheck {
         near(Math.abs(sharedAngle.value()), 130.0,
                 "共端点两线的内角是 130°（不是补角 50°）", 1.0e-6);
 
+        // 交点在线段内部时，指针所在侧决定取哪一侧的角。
+        final com.ovo.sablestopnow.sketch.Sketch.Entity crossA =
+                k.addLine(-1.0, 50.0, 1.0, 50.0);
+        final com.ovo.sablestopnow.sketch.Sketch.Entity crossB =
+                k.addLine(-Math.cos(Math.toRadians(50.0)),
+                        50.0 - Math.sin(Math.toRadians(50.0)),
+                        Math.cos(Math.toRadians(50.0)),
+                        50.0 + Math.sin(Math.toRadians(50.0)));
+        final var crossObtuse = com.ovo.sablestopnow.sketch.SketchMeasure.smartDimension(k,
+                java.util.List.of(crossA, crossB), -1.0, 51.0);
+        check(crossObtuse != null, "交叉两线（指针在钝角侧）→ 有夹角结果");
+        near(Math.abs(crossObtuse.value()), 130.0,
+                "交叉两线指针在钝角侧 ⇒ 130°", 1.0e-6);
+
         // 两个"点一样"的图元（圆 + 圆）→ 点距，能约束
         final com.ovo.sablestopnow.sketch.SketchSession s2 = editing();
         s2.setTool(com.ovo.sablestopnow.sketch.SketchSession.Tool.CIRCLE);

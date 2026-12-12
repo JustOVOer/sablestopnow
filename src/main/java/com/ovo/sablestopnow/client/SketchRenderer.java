@@ -2629,11 +2629,26 @@ public final class SketchRenderer {
                 a2 = u2 + du;
                 b2 = v2 + dv;
             }
-            // ★ 发布数字的位置：拖动时**就是指针拖到的点**（数字跟手 ✓）；
+            // ★ 发布数字的位置：拖动时**投影到尺寸线上**（数字永远贴着线 ✓）；
             //   没拖动时 = 尺寸线中点（两条界线之间 ✓）。
-            DIM_TEXT_ANCHORS.put(d.constraintIndex(), labelOv != null
-                    ? new double[] {labelOv[0], labelOv[1]}
-                    : new double[] {(a1 + a2) * 0.5, (b1 + b2) * 0.5});
+            final double[] anchor;
+            if (labelOv != null) {
+                final double lx = a2 - a1;
+                final double ly = b2 - b1;
+                final double ll = lx * lx + ly * ly;
+                if (ll > 1.0e-12) {
+                    final double along = ((labelOv[0] - (a1 + a2) * 0.5) * lx
+                            + (labelOv[1] - (b1 + b2) * 0.5) * ly) / ll;
+                    anchor = new double[] {
+                            (a1 + a2) * 0.5 + lx * along,
+                            (b1 + b2) * 0.5 + ly * along};
+                } else {
+                    anchor = labelOv;
+                }
+            } else {
+                anchor = new double[] {(a1 + a2) * 0.5, (b1 + b2) * 0.5};
+            }
+            DIM_TEXT_ANCHORS.put(d.constraintIndex(), anchor);
             // 尺寸线本体
             seg3(vcq, pose, cameraPos, renderPose, sketch, a1, b1, a2, b2, white);
             drawn++;

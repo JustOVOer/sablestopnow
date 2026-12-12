@@ -65,6 +65,7 @@ public final class SketchDataCheck {
         staleBodyReconciliation();
         treeGrouping();
         solidClientMirror();
+        blueprintModelRemap();
 
         System.out.println("=== " + checks + " 项检查，" + failures + " 项失败 ===");
         System.out.println("SKETCH_DATA_CHECK=" + (failures == 0 ? "OK" : "FAIL")
@@ -673,5 +674,196 @@ public final class SketchDataCheck {
         com.ovo.sablestopnow.sketch.SolidClientState.clear();
         eq(com.ovo.sablestopnow.sketch.SolidClientState.total(), 0, "clear 之后清空");
         com.ovo.sablestopnow.sketch.SketchClientState.clear();
+    }
+
+    /**
+     * 蓝图模型 sidecar 的 UUID 重映射：副本绝不能继续指向原件。
+     *
+     * <p>这个检查不碰真实存档，只构造和 sidecar 同构的 NBT，然后逐项确认
+     * 草图/实体/圆角/镜像/阵列/克隆/动画的所有引用都换成了同一组新 UUID。
+     * 蓝图能打印很多份，这里漏一个引用，第二份就会改到第一份。
+     */
+    private static void blueprintModelRemap() {
+        final java.util.UUID sourceBody = java.util.UUID.randomUUID();
+        final java.util.UUID newBody = java.util.UUID.randomUUID();
+        final java.util.UUID sketchId = java.util.UUID.randomUUID();
+        final java.util.UUID solidId = java.util.UUID.randomUUID();
+        final java.util.UUID sourceSolid = java.util.UUID.randomUUID();
+        final java.util.UUID planeId = java.util.UUID.randomUUID();
+        final java.util.UUID edgeSrc = solidId;
+        final java.util.UUID topoId = java.util.UUID.randomUUID();
+        final java.util.UUID filletId = solidId;
+        final java.util.UUID animId = java.util.UUID.randomUUID();
+        final java.util.UUID unknownRef = java.util.UUID.randomUUID();
+
+        final CompoundTag body = new CompoundTag();
+        body.putInt("sable_id", 7);
+        body.putUUID("source", sourceBody);
+
+        final net.minecraft.nbt.ListTag sketches = new net.minecraft.nbt.ListTag();
+        final CompoundTag sketch = new CompoundTag();
+        sketch.putUUID("id", sketchId);
+        sketch.putUUID("body", sourceBody);
+        sketches.add(sketch);
+        body.put("sketches", sketches);
+
+        final net.minecraft.nbt.ListTag solids = new net.minecraft.nbt.ListTag();
+        final CompoundTag solid = new CompoundTag();
+        solid.putUUID("id", solidId);
+        solid.putUUID("body", sourceBody);
+        solid.putUUID("sketch", sketchId);
+        solid.putUUID("srcSolid", sourceSolid);
+        solid.putUUID("mirrorPlane", planeId);
+        final net.minecraft.nbt.ListTag edgeList = new net.minecraft.nbt.ListTag();
+        final CompoundTag edge = new CompoundTag();
+        edge.putUUID("src", edgeSrc);
+        edgeList.add(edge);
+        solid.put("edges", edgeList);
+        solid.put("mirrorSources", uuidList(solidId));
+        solid.put("patternSources", uuidList(sourceSolid));
+        solid.put("cloneSources", uuidList(planeId));
+        solids.add(solid);
+        body.put("solids", solids);
+
+        final CompoundTag topo = new CompoundTag();
+        final net.minecraft.nbt.ListTag refs = new net.minecraft.nbt.ListTag();
+        final CompoundTag ref = new CompoundTag();
+        ref.putUUID("id", topoId);
+        ref.putUUID("body", sourceBody);
+        final net.minecraft.nbt.ListTag contrib = new net.minecraft.nbt.ListTag();
+        contrib.add(net.minecraft.nbt.NbtUtils.createUUID(solidId));
+        contrib.add(net.minecraft.nbt.NbtUtils.createUUID(unknownRef));
+        ref.put("contrib", contrib);
+        refs.add(ref);
+        topo.put("refs", refs);
+        final net.minecraft.nbt.ListTag fillets = new net.minecraft.nbt.ListTag();
+        final CompoundTag fillet = new CompoundTag();
+        fillet.putUUID("fillet", filletId);
+        fillet.put("edges", uuidList(topoId));
+        fillets.add(fillet);
+        topo.put("fillets", fillets);
+        body.put("topo", topo);
+
+        final net.minecraft.nbt.ListTag animations = new net.minecraft.nbt.ListTag();
+        final CompoundTag animation = new CompoundTag();
+        animation.putUUID("id", animId);
+        animation.putUUID("body", sourceBody);
+        final net.minecraft.nbt.ListTag groups = new net.minecraft.nbt.ListTag();
+        final CompoundTag group = new CompoundTag();
+        group.put("features", uuidList(solidId));
+        groups.add(group);
+        animation.put("groups", groups);
+        animation.put("triggers", uuidList(solidId));
+        animation.put("texts", uuidList(edgeSrc));
+        animations.add(animation);
+        body.put("animations", animations);
+
+        final java.util.concurrent.atomic.AtomicInteger counter =
+                new java.util.concurrent.atomic.AtomicInteger(1);
+        final CompoundTag out = com.ovo.sablestopnow.compat.blueprint.ModelBlueprintNbt.remap(
+                body, newBody, () -> new java.util.UUID(0L, counter.getAndIncrement()));
+
+        eq(out.getUUID("source"), sourceBody, "蓝图 source 保留原件（诊断用）");
+        eq(out.getList("sketches", net.minecraft.nbt.Tag.TAG_COMPOUND)
+                .getCompound(0).getUUID("body"), newBody,
+                "草图 body 换新");
+        final java.util.UUID newSketch = out.getList("sketches", net.minecraft.nbt.Tag.TAG_COMPOUND)
+                .getCompound(0).getUUID("id");
+        check(!newSketch.equals(sketchId), "草图 id 换新");
+        final CompoundTag newSolid = out.getList("solids", net.minecraft.nbt.Tag.TAG_COMPOUND)
+                .getCompound(0);
+        final java.util.UUID newSolidId = newSolid.getUUID("id");
+        check(!newSolidId.equals(solidId), "实体 id 换新");
+        eq(newSolid.getUUID("body"), newBody, "实体 body 换新");
+        eq(newSolid.getUUID("sketch"), newSketch, "实体仍引用同一次换新后的草图");
+        check(!newSolid.hasUUID("srcSolid") || !newSolid.getUUID("srcSolid").equals(sourceSolid),
+                "srcSolid 不再指向原件");
+        check(!newSolid.hasUUID("mirrorPlane") || !newSolid.getUUID("mirrorPlane").equals(planeId),
+                "mirrorPlane 不再指向原件");
+        eq(uuidAt(newSolid.getList("mirrorSources", net.minecraft.nbt.Tag.TAG_INT_ARRAY), 0),
+                newSolidId, "镜像源引用换到新实体");
+        eq(uuidAt(newSolid.getList("patternSources", net.minecraft.nbt.Tag.TAG_INT_ARRAY), 0),
+                newSolid.getUUID("srcSolid"), "阵列源与 srcSolid 使用同一映射");
+        eq(uuidAt(newSolid.getList("cloneSources", net.minecraft.nbt.Tag.TAG_INT_ARRAY), 0),
+                newSolid.getUUID("mirrorPlane"), "克隆源与 mirrorPlane 使用同一映射");
+        eq(newSolid.getList("edges", net.minecraft.nbt.Tag.TAG_COMPOUND)
+                        .getCompound(0).getUUID("src"),
+                newSolidId, "圆角棱源引用换到新实体");
+
+        final CompoundTag newTopo = out.getCompound("topo");
+        final java.util.UUID newTopoId = newTopo.getList("refs", net.minecraft.nbt.Tag.TAG_COMPOUND)
+                .getCompound(0).getUUID("id");
+        check(!newTopoId.equals(topoId), "拓扑引用 id 换新");
+        eq(newTopo.getList("refs", net.minecraft.nbt.Tag.TAG_COMPOUND)
+                .getCompound(0).getUUID("body"), newBody, "拓扑引用 body 换新");
+        final net.minecraft.nbt.ListTag newContrib = newTopo.getList("refs",
+                net.minecraft.nbt.Tag.TAG_COMPOUND).getCompound(0)
+                .getList("contrib", net.minecraft.nbt.Tag.TAG_INT_ARRAY);
+        eq(uuidAt(newContrib, 0), newSolidId, "拓扑 contributor 换到新实体");
+        check(!uuidAt(newContrib, 1).equals(unknownRef), "未知 contributor 也分配新 UUID");
+        eq(newTopo.getList("fillets", net.minecraft.nbt.Tag.TAG_COMPOUND)
+                .getCompound(0).getUUID("fillet"),
+                out.getList("solids", net.minecraft.nbt.Tag.TAG_COMPOUND)
+                        .getCompound(0).getUUID("id"),
+                "圆角绑定键与实体 id 一致（这里两者恰好都来自 solidId）");
+        eq(uuidAt(newTopo.getList("fillets", net.minecraft.nbt.Tag.TAG_COMPOUND)
+                .getCompound(0).getList("edges", net.minecraft.nbt.Tag.TAG_INT_ARRAY), 0),
+                newTopoId, "圆角边引用与拓扑引用使用同一映射");
+
+        final CompoundTag newAnim = out.getList("animations", net.minecraft.nbt.Tag.TAG_COMPOUND)
+                .getCompound(0);
+        check(!newAnim.getUUID("id").equals(animId), "动画 id 换新");
+        eq(newAnim.getUUID("body"), newBody, "动画 body 换新");
+        eq(uuidAt(newAnim.getList("groups", net.minecraft.nbt.Tag.TAG_COMPOUND)
+                .getCompound(0).getList("features", net.minecraft.nbt.Tag.TAG_INT_ARRAY), 0),
+                newSolidId, "动画组特征引用换到新实体");
+        eq(uuidAt(newAnim.getList("triggers", net.minecraft.nbt.Tag.TAG_INT_ARRAY), 0),
+                newSolidId, "动画触发点引用换到新实体");
+        check(!uuidAt(newAnim.getList("texts", net.minecraft.nbt.Tag.TAG_INT_ARRAY), 0)
+                .equals(edgeSrc), "动画文字引用不再指向原件");
+
+        // 所有 body 字段都必须是新 body；旧 body 只允许留在顶层 source。
+        check(!containsUuid(out.getList("solids", net.minecraft.nbt.Tag.TAG_COMPOUND), sourceBody),
+                "实体里没有旧 body");
+        check(!containsUuid(out.getList("animations", net.minecraft.nbt.Tag.TAG_COMPOUND), sourceBody),
+                "动画里没有旧 body");
+        check(containsUuid(out, sourceBody), "顶层 source 保留旧 body（诊断）");
+    }
+
+    private static net.minecraft.nbt.ListTag uuidList(final java.util.UUID id) {
+        final net.minecraft.nbt.ListTag list = new net.minecraft.nbt.ListTag();
+        list.add(net.minecraft.nbt.NbtUtils.createUUID(id));
+        return list;
+    }
+
+    private static java.util.UUID uuidAt(final net.minecraft.nbt.ListTag list, final int index) {
+        return net.minecraft.nbt.NbtUtils.loadUUID(list.get(index));
+    }
+
+    private static boolean containsUuid(final net.minecraft.nbt.Tag tag, final java.util.UUID value) {
+        if (tag instanceof net.minecraft.nbt.CompoundTag compound) {
+            for (final String key : compound.getAllKeys()) {
+                if (containsUuid(compound.get(key), value)) {
+                    return true;
+                }
+            }
+            return false;
+        }
+        if (tag instanceof net.minecraft.nbt.ListTag list) {
+            for (int i = 0; i < list.size(); i++) {
+                if (containsUuid(list.get(i), value)) {
+                    return true;
+                }
+            }
+            return false;
+        }
+        if (tag instanceof net.minecraft.nbt.IntArrayTag) {
+            try {
+                return value.equals(net.minecraft.nbt.NbtUtils.loadUUID(tag));
+            } catch (final RuntimeException ignored) {
+                return false;
+            }
+        }
+        return false;
     }
 }

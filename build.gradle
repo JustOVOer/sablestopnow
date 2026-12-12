@@ -182,6 +182,9 @@ dependencies {
     // ComputerCraft 是**可选**依赖：只编译期可见，正式产物绝不带 CC。
     // 运行时由 run/mods 或玩家自己的 CC 提供；未安装时集成包不会被加载。
     compileOnly files('lib/cc-tweaked-1.21.1-forge-1.120.2.jar')
+    // Sable Photomancy 的公共蓝图 API：同样只编译期可见。
+    // Toolgun 的兼容走 Mixin，不需要它的 jar；Photomancy 事件直接引用 API 类型。
+    compileOnly files('lib/sable-schematic-api-0.4.0.jar')
     implementation files('lib/veil-neoforge-1.21.1-4.3.2.jar')
     implementation files('lib/ForgeConfigAPIPort-v21.1.3-1.21.1-NeoForge.jar')
     implementation files('lib/create-1.21.1-6.0.10.jar')

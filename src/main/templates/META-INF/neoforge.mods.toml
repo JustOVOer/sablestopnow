@@ -35,6 +35,27 @@ side = "BOTH"
 
 [[mixins]]
 config = "sablestopnow.mixins.json"
+
+# Create Aeronautics: Toolgun 的可选兼容 Mixin。配置插件会在 Toolgun
+# 未安装时整体拒绝，因此没有 Toolgun 的玩家不会看到 target-not-found。
+[[mixins]]
+config = "sablestopnow.toolgun.mixins.json"
+
+# Sable Photomancy 是可选联动：装了它才会注册模型蓝图 sidecar 事件。
+[[dependencies.sablestopnow]]
+modId = "sable_schematic_api"
+type = "optional"
+versionRange = "[0.4.0,)"
+ordering = "AFTER"
+side = "BOTH"
+
+# Toolgun 是可选联动：未安装时它的两个 Mixin target 不存在，插件会拒绝。
+[[dependencies.sablestopnow]]
+modId = "create_aeronautics_toolgun"
+type = "optional"
+versionRange = "[0.3.9,)"
+ordering = "AFTER"
+side = "BOTH"
 #  正交相机（草图编辑时自动开正交，SolidWorks 式体验）
 [[dependencies.sablestopnow]]
 modId="orthocamera"

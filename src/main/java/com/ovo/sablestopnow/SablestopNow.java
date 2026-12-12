@@ -57,6 +57,12 @@ public class SablestopNow {
         if (net.neoforged.fml.ModList.get().isLoaded("computercraft")) {
             com.ovo.sablestopnow.compat.computercraft.CCIntegration.register(modEventBus);
         }
+        // 蓝图联动：Photomancy 走它的公共 SableBlueprintEvent。
+        // ⚠ 只有 mod 已加载时才加载这个类：它直接引用 API 类型，未安装时
+        //   类加载/常量池解析会失败。
+        if (net.neoforged.fml.ModList.get().isLoaded("sable_schematic_api")) {
+            com.ovo.sablestopnow.compat.blueprint.PhotomancyBlueprintCompat.register();
+        }
         // 体素碰撞体实验的触发包（验证类功能，挂在 debug 标签页下）
         com.ovo.sablestopnow.network.VoxelColliderTestNetworking.init();
         // 模组列表里的“配置”按钮 → 本模组的自定义设置界面（仅客户端）

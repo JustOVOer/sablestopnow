@@ -85,6 +85,8 @@
 - **Sable 2.0.4**（物理引擎）
 - **Simulated / Aeronautics 1.3.1**（bundled，提供物理手杖与锁定）
 - Create 6.0.10（随 Sable 生态，可选）
+- **Sable Photomancy 0.4.0+**（可选：蓝图保存/打印时带上模型）
+- **Create Aeronautics: Toolgun 0.3.9+**（可选：蓝图保存/打印时带上模型）
 
 ## 构建
 
@@ -93,7 +95,7 @@ gradlew.bat build        # 产物在 build/libs/aeronautics-tweaks-toolkit-1.1.1
 gradlew.bat runClient    # 开发客户端
 ```
 
-> ⚠ **编译需要本地 `lib/` 下的 jar**（veil / ForgeConfigAPIPort / create / **sable-rapier**），这些文件不入库。
+> ⚠ **编译需要本地 `lib/` 下的 jar**（veil / ForgeConfigAPIPort / create / **sable-rapier** / **sable-schematic-api**），这些文件不入库。
 > 其中 `lib/sable-rapier.jar` 是 Sable 物理管线（`Rapier3D`/`RapierPhysicsPipeline`/`RapierVoxelColliderData`）的实现类，
 > 它不在 `sable-common` 里，而是打包在 Sable mod jar 的 `META-INF/jarjar/` 内，需要自己解出来（**compileOnly，不会打进产物**）：
 >
@@ -101,6 +103,10 @@ gradlew.bat runClient    # 开发客户端
 > tar -xf run\mods\sable-neoforge-1.21.1-2.0.4.jar "META-INF/jarjar/dev.ryanhcode.sable.sable-sable_rapier-1.21.1-2.0.4.jar"
 > Move-Item "META-INF\jarjar\dev.ryanhcode.sable.sable-sable_rapier-1.21.1-2.0.4.jar" lib\sable-rapier.jar
 > ```
+>
+> 蓝图联动只需要 Photomancy 的公共 API 编译：把 `sable-schematic-api-0.4.0.jar`
+> 放到 `lib/`（compileOnly，运行期由玩家安装的 Photomancy 提供）。Toolgun 的
+> 兼容走 Mixin，不需要 Toolgun jar 参与编译。
 
 ## 许可证
 

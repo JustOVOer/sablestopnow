@@ -1,0 +1,328 @@
+package com.ovo.sablestopnow.compat.blueprint;
+
+import com.ovo.sablestopnow.SablestopNow;
+import com.ovo.sablestopnow.anim.Animation;
+import com.ovo.sablestopnow.anim.AnimationData;
+import com.ovo.sablestopnow.anim.AnimationNetworking;
+import com.ovo.sablestopnow.network.SketchNetworking;
+import com.ovo.sablestopnow.network.SolidNetworking;
+import com.ovo.sablestopnow.server.SolidCollisionService;
+import com.ovo.sablestopnow.sketch.Sketch;
+import com.ovo.sablestopnow.sketch.SketchData;
+import com.ovo.sablestopnow.sketch.Solid;
+import com.ovo.sablestopnow.sketch.SolidData;
+import com.ovo.sablestopnow.sketch.TopoData;
+import com.ovo.sablestopnow.sketch.TopoRef;
+import net.minecraft.nbt.CompoundTag;
+import net.minecraft.nbt.ListTag;
+import net.minecraft.nbt.NbtUtils;
+import net.minecraft.nbt.Tag;
+import net.minecraft.server.level.ServerLevel;
+import net.minecraft.world.level.saveddata.SavedData;
+import org.jetbrains.annotations.Nullable;
+
+import java.util.ArrayList;
+import java.util.HashSet;
+import java.util.List;
+import java.util.Map;
+import java.util.Set;
+import java.util.UUID;
+
+/**
+ * 把本模组的参数化模型（草图 / 实体特征 / 拓扑引用 / 动画）装进蓝图，
+ * 并在蓝图放置后挂到<b>新的</b>子结构 UUID 上。
+ *
+ * <h2>为什么蓝图 mod 原生带不走我们的模型</h2>
+ * Photomancy 和 Toolgun 保存的是 Sable 子结构的<b>方块与方块实体</b>；
+ * 我们的草图/实体是维度级 {@link SavedData}，按子结构 UUID 索引，
+ * 不会出现在 plot NBT 里。没有 sidecar 时，蓝图打印出来只剩方块，
+ * 模型树和碰撞全丢。
+ *
+ * <h2>为什么放置时必须换 UUID</h2>
+ * 同一份蓝图可以打印很多次。若沿用原件 ID，第二份会覆盖第一份，
+ * 或者更糟——副本里的圆角/镜像/阵列引用回原件，改一个副本会连带改原件。
+ * {@link ModelBlueprintNbt#remap} 负责把所有引用换新；本类只负责
+ * 从存档取数据、把重映射后的数据写回存档。
+ *
+ * <h2>sidecar 的边界</h2>
+ * 只保存“模型”本身。配合（{@code MateData}）、耦合、施力点、所有权等
+ * 是物理结构之间的关系，不是模型几何；它们由各自系统或蓝图 mod 处理，
+ * 这里不复制，避免把外部结构的约束错误地复制到副本上。
+ */
+public final class ModelBlueprintCodec {
+
+    private ModelBlueprintCodec() {
+    }
+
+    /** 一张蓝图里的一个子结构。{@code sableId} 是蓝图局部 id，{@code blueprintUuid} 是 Toolgun 的局部 UUID。 */
+    public record FrameRef(int sableId, @Nullable UUID blueprintUuid, UUID sourceUuid) {
+    }
+
+    /** 把蓝图局部 id / UUID 解析成放置后的子结构 UUID；解析不到就返回 null。 */
+    @FunctionalInterface
+    public interface BodyResolver {
+        @Nullable
+        UUID resolve(CompoundTag bodyTag);
+    }
+
+    /**
+     * 从源子结构抓取模型数据。
+     *
+     * @param level  源维度
+     * @param frames 蓝图里选中的子结构帧
+     * @return sidecar；没有任何模型数据时返回空 tag（调用方据此决定要不要写键）
+     */
+    public static CompoundTag capture(final ServerLevel level, final List<FrameRef> frames) {
+        if (level == null || frames == null || frames.isEmpty()) {
+            return new CompoundTag();
+        }
+        final ListTag bodies = new ListTag();
+        final Set<UUID> seen = new HashSet<>();
+        for (final FrameRef frame : frames) {
+            if (frame == null || frame.sourceUuid() == null || !seen.add(frame.sourceUuid())) {
+                continue;
+            }
+            try {
+                final CompoundTag body = captureBody(level, frame);
+                if (body != null) {
+                    bodies.add(body);
+                }
+            } catch (final RuntimeException e) {
+                // 单个子结构坏数据不能拖垮整张蓝图。
+                SablestopNow.LOGGER.warn(
+                        "[blueprint-model] skip body {} while saving: {}",
+                        frame.sourceUuid(), e.toString());
+            }
+        }
+        if (bodies.isEmpty()) {
+            return new CompoundTag();
+        }
+        final CompoundTag out = new CompoundTag();
+        out.putInt(ModelBlueprintNbt.FORMAT_TAG, ModelBlueprintNbt.FORMAT);
+        out.put(ModelBlueprintNbt.BODIES_TAG, bodies);
+        return out;
+    }
+
+    @Nullable
+    private static CompoundTag captureBody(final ServerLevel level, final FrameRef frame) {
+        final UUID body = frame.sourceUuid();
+        final ListTag sketches = new ListTag();
+        for (final Sketch sketch : SketchData.get(level).ofBody(body)) {
+            sketches.add(SketchData.writeSketch(sketch));
+        }
+
+        final ListTag solids = new ListTag();
+        final Set<UUID> solidIds = new HashSet<>();
+        for (final Solid solid : SolidData.get(level).ofBody(body)) {
+            solids.add(SolidData.writeSolid(solid));
+            solidIds.add(solid.id());
+        }
+
+        final ListTag topoRefs = new ListTag();
+        final ListTag topoFillets = new ListTag();
+        final TopoData topo = TopoData.get(level);
+        for (final TopoRef ref : topo.refs().values()) {
+            if (body.equals(ref.bodyId())) {
+                topoRefs.add(writeTopoRef(ref));
+            }
+        }
+        for (final Map.Entry<UUID, List<UUID>> entry : topo.filletEdges().entrySet()) {
+            if (solidIds.contains(entry.getKey())) {
+                final CompoundTag fillet = new CompoundTag();
+                fillet.putUUID("fillet", entry.getKey());
+                final ListTag edges = new ListTag();
+                for (final UUID edge : entry.getValue()) {
+                    edges.add(NbtUtils.createUUID(edge));
+                }
+                fillet.put("edges", edges);
+                topoFillets.add(fillet);
+            }
+        }
+        final CompoundTag topoTag = new CompoundTag();
+        topoTag.put("refs", topoRefs);
+        topoTag.put("fillets", topoFillets);
+
+        final ListTag animations = new ListTag();
+        for (final Animation animation : AnimationData.get(level).ofBody(body)) {
+            animations.add(AnimationData.writeAnimation(animation));
+        }
+
+        if (sketches.isEmpty() && solids.isEmpty() && topoRefs.isEmpty()
+                && animations.isEmpty()) {
+            return null;
+        }
+
+        final CompoundTag out = new CompoundTag();
+        out.putInt(ModelBlueprintNbt.SABLE_ID_TAG, frame.sableId());
+        if (frame.blueprintUuid() != null) {
+            out.putUUID(ModelBlueprintNbt.BLUEPRINT_TAG, frame.blueprintUuid());
+        }
+        out.putUUID(ModelBlueprintNbt.SOURCE_TAG, body);
+        out.put(ModelBlueprintNbt.SKETCHES_TAG, sketches);
+        out.put(ModelBlueprintNbt.SOLIDS_TAG, solids);
+        out.put(ModelBlueprintNbt.TOPO_TAG, topoTag);
+        out.put(ModelBlueprintNbt.ANIMATIONS_TAG, animations);
+        return out;
+    }
+
+    /**
+     * 把蓝图 sidecar 挂到放置后的子结构上，并广播/重建碰撞。
+     *
+     * @return 成功恢复的 body 数
+     */
+    public static int restore(final ServerLevel level, final CompoundTag sidecar,
+                              final BodyResolver resolver) {
+        if (level == null || sidecar == null || sidecar.isEmpty() || resolver == null) {
+            return 0;
+        }
+        if (sidecar.getInt(ModelBlueprintNbt.FORMAT_TAG) != ModelBlueprintNbt.FORMAT) {
+            SablestopNow.LOGGER.warn("[blueprint-model] unsupported sidecar format {}",
+                    sidecar.getInt(ModelBlueprintNbt.FORMAT_TAG));
+            return 0;
+        }
+        final ListTag bodies = sidecar.getList(ModelBlueprintNbt.BODIES_TAG, Tag.TAG_COMPOUND);
+        int restored = 0;
+        for (int i = 0; i < bodies.size(); i++) {
+            final CompoundTag bodyTag = bodies.getCompound(i);
+            UUID placedBody = null;
+            try {
+                placedBody = resolver.resolve(bodyTag);
+            } catch (final RuntimeException e) {
+                SablestopNow.LOGGER.warn("[blueprint-model] body resolver failed: {}", e.toString());
+            }
+            if (placedBody == null) {
+                continue;
+            }
+            try {
+                final CompoundTag remapped = ModelBlueprintNbt.remap(
+                        bodyTag, placedBody, UUID::randomUUID);
+                if (apply(level, remapped)) {
+                    restored++;
+                    // 蓝图先放方块、后补模型；模型碰撞必须在这里补建，
+                    // 否则物理会停在“只有方块没有模型”的状态。
+                    SolidCollisionService.rebuild(level, placedBody);
+                }
+            } catch (final RuntimeException e) {
+                SablestopNow.LOGGER.warn("[blueprint-model] apply body {} failed: {}",
+                        placedBody, e.toString());
+            }
+        }
+        if (restored > 0) {
+            SketchNetworking.broadcast(level);
+            SolidNetworking.broadcast(level);
+            AnimationNetworking.broadcast(level);
+            SablestopNow.LOGGER.info("[blueprint-model] restored {} model body(s) in {}",
+                    restored, level.dimension().location());
+        }
+        return restored;
+    }
+
+    /** 把一个已重映射的 body 快照写入存档。返回是否写入了任何数据。 */
+    private static boolean apply(final ServerLevel level, final CompoundTag bodyTag) {
+        boolean changed = false;
+
+        final ListTag sketches = bodyTag.getList(ModelBlueprintNbt.SKETCHES_TAG, Tag.TAG_COMPOUND);
+        for (int i = 0; i < sketches.size(); i++) {
+            final Sketch sketch = SketchData.readSketch(sketches.getCompound(i));
+            if (sketch != null) {
+                SketchData.get(level).put(sketch);
+                changed = true;
+            }
+        }
+
+        final ListTag solids = bodyTag.getList(ModelBlueprintNbt.SOLIDS_TAG, Tag.TAG_COMPOUND);
+        for (int i = 0; i < solids.size(); i++) {
+            final Solid solid = SolidData.readSolid(solids.getCompound(i));
+            if (solid != null) {
+                SolidData.get(level).put(solid);
+                changed = true;
+            }
+        }
+
+        final CompoundTag topoTag = bodyTag.getCompound(ModelBlueprintNbt.TOPO_TAG);
+        final ListTag refs = topoTag.getList("refs", Tag.TAG_COMPOUND);
+        final TopoData topo = TopoData.get(level);
+        for (int i = 0; i < refs.size(); i++) {
+            final TopoRef ref = readTopoRef(refs.getCompound(i));
+            if (ref != null) {
+                topo.put(ref);
+                changed = true;
+            }
+        }
+        final ListTag fillets = topoTag.getList("fillets", Tag.TAG_COMPOUND);
+        for (int i = 0; i < fillets.size(); i++) {
+            final CompoundTag fillet = fillets.getCompound(i);
+            if (!fillet.hasUUID("fillet")) {
+                continue;
+            }
+            final List<UUID> edges = new ArrayList<>();
+            final ListTag edgeTags = fillet.getList("edges", Tag.TAG_INT_ARRAY);
+            for (int k = 0; k < edgeTags.size(); k++) {
+                final UUID edge = NbtUtils.loadUUID(edgeTags.get(k));
+                if (edge != null) {
+                    edges.add(edge);
+                }
+            }
+            if (!edges.isEmpty()) {
+                topo.bindFillet(fillet.getUUID("fillet"), edges);
+                changed = true;
+            }
+        }
+
+        final ListTag animations = bodyTag.getList(ModelBlueprintNbt.ANIMATIONS_TAG,
+                Tag.TAG_COMPOUND);
+        for (int i = 0; i < animations.size(); i++) {
+            final Animation animation = AnimationData.readAnimation(animations.getCompound(i));
+            if (animation != null) {
+                AnimationData.get(level).put(animation);
+                changed = true;
+            }
+        }
+        return changed;
+    }
+
+    private static CompoundTag writeTopoRef(final TopoRef ref) {
+        final CompoundTag tag = new CompoundTag();
+        tag.putUUID("id", ref.id());
+        tag.putString("kind", ref.kind().name());
+        if (ref.bodyId() != null) {
+            tag.putUUID("body", ref.bodyId());
+        }
+        final ListTag geom = new ListTag();
+        for (final double value : ref.geom()) {
+            geom.add(net.minecraft.nbt.DoubleTag.valueOf(value));
+        }
+        tag.put("geom", geom);
+        final ListTag contributors = new ListTag();
+        for (final UUID contributor : ref.contributors()) {
+            contributors.add(NbtUtils.createUUID(contributor));
+        }
+        tag.put("contrib", contributors);
+        return tag;
+    }
+
+    @Nullable
+    private static TopoRef readTopoRef(final CompoundTag tag) {
+        try {
+            final UUID id = tag.getUUID("id");
+            final TopoRef.Kind kind = TopoRef.Kind.valueOf(tag.getString("kind"));
+            final UUID body = tag.hasUUID("body") ? tag.getUUID("body") : null;
+            final ListTag geomTag = tag.getList("geom", Tag.TAG_DOUBLE);
+            final double[] geom = new double[geomTag.size()];
+            for (int i = 0; i < geomTag.size(); i++) {
+                geom[i] = ((net.minecraft.nbt.DoubleTag) geomTag.get(i)).getAsDouble();
+            }
+            final List<UUID> contributors = new ArrayList<>();
+            final ListTag contribTag = tag.getList("contrib", Tag.TAG_INT_ARRAY);
+            for (int i = 0; i < contribTag.size(); i++) {
+                final UUID contributor = NbtUtils.loadUUID(contribTag.get(i));
+                if (contributor != null) {
+                    contributors.add(contributor);
+                }
+            }
+            return new TopoRef(id, kind, body, contributors, geom);
+        } catch (final RuntimeException e) {
+            return null;
+        }
+    }
+}

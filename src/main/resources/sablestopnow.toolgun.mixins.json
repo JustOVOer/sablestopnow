@@ -1,0 +1,15 @@
+{
+  "required": false,
+  "minVersion": "0.8",
+  "package": "com.ovo.sablestopnow.mixin.toolgun",
+  "compatibilityLevel": "JAVA_21",
+  "refmap": "sablestopnow.refmap.json",
+  "plugin": "com.ovo.sablestopnow.compat.blueprint.ToolgunMixinPlugin",
+  "mixins": [
+    "ToolgunCaptureMixin",
+    "ToolgunPlacementMixin"
+  ],
+  "injectors": {
+    "defaultRequire": 1
+  }
+}

@@ -164,12 +164,19 @@ if ($LASTEXITCODE -ne 0) { $failed.Add('mate check / type check reported a non-z
 
 Set-Step 'mixins'
 Write-Host '=== 2/5 mixin config vs sources ==='
-$mixinsJson = Get-Content (Join-Path $root 'src\main\resources\sablestopnow.mixins.json') -Raw | ConvertFrom-Json
+$mixinConfigs = @(
+    @{ Path = 'src\main\resources\sablestopnow.mixins.json'; Prefix = '' },
+    @{ Path = 'src\main\resources\sablestopnow.toolgun.mixins.json'; Prefix = 'toolgun.' }
+)
 $entries = @()
-$entries += $mixinsJson.mixins
-$entries += $mixinsJson.client
-$entries += $mixinsJson.server
-$entries = $entries | Where-Object { $_ }
+foreach ($cfg in $mixinConfigs) {
+    $cfgPath = Join-Path $root $cfg.Path
+    if (-not (Test-Path $cfgPath)) { continue }
+    $mixinsJson = Get-Content $cfgPath -Raw | ConvertFrom-Json
+    foreach ($name in @($mixinsJson.mixins) + @($mixinsJson.client) + @($mixinsJson.server)) {
+        if ($name) { $entries += ($cfg.Prefix + $name) }
+    }
+}
 $mixinDir = Join-Path $srcRoot 'com\ovo\sablestopnow\mixin'
 $missing = @()
 foreach ($e in $entries) {
@@ -466,7 +473,7 @@ if (-not (Test-Path $solverSrc) -or -not (Test-Path $harnessSrc)) {
             New-Item -ItemType Directory -Force -Path $dataOut | Out-Null
             # NOTE: @pureSketch is the SAME list the model block uses (defined above), plus the
             # MC-dependent data classes. Sharing it is what stops the two from drifting apart.
-            & javac -encoding UTF-8 -nowarn -cp $dataCp -d $dataOut @pureSketch $solverSrc (Join-Path $sketchDir 'SketchData.java') (Join-Path $sketchDir 'SketchClientState.java') (Join-Path $sketchDir 'SolidData.java') (Join-Path $sketchDir 'SolidClientState.java') (Join-Path $PSScriptRoot 'SketchDataCheck.java') 2>&1 |
+            & javac -encoding UTF-8 -nowarn -cp $dataCp -d $dataOut @pureSketch $solverSrc (Join-Path $sketchDir 'SketchData.java') (Join-Path $sketchDir 'SketchClientState.java') (Join-Path $sketchDir 'SolidData.java') (Join-Path $sketchDir 'SolidClientState.java') (Join-Path $srcRoot 'com\ovo\sablestopnow\compat\blueprint\ModelBlueprintNbt.java') (Join-Path $PSScriptRoot 'SketchDataCheck.java') 2>&1 |
                 Select-Object -First 15 | ForEach-Object { Write-Host ('  ' + $_) }
             if ($LASTEXITCODE -ne 0) {
                 Write-Host '  SKETCH_DATA_CHECK=FAIL (compile)'

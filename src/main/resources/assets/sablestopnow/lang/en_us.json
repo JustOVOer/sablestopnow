@@ -874,6 +874,8 @@
   "model.anim.mode.pulse": "Pulse",
   "model.anim.mode.toggle": "Toggle",
   "model.anim.mode.analog": "Analog",
+  "model.anim.mode.cc": "CC Free",
+  "model.anim.cc_hint": "CC Free uses the peripheral setPose for rotation/position; pulse/toggle/analog and redstone are ignored.",
   "model.anim.input": "Input",
   "model.anim.input.manual": "Manual",
   "model.anim.input.link": "Redstone Link",

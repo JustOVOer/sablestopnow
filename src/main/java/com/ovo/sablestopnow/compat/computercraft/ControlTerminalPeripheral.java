@@ -2,8 +2,10 @@ package com.ovo.sablestopnow.compat.computercraft;
 
 import com.ovo.sablestopnow.anim.Animation;
 import com.ovo.sablestopnow.anim.AnimationData;
+import com.ovo.sablestopnow.anim.AnimationEasing;
 import com.ovo.sablestopnow.anim.AnimationInput;
 import com.ovo.sablestopnow.anim.AnimationMode;
+import com.ovo.sablestopnow.anim.AnimationPose;
 import com.ovo.sablestopnow.anim.AnimationNetworking;
 import com.ovo.sablestopnow.anim.AnimationRuntime;
 import com.ovo.sablestopnow.anim.AnimationService;
@@ -335,9 +337,72 @@ public final class ControlTerminalPeripheral implements IPeripheral {
                     runtime.manualToggle(now);
                 }
             }
+            case CC -> {
+                return false;
+            }
         }
         AnimationNetworking.broadcastState(level, animation, runtime);
         return true;
+    }
+
+    /**
+     * CC 任意模式：设置目标旋转/位置，并按单步时长与缓动过渡。
+     *
+     * <p>旋转/位置坐标与普通动画的状态2 完全一致：
+     * 旋转单位是度（先 X 再 Y 再 Z），位置是 plot 局部空间里沿动画坐标系 F 的平移。
+     *
+     * @param rx,ry,rz 目标旋转（度）
+     * @param tx,ty,tz 目标位置（plot 局部）
+     * @param time     单步时长（秒；0 = 立即）
+     * @param easing   linear / ease_in / ease_out / ease_in_out / smoothstep
+     */
+    @LuaFunction(value = {"setPose", "ccPose", "movePose"}, mainThread = true)
+    public final boolean setPose(final String idOrName,
+                                 final double rx, final double ry, final double rz,
+                                 final double tx, final double ty, final double tz,
+                                 final Optional<Double> time,
+                                 final Optional<String> easing) {
+        final Animation animation = resolveAnimation(idOrName);
+        final ServerLevel level = terminal.serverLevel();
+        if (animation == null || level == null
+                || animation.mode() != AnimationMode.CC
+                || !inRange(level, animation)) {
+            return false;
+        }
+        final AnimationRuntime runtime = AnimationService.runtime(level, animation.id());
+        if (runtime == null) {
+            return false;
+        }
+        final double seconds = time.orElse(0.5);
+        runtime.manualCcPose(new AnimationPose(rx, ry, rz, tx, ty, tz),
+                seconds, AnimationEasing.fromId(easing.orElse("linear")),
+                level.getGameTime());
+        AnimationNetworking.broadcastState(level, animation, runtime);
+        return true;
+    }
+
+    @LuaFunction(mainThread = true)
+    public final Map<String, Object> getPose(final String idOrName) {
+        final Animation animation = resolveAnimation(idOrName);
+        final ServerLevel level = terminal.serverLevel();
+        if (animation == null || level == null) {
+            return null;
+        }
+        final AnimationRuntime runtime = AnimationService.runtime(level, animation.id());
+        final AnimationPose pose = runtime == null ? AnimationPose.ZERO : runtime.pose();
+        final Map<String, Object> out = new LinkedHashMap<>();
+        out.put("name", animation.ccNameOrDefault());
+        out.put("mode", animation.mode().id());
+        out.put("rx", pose.rx());
+        out.put("ry", pose.ry());
+        out.put("rz", pose.rz());
+        out.put("tx", pose.tx());
+        out.put("ty", pose.ty());
+        out.put("tz", pose.tz());
+        out.put("moving", runtime != null && runtime.poseMoving());
+        out.put("easing", runtime == null
+                ? AnimationEasing.LINEAR.id() : runtime.easing().id());
+        return out;
     }
 
     /** 事件推送：只在 attach 的电脑存在时做，不进入每 tick 的网络包。 */
@@ -629,6 +694,17 @@ public final class ControlTerminalPeripheral implements IPeripheral {
                         skipped++;
                     }
                 }
+                case "pose" -> {
+                    if (a.size() >= 8 && setPose(str(a, 1, ""),
+                            num(a, 2, 0), num(a, 3, 0), num(a, 4, 0),
+                            num(a, 5, 0), num(a, 6, 0), num(a, 7, 0),
+                            a.size() > 8 ? Optional.of(num(a, 8, 0.5)) : Optional.empty(),
+                            a.size() > 9 ? Optional.of(str(a, 9, "linear")) : Optional.empty())) {
+                        animations++;
+                    } else {
+                        skipped++;
+                    }
+                }
                 default -> skipped++;
             }
         }
@@ -825,6 +901,16 @@ public final class ControlTerminalPeripheral implements IPeripheral {
         row.put("order", animation.order());
         row.put("valid", animation.valid());
         row.put("t", runtime == null ? 0.0 : runtime.t());
+        final AnimationPose pose = runtime == null ? AnimationPose.ZERO : runtime.pose();
+        row.put("rx", pose.rx());
+        row.put("ry", pose.ry());
+        row.put("rz", pose.rz());
+        row.put("tx", pose.tx());
+        row.put("ty", pose.ty());
+        row.put("tz", pose.tz());
+        row.put("poseMoving", runtime != null && runtime.poseMoving());
+        row.put("easing", runtime == null
+                ? AnimationEasing.LINEAR.id() : runtime.easing().id());
         row.put("output", runtime == null ? 0 : runtime.output());
         row.put("running", runtime != null && runtime.running());
         return row;

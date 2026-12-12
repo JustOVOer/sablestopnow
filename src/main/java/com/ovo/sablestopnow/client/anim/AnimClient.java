@@ -306,6 +306,8 @@ public final class AnimClient {
                     startDrag(animation.id(), current.component(), current.local());
                     yield true;
                 }
+                // CC 任意模式只接受外设 setPose，右键不参与。
+                case CC -> false;
             };
         }
         if (action == 0 && dragging) {

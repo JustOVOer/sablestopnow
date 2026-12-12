@@ -85,6 +85,20 @@ public record Animation(
                 fEff, rx, ry, rz, tx, ty, tz, sx, sy, sz, u);
     }
 
+    /**
+     * CC 任意模式：用运行时姿态替代状态2 的 {@code r/t} 参数。
+     *
+     * <p>坐标系、枢轴、旋转顺序、平移方向与状态2 完全相同；缩放仍取状态2 的
+     * {@code sx/sy/sz}。姿态为 0 时若缩放为 1，矩阵就是状态1。
+     */
+    public Matrix4d matrixAtPose(final AnimationPose pose) {
+        final AnimationPose p = pose == null ? AnimationPose.ZERO : pose;
+        final double[] fEff = AnimationMath.frameWithRotation(frame, frx, fry, frz, 1.0);
+        return AnimationMath.stateMatrix(px + ftx, py + fty, pz + ftz,
+                fEff, p.rx(), p.ry(), p.rz(), p.tx(), p.ty(), p.tz(),
+                sx, sy, sz, 1.0);
+    }
+
     /** 时间进度 {@code u∈[0,1]} → 曲线后的动画进度（曲线永远从左到右）。 */
     public double eased(final double u) {
         return AnimationMath.bezierEase(u, bx1, by1, bx2, by2);

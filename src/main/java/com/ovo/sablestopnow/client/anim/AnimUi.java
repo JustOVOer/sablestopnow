@@ -447,6 +447,10 @@ public final class AnimUi {
             modes.add(button);
         }
         body.add(modes);
+        if (mode == AnimationMode.CC) {
+            body.add(new Label(Component.translatable("model.anim.cc_hint"))
+                    .color(0xFFFFCC55));
+        }
 
         // 输入
         body.add(new Label(Component.translatable("model.anim.input")).color(0xFF8FA0D8));

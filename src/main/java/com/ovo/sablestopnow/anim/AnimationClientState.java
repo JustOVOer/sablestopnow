@@ -24,6 +24,8 @@ public final class AnimationClientState {
     private static final Map<ResourceLocation, Map<UUID, Double>> TARGET = new HashMap<>();
     private static final Map<ResourceLocation, Map<UUID, Double>> RENDER = new HashMap<>();
     private static final Map<ResourceLocation, Map<UUID, Integer>> OUTPUT = new HashMap<>();
+    private static final Map<ResourceLocation, Map<UUID, AnimationPose>> POSE_TARGET = new HashMap<>();
+    private static final Map<ResourceLocation, Map<UUID, AnimationPose>> POSE_RENDER = new HashMap<>();
 
     private AnimationClientState() {
     }
@@ -39,6 +41,8 @@ public final class AnimationClientState {
         DATA.put(dimension, next);
         final Map<UUID, Double> target = new HashMap<>();
         final Map<UUID, Double> render = new HashMap<>();
+        final Map<UUID, AnimationPose> poseTarget = new HashMap<>();
+        final Map<UUID, AnimationPose> poseRender = new HashMap<>();
         if (states != null) {
             final ListTag list = states.getList("states", Tag.TAG_COMPOUND);
             for (int i = 0; i < list.size(); i++) {
@@ -49,6 +53,11 @@ public final class AnimationClientState {
                         final double t = e.getDouble("t");
                         target.put(id, t);
                         render.put(id, t);
+                        final AnimationPose pose = new AnimationPose(
+                                e.getDouble("rx"), e.getDouble("ry"), e.getDouble("rz"),
+                                e.getDouble("tx"), e.getDouble("ty"), e.getDouble("tz"));
+                        poseTarget.put(id, pose);
+                        poseRender.put(id, pose);
                     }
                 } catch (final Throwable ignored) {
                     // 坏记录跳过
@@ -58,6 +67,8 @@ public final class AnimationClientState {
         TARGET.put(dimension, target);
         RENDER.put(dimension, render);
         OUTPUT.put(dimension, new HashMap<>());
+        POSE_TARGET.put(dimension, poseTarget);
+        POSE_RENDER.put(dimension, poseRender);
     }
 
     /** 本地提交后立刻替换镜像，避免“完成/切换动画”后马上重开读到旧值。 */
@@ -78,6 +89,8 @@ public final class AnimationClientState {
         TARGET.clear();
         RENDER.clear();
         OUTPUT.clear();
+        POSE_TARGET.clear();
+        POSE_RENDER.clear();
     }
 
     /** 某维度的全部动画（按 order 排序）。 */
@@ -135,7 +148,7 @@ public final class AnimationClientState {
             if (!ids.contains(featureId)) {
                 continue;
             }
-            final org.joml.Matrix4d m = animation.matrixAt(t(animation.id()));
+            final org.joml.Matrix4d m = matrixOf(animation);
             out = out == null ? m : new org.joml.Matrix4d(m).mul(out);
         }
         return out;
@@ -163,7 +176,7 @@ public final class AnimationClientState {
             if (!contains) {
                 continue;
             }
-            final org.joml.Matrix4d m = animation.matrixAt(t(animation.id()));
+            final org.joml.Matrix4d m = matrixOf(animation);
             out = out == null ? m : new org.joml.Matrix4d(m).mul(out);
         }
         return out;
@@ -220,10 +233,31 @@ public final class AnimationClientState {
             if (!contains) {
                 continue;
             }
-            final org.joml.Matrix4d m = animation.matrixAt(t(animation.id()));
+            final org.joml.Matrix4d m = matrixOf(animation);
             out = out == null ? m : new org.joml.Matrix4d(m).mul(out);
         }
         return out;
+    }
+
+    /** 渲染用的平滑 CC 姿态。 */
+    public static AnimationPose pose(final UUID id) {
+        final Minecraft mc = Minecraft.getInstance();
+        if (mc.level == null) {
+            return AnimationPose.ZERO;
+        }
+        final AnimationPose pose = map(POSE_RENDER,
+                mc.level.dimension().location()).get(id);
+        return pose == null ? AnimationPose.ZERO : pose;
+    }
+
+    /** 某个动画当前应渲染的矩阵：CC 用姿态，其余用 t。 */
+    public static org.joml.Matrix4d matrixOf(final Animation animation) {
+        if (animation == null) {
+            return new org.joml.Matrix4d();
+        }
+        return animation.mode() == AnimationMode.CC
+                ? animation.matrixAtPose(pose(animation.id()))
+                : animation.matrixAt(t(animation.id()));
     }
 
     /** 渲染用的平滑 t。 */    public static double t(final UUID id) {
@@ -245,9 +279,9 @@ public final class AnimationClientState {
         return value == null ? 0 : value;
     }
 
-    /** 服务端状态包：目标 t + 是否在过渡（不参与“过渡中”就立刻对齐）。 */
+    /** 服务端状态包：目标 t/姿态 + 是否在过渡（不参与“过渡中”就立刻对齐）。 */
     public static void setState(final UUID id, final double targetT, final int output,
-                                final boolean running) {
+                                final boolean running, final AnimationPose pose) {
         final Minecraft mc = Minecraft.getInstance();
         if (mc.level == null) {
             return;
@@ -255,11 +289,15 @@ public final class AnimationClientState {
         final ResourceLocation dim = mc.level.dimension().location();
         map(TARGET, dim).put(id, clampNetworkT(targetT));
         map(OUTPUT, dim).put(id, output);
+        final AnimationPose safePose = pose == null ? AnimationPose.ZERO : pose;
+        map(POSE_TARGET, dim).put(id, safePose);
         if (!running) {
             map(RENDER, dim).put(id, clampNetworkT(targetT));
+            map(POSE_RENDER, dim).put(id, safePose);
         } else {
             // 保证第一次收到时不会从 0 开始追
             map(RENDER, dim).putIfAbsent(id, clampNetworkT(targetT));
+            map(POSE_RENDER, dim).putIfAbsent(id, safePose);
             // 已经在追的值保持不动（由 tick 平滑）
         }
     }
@@ -282,6 +320,17 @@ public final class AnimationClientState {
             final double next = Math.abs(goal - now) < 1.0e-4
                     ? goal : now + (goal - now) * 0.35;
             render.put(entry.getKey(), next);
+        }
+        // CC 姿态也做指数平滑；服务器约 20 Hz 推一次，客户端按帧追。
+        final Map<UUID, AnimationPose> poseTarget = POSE_TARGET.get(dim);
+        final Map<UUID, AnimationPose> poseRender = POSE_RENDER.get(dim);
+        if (poseTarget == null || poseRender == null) {
+            return;
+        }
+        for (final Map.Entry<UUID, AnimationPose> entry : poseTarget.entrySet()) {
+            final AnimationPose goal = entry.getValue();
+            final AnimationPose now = poseRender.getOrDefault(entry.getKey(), goal);
+            poseRender.put(entry.getKey(), AnimationPose.lerp(now, goal, 0.45));
         }
     }
 

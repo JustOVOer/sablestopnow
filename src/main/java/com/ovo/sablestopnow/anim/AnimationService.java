@@ -66,8 +66,8 @@ public final class AnimationService {
                 runtime = new AnimationRuntime(animation);
                 map.put(animation.id(), runtime);
             } else if (runtime.animation() != animation) {
-                // 参数被更新：保留当前进度，重建（不跳回状态1）
-                runtime = new AnimationRuntime(animation, runtime.t());
+                // 参数被更新：保留当前进度/CC 姿态，重建（不跳回状态1）
+                runtime = new AnimationRuntime(animation, runtime.t(), runtime.pose());
                 map.put(animation.id(), runtime);
             }
             if (!animation.valid()) {
@@ -76,10 +76,12 @@ public final class AnimationService {
             final double previousT = runtime.t();
             final AnimationRuntime.Phase previousPhase = runtime.phase();
             final long previousEnd = runtime.endTick();
+            final AnimationPose previousPose = runtime.pose();
             final int signal = linkSignal(level, animation);
             runtime.tick(now, signal);
             final boolean changed = runtime.phase() != previousPhase
                     || runtime.endTick() != previousEnd
+                    || !runtime.pose().equals(previousPose)
                     || Math.abs(runtime.t() - previousT) > 1.0e-9;
             if (changed) {
                 AnimationNetworking.broadcastState(level, animation, runtime);
@@ -89,7 +91,8 @@ public final class AnimationService {
         // 切换/模拟的当前位置低频写回（脉冲恒为 0；运行中不写，避免打断）
         if (now % 20L == 0L) {
             for (final Animation animation : data.all().values()) {
-                if (animation.mode() == AnimationMode.PULSE) {
+                if (animation.mode() == AnimationMode.PULSE
+                        || animation.mode() == AnimationMode.CC) {
                     continue;
                 }
                 final AnimationRuntime runtime = map.get(animation.id());
@@ -248,7 +251,9 @@ public final class AnimationService {
             if (runtime == null) {
                 continue;
             }
-            final org.joml.Matrix4d m = animation.matrixAt(runtime.t());
+            final org.joml.Matrix4d m = animation.mode() == AnimationMode.CC
+                    ? animation.matrixAtPose(runtime.pose())
+                    : animation.matrixAt(runtime.t());
             out = out == null ? m : new org.joml.Matrix4d(m).mul(out);
         }
         return out;

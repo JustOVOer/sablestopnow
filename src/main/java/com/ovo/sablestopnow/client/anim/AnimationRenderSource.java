@@ -126,11 +126,8 @@ public final class AnimationRenderSource implements AnimationRender.Source {
             if (!any) {
                 continue;
             }
-            final double t = AnimationClientState.t(animation.id());
-            if (t <= 1.0e-6) {
-                continue;
-            }
-            final Matrix4d m = animation.matrixAt(t);
+            // CC 任意模式没有 t=0 的单位阵优化：姿态可能非零。
+            final Matrix4d m = AnimationClientState.matrixOf(animation);
             for (final int id : match) {
                 out[id] = out[id] == null ? new Matrix4d(m) : new Matrix4d(m).mul(out[id]);
             }
@@ -193,11 +190,9 @@ public final class AnimationRenderSource implements AnimationRender.Source {
             }
             affected = true;
             final boolean override = overrideId != null && overrideId.equals(animation.id());
-            final double t = override ? overrideT : AnimationClientState.t(animation.id());
-            if (t <= 1.0e-6) {
-                continue;
-            }
-            final Matrix4d m = animation.matrixAt(t);
+            final Matrix4d m = override
+                    ? animation.matrixAt(overrideT)
+                    : AnimationClientState.matrixOf(animation);
             out = out == null ? new Matrix4d(m) : new Matrix4d(m).mul(out);
         }
         // 所有影响该分量的动画都在状态1（t≈0）时矩阵是单位阵，但分量仍然

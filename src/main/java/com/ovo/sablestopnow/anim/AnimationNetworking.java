@@ -137,22 +137,39 @@ public final class AnimationNetworking {
 
     // ============ 服务端 → 客户端：运行期 t ============
 
-    public record AnimStatePayload(UUID id, double t, int output, boolean running)
+    public record AnimStatePayload(UUID id, double t, int output, boolean running,
+                                   double rx, double ry, double rz,
+                                   double tx, double ty, double tz)
             implements CustomPacketPayload {
 
         public static final Type<AnimStatePayload> TYPE =
                 new Type<>(ResourceLocation.fromNamespaceAndPath(SablestopNow.MOD_ID, "anim_state"));
 
+        // StreamCodec.composite 最多 6 个字段；这里 10 个，手写。
         public static final StreamCodec<RegistryFriendlyByteBuf, AnimStatePayload> CODEC =
-                StreamCodec.composite(
-                        UUIDUtil.STREAM_CODEC, AnimStatePayload::id,
-                        ByteBufCodecs.DOUBLE, AnimStatePayload::t,
-                        ByteBufCodecs.VAR_INT, AnimStatePayload::output,
-                        ByteBufCodecs.BOOL, AnimStatePayload::running,
-                        AnimStatePayload::new);
+                StreamCodec.of(
+                        (buf, p) -> {
+                            UUIDUtil.STREAM_CODEC.encode(buf, p.id);
+                            buf.writeDouble(p.t);
+                            buf.writeVarInt(p.output);
+                            buf.writeBoolean(p.running);
+                            buf.writeDouble(p.rx);
+                            buf.writeDouble(p.ry);
+                            buf.writeDouble(p.rz);
+                            buf.writeDouble(p.tx);
+                            buf.writeDouble(p.ty);
+                            buf.writeDouble(p.tz);
+                        },
+                        buf -> new AnimStatePayload(
+                                UUIDUtil.STREAM_CODEC.decode(buf),
+                                buf.readDouble(), buf.readVarInt(), buf.readBoolean(),
+                                buf.readDouble(), buf.readDouble(), buf.readDouble(),
+                                buf.readDouble(), buf.readDouble(), buf.readDouble()));
 
         private void handle(final PacketContext context) {
-            AnimationClientState.setState(this.id, this.t, this.output, this.running);
+            AnimationClientState.setState(this.id, this.t, this.output, this.running,
+                    new AnimationPose(this.rx, this.ry, this.rz,
+                            this.tx, this.ty, this.tz));
         }
 
         @Override
@@ -211,8 +228,10 @@ public final class AnimationNetworking {
     /** 运行期状态：只发给同维度玩家。 */
     public static void broadcastState(final ServerLevel level, final Animation animation,
                                       final AnimationRuntime runtime) {
+        final AnimationPose pose = runtime.pose();
         final AnimStatePayload payload = new AnimStatePayload(
-                animation.id(), runtime.t(), runtime.output(), runtime.running());
+                animation.id(), runtime.t(), runtime.output(), runtime.running(),
+                pose.rx(), pose.ry(), pose.rz(), pose.tx(), pose.ty(), pose.tz());
         for (final ServerPlayer player : level.players()) {
             VeilPacketManager.player(player).sendPacket(payload);
         }
@@ -227,6 +246,13 @@ public final class AnimationNetworking {
             final CompoundTag e = new CompoundTag();
             e.put("id", NbtUtils.createUUID(animation.id()));
             e.putDouble("t", runtime == null ? animation.savedT() : runtime.t());
+            final AnimationPose pose = runtime == null ? AnimationPose.ZERO : runtime.pose();
+            e.putDouble("rx", pose.rx());
+            e.putDouble("ry", pose.ry());
+            e.putDouble("rz", pose.rz());
+            e.putDouble("tx", pose.tx());
+            e.putDouble("ty", pose.ty());
+            e.putDouble("tz", pose.tz());
             list.add(e);
         }
         states.put("states", list);

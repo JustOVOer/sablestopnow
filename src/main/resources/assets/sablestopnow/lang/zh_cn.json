@@ -875,6 +875,8 @@
   "model.anim.mode.pulse": "脉冲",
   "model.anim.mode.toggle": "切换",
   "model.anim.mode.analog": "模拟",
+  "model.anim.mode.cc": "CC任意",
+  "model.anim.cc_hint": "CC 模式下用外设 setPose 控制旋转/位置；脉冲/切换/模拟与红石不生效。",
   "model.anim.input": "控制",
   "model.anim.input.manual": "手动输入",
   "model.anim.input.link": "红石输入",

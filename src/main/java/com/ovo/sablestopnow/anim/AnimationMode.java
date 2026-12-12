@@ -7,7 +7,9 @@ public enum AnimationMode {
     /** 收到一次信号：在两个状态之间切换。 */
     TOGGLE("toggle"),
     /** 0–15 信号 → 0–1 位置（或手动连续拖动）。 */
-    ANALOG("analog");
+    ANALOG("analog"),
+    /** CC 任意模式：位置/旋转/单步时间/缓动全部由 CC 设置。 */
+    CC("cc");
 
     private final String id;
 

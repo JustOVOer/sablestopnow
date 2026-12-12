@@ -6,6 +6,7 @@
 > 1.120.2。我们只用 `IPeripheral` / `PeripheralCapability` / `LuaFunction` 等稳定 API，
 > 不依赖 1.122 才有的 `BlockPeripheral`；以后升级 CC 只需复核接口。
 > 关联文档：`模型动画系统/设计文档.md`（动画/文字本体）
+> **玩家/脚本使用说明见：[CC外设使用文档.md](CC外设使用文档.md)**（API、示例、CC任意模式、排错）
 > 本文是 CC 联动的**唯一实施基准**：接口、数据、阶段、验收都以这里为准。
 
 ---
@@ -14,7 +15,7 @@
 
 | 能力 | 结论 | 说明 |
 | --- | --- | --- |
-| CC 触发动画（脉冲/切换/模拟） | 做 | 服务端权威，外设方法直接调 `AnimationService` |
+| CC 触发动画（脉冲/切换/模拟/CC任意） | 做 | 服务端权威，外设方法直接调 `AnimationService` |
 | 动画状态作为 CC 输入 | 做 | `getState/getOutput` + `anim_state` 事件 |
 | 文字/图形屏幕 | 做（自绘，不用 CC monitor） | 由本模组提供画布数据与 3D 渲染 |
 | 动画与屏幕同一外设 | 做 | 一个方块、一个 `IPeripheral`、一套 API |
@@ -583,3 +584,4 @@ hud.reset()
 | 2026-12-05 | v0.10 | 性能：逐条 draw 每次约 0.05s（CC mainThread 排队）。新增 `submit(commands)` 整帧批量入口：一次 Lua 调用处理 clear/text/rect/point/line/pulse/toggle/analog/state，服务器线程只构建一次 Screen、只 flush/广播一次；HUD 改为 `submit` + 旧版回退。层偏移方向修正为向观察者 `-z`，并迁移旧 `0xFF101018` 深色默认背景 |
 | 2026-12-05 | v0.11 | HUD 站点布局：站名改小一号、竖排，15 站从左到右排成 15 列；当前站箭头位置画空心小圆圈，保留窄背景条 |
 | 2026-12-05 | v0.12 | ①HUD 字号按**最长站名字符数**和**站数量（列宽）**自动缩放；②屏幕刷新不再全量 `SOLID_SYNC`，改为 `ScreenSyncPayload` 只同步一个画布；`Solid.placementHash()` 排除 Screen/文字样式，placed/CTM 缓存不失效，修“每次刷新 CTM 边框闪一下” |
+| 2026-12-05 | v0.13 | 新增动画模式 **CC任意（`cc`）**：`setPose(id, rx,ry,rz,tx,ty,tz, time, easing)` 任意控制旋转/位置/单步时间/缓动，坐标与状态2 相同；新增 `getPose`，状态包同步姿态；`submit` 支持 `{"pose",...}`；玩家文档见 `CC外设使用文档.md` |

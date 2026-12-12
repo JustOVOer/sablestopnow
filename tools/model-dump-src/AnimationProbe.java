@@ -2,8 +2,10 @@ import com.ovo.sablestopnow.anim.AnimGroupRef;
 import com.ovo.sablestopnow.anim.Animation;
 import com.ovo.sablestopnow.anim.AnimationData;
 import com.ovo.sablestopnow.anim.AnimationInput;
+import com.ovo.sablestopnow.anim.AnimationEasing;
 import com.ovo.sablestopnow.anim.AnimationMath;
 import com.ovo.sablestopnow.anim.AnimationMode;
+import com.ovo.sablestopnow.anim.AnimationPose;
 import com.ovo.sablestopnow.anim.AnimationRuntime;
 import com.ovo.sablestopnow.anim.ModelGroups;
 import com.ovo.sablestopnow.sketch.Solid;
@@ -47,6 +49,7 @@ public final class AnimationProbe {
         runtimeLinkToggle();
         runtimeToggleReverse();
         runtimeAnalog();
+        runtimeCcPose();
         dataRoundTrip();
         modelGroups();
         if (failures == 0) {
@@ -361,6 +364,38 @@ public final class AnimationProbe {
         expect("manual analog ignores curve", manual.t(), 0.25, 1e-9);
         expect("manual analog out", manual.output(), 4, 0.0);
         log("analog state=" + rt.describe());
+    }
+
+    private static void runtimeCcPose() {
+        final AnimationRuntime rt = new AnimationRuntime(
+                testAnimation(AnimationMode.CC, AnimationInput.MANUAL, 1.0, 1.0, 0));
+        rt.manualCcPose(new AnimationPose(0, 0, 90, 2, 0, 0),
+                1.0, AnimationEasing.LINEAR, 0);
+        expect("cc running", rt.running(), true);
+        rt.tick(0, 0);
+        expect("cc start pose", rt.pose().rz(), 0.0, 1e-9);
+        rt.tick(10, 0);
+        expect("cc half rz", rt.pose().rz(), 45.0, 1e-2);
+        expect("cc half tx", rt.pose().tx(), 1.0, 1e-2);
+        rt.tick(20, 0);
+        expect("cc end rz", rt.pose().rz(), 90.0, 1e-9);
+        expect("cc end tx", rt.pose().tx(), 2.0, 1e-9);
+        expect("cc stopped", rt.running(), false);
+        expect("cc output", rt.output(), 0, 0.0);
+
+        final AnimationRuntime ease = new AnimationRuntime(
+                testAnimation(AnimationMode.CC, AnimationInput.MANUAL, 1.0, 1.0, 0));
+        ease.manualCcPose(new AnimationPose(0, 0, 100, 0, 0, 0),
+                1.0, AnimationEasing.EASE_IN, 0);
+        ease.tick(10, 0);
+        expect("cc ease_in half", ease.pose().rz(), 25.0, 1e-2);
+
+        final Animation cc = testAnimation(AnimationMode.CC, AnimationInput.MANUAL, 1, 1, 0);
+        final org.joml.Vector3d p = cc.matrixAtPose(new AnimationPose(0, 0, 90, 0, 0, 0))
+                .transformPosition(new org.joml.Vector3d(1, 0, 0));
+        expect("cc matrix x->y", p.x(), 0.0, 1e-9);
+        expect("cc matrix y", p.y(), 1.0, 1e-9);
+        log("cc state=" + rt.describe());
     }
 
     private static void dataRoundTrip() {

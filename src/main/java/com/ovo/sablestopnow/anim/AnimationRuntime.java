@@ -34,6 +34,15 @@ public final class AnimationRuntime {
     private double toT;
     private int lastSignal;
 
+    // CC 任意模式：独立的姿态过渡，不复用 t 状态机
+    private AnimationPose ccFrom = AnimationPose.ZERO;
+    private AnimationPose ccTo = AnimationPose.ZERO;
+    private AnimationPose ccPose = AnimationPose.ZERO;
+    private AnimationEasing ccEasing = AnimationEasing.LINEAR;
+    private long ccStartTick;
+    private long ccEndTick;
+    private boolean ccMoving;
+
     public AnimationRuntime(final Animation anim) {
         this.anim = anim;
         this.t = anim.savedT();
@@ -49,6 +58,17 @@ public final class AnimationRuntime {
         this.toT = this.t;
     }
 
+    /** 改参数时同时保留 CC 姿态。 */
+    public AnimationRuntime(final Animation anim, final double initialT,
+                            final AnimationPose initialPose) {
+        this(anim, initialT);
+        if (initialPose != null) {
+            this.ccPose = initialPose;
+            this.ccFrom = initialPose;
+            this.ccTo = initialPose;
+        }
+    }
+
     public Animation animation() {
         return this.anim;
     }
@@ -62,7 +82,20 @@ public final class AnimationRuntime {
     }
 
     public boolean running() {
-        return this.phase != Phase.IDLE;
+        return this.phase != Phase.IDLE || this.ccMoving;
+    }
+
+    /** CC 任意模式的当前姿态。 */
+    public AnimationPose pose() {
+        return this.ccPose;
+    }
+
+    public boolean poseMoving() {
+        return this.ccMoving;
+    }
+
+    public AnimationEasing easing() {
+        return this.ccEasing;
     }
 
     public double fromT() {
@@ -88,6 +121,10 @@ public final class AnimationRuntime {
         this.fromT = this.t;
         this.toT = this.t;
         this.lastSignal = 0;
+        this.ccPose = AnimationPose.ZERO;
+        this.ccFrom = AnimationPose.ZERO;
+        this.ccTo = AnimationPose.ZERO;
+        this.ccMoving = false;
     }
 
     // ================================================================
@@ -103,6 +140,11 @@ public final class AnimationRuntime {
     public void tick(final long now, final int signal) {
         if (!this.anim.valid()) {
             this.phase = Phase.IDLE;
+            this.ccMoving = false;
+            return;
+        }
+        if (this.anim.mode() == AnimationMode.CC) {
+            advancePose(now);
             return;
         }
         if (this.anim.input() == AnimationInput.LINK) {
@@ -131,6 +173,9 @@ public final class AnimationRuntime {
                 // 红石切换是**电平语义**：0 → 状态1，1–15 → 状态2。
                 // 不能按上升沿 toggle，否则信号反复变化会在两态之间来回跳。
                 setLinkLevel(now, clamped > 0 ? 1.0 : 0.0);
+            }
+            case CC -> {
+                // CC 任意模式只接受 CC setPose，红石不参与。
             }
         }
         this.lastSignal = clamped;
@@ -272,25 +317,72 @@ public final class AnimationRuntime {
 
     // ================================================================
 
+    /**
+     * CC 任意模式：从当前姿态平滑到目标姿态。
+     *
+     * @param target   目标旋转/位置（状态2 同语义）
+     * @param seconds  单步时长（秒，20 TPS；0 = 立即）
+     * @param easing   缓动方式，null = 线性
+     * @param now      当前游戏 tick
+     */
+    public void manualCcPose(final AnimationPose target, final double seconds,
+                             final AnimationEasing easing, final long now) {
+        if (this.anim.mode() != AnimationMode.CC || target == null) {
+            return;
+        }
+        final double safeSeconds = Double.isFinite(seconds)
+                ? Math.max(0.0, Math.min(3600.0, seconds)) : 0.0;
+        final long ticks = Animation.durationTicks(safeSeconds);
+        this.ccFrom = this.ccPose;
+        this.ccTo = target;
+        this.ccEasing = easing == null ? AnimationEasing.LINEAR : easing;
+        this.ccStartTick = now;
+        this.ccEndTick = now + ticks;
+        this.ccMoving = ticks > 0L;
+        if (!this.ccMoving) {
+            this.ccPose = target;
+        }
+    }
+
+    private void advancePose(final long now) {
+        if (!this.ccMoving) {
+            return;
+        }
+        final long span = this.ccEndTick - this.ccStartTick;
+        double u = span <= 0L ? 1.0 : (now - this.ccStartTick) / (double) span;
+        u = AnimationMath.clamp01(u);
+        this.ccPose = AnimationPose.lerp(this.ccFrom, this.ccTo,
+                this.ccEasing.apply(u));
+        if (u >= 1.0) {
+            this.ccPose = this.ccTo;
+            this.ccMoving = false;
+        }
+    }
+
     /** 红石输出强度（0–15）。 */
     public int output() {
         return switch (this.anim.mode()) {
             case PULSE -> this.phase == Phase.TO_2 ? 15 : 0;
             case TOGGLE -> this.t >= 0.999 ? 15 : 0;
             case ANALOG -> (int) Math.round(this.t * 15.0);
+            case CC -> 0;
         };
     }
 
-    /** 存档用的 t：脉冲回到 0；切换/模拟保留当前位置。 */
+    /** 存档用的 t：脉冲/CC 回到 0；切换/模拟保留当前位置。 */
     public double savedT() {
-        return this.anim.mode() == AnimationMode.PULSE ? 0.0 : this.t;
+        return this.anim.mode() == AnimationMode.PULSE
+                || this.anim.mode() == AnimationMode.CC ? 0.0 : this.t;
     }
 
     /** 诊断：一行状态。 */
     public String describe() {
+        final AnimationPose p = this.ccPose;
         return String.format(java.util.Locale.ROOT,
-                "t=%.3f phase=%s out=%d valid=%s mode=%s input=%s",
-                this.t, this.phase, output(), this.anim.valid(),
+                "t=%.3f phase=%s pose=(%.3f,%.3f,%.3f / %.3f,%.3f,%.3f) "
+                        + "moving=%s out=%d valid=%s mode=%s input=%s",
+                this.t, this.phase, p.rx(), p.ry(), p.rz(), p.tx(), p.ty(), p.tz(),
+                this.ccMoving, output(), this.anim.valid(),
                 this.anim.mode().id(), this.anim.input().id());
     }
 }

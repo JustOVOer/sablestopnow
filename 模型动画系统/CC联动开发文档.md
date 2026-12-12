@@ -334,7 +334,8 @@ screen: {
 | 方法 | 返回 | 说明 |
 | --- | --- | --- |
 | `listAnimations()` | array | `{ id, name, ccName, displayName, no, mode, input, order, valid, t, output, running }` |
-| `getState(idOrName)` | table/nil | 同上单条；不存在返回 nil |
+| `getState(idOrName)` | table/nil | 同上单条；不存在返回 nil。**table 永远为真** |
+| `isRunning(idOrName)` | boolean | 脉冲/过渡是否仍在进行；推荐用于 `if not ...` |
 | `getOutput(idOrName)` | int | 0–15；不存在/无效返回 0 |
 | `pulse(idOrName)` | boolean | 仅 `input=manual && mode=pulse` |
 | `toggle(idOrName)` | boolean | 仅 manual + toggle |

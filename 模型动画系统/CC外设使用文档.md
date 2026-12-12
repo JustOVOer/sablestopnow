@@ -79,8 +79,24 @@ term.pulse("anim_1")              -- 脉冲
 term.toggle("anim_1")             -- 切换
 term.setAnalog("anim_1", 8)       -- 模拟 0–15
 term.setState("anim_1", 1)        -- 0=状态1，1=状态2
-print(term.getState("anim_1"))
+print(term.getState("anim_1"))       -- 返回 table
+print(term.getState("anim_1").running)
+print(term.isRunning("anim_1"))      -- 返回 boolean，推荐用于 if
 print(term.getOutput("anim_1"))
+```
+
+> `getState` 返回的是 table，`if not term.getState("anim_1")` **永远是 false**。
+> 判断脉冲是否结束请用 `term.isRunning("anim_1")` 或 `getState(...).running`。
+
+轮询时一定要让出 tick，否则 Lua 循环会占满电脑线程：
+
+```lua
+while true do
+  if not term.isRunning("anim_4") then
+    -- 脉冲结束：这里做一次到站处理
+  end
+  sleep(0.05)
+end
 ```
 
 这些方法仍要求对应模式和输入权限。

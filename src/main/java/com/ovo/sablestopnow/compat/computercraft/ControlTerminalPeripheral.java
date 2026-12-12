@@ -267,6 +267,21 @@ public final class ControlTerminalPeripheral implements IPeripheral {
         return animationMap(animation, AnimationService.runtime(level, animation.id()));
     }
 
+    /**
+     * 只返回布尔值，避免 Lua 里 `if not term.getState(...)` 把 table 当 true。
+     * 脉冲动画结束后返回 false。
+     */
+    @LuaFunction(value = {"isRunning", "isAnimRunning"}, mainThread = true)
+    public final boolean isRunning(final String idOrName) {
+        final Animation animation = resolveAnimation(idOrName);
+        final ServerLevel level = terminal.serverLevel();
+        if (animation == null || level == null) {
+            return false;
+        }
+        final AnimationRuntime runtime = AnimationService.runtime(level, animation.id());
+        return runtime != null && runtime.running();
+    }
+
     @LuaFunction(mainThread = true)
     public final int getOutput(final String idOrName) {
         final Animation animation = resolveAnimation(idOrName);

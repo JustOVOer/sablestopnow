@@ -167,7 +167,16 @@ public class Container extends Widget {
             if (!child.visible) {
                 continue;
             }
-            child.render(ctx, g);
+            final boolean shifted = Math.abs(child.renderOffsetX) > 0.01f
+                    || Math.abs(child.renderOffsetY) > 0.01f;
+            if (shifted) {
+                g.pose().pushPose();
+                g.pose().translate(child.renderOffsetX, child.renderOffsetY, 0.0f);
+                child.render(ctx, g);
+                g.pose().popPose();
+            } else {
+                child.render(ctx, g);
+            }
         }
         if (scissor) {
             UiDraw.unscissor(g);

@@ -168,12 +168,9 @@ public final class ModelUi {
             openPanels();
             return;
         }
-        // 左栏菜单切换的滑出/滑入：每帧推进，只影响渲染偏移。
+        // 左栏菜单切换：只让左栏内容元素在栏内滑动，面板/title 不动。
         LEFT_SLIDE.tick(com.ovo.sablestopnow.client.gui.lib.UiSettings.animations, 1.0 / 60.0);
-        final UiLayer leftLayer = Ui.layer(LAYER_LEFT);
-        if (leftLayer != null) {
-            leftLayer.renderOffsetX = (float) LEFT_SLIDE.value();
-        }
+        applyLeftSlide((float) LEFT_SLIDE.value());
         if (pendingLeftSignature != null && System.currentTimeMillis() >= leftSlideAt) {
             refreshLeftPanel();
         }
@@ -1679,6 +1676,16 @@ public final class ModelUi {
     /** 只有「菜单级别」变化才触发左栏滑出/滑入；普通控件状态变化不滑。 */
     @Nullable
     private static String lastLeftMenuKey;
+
+    /** 把水平滑动量写到左栏内容的每个直接子元素上（面板/标题/底部按钮不跟着动）。 */
+    private static void applyLeftSlide(final float offset) {
+        if (leftBody == null) {
+            return;
+        }
+        for (final Widget child : leftBody.children) {
+            child.renderOffsetX = offset;
+        }
+    }
 
     /** 诊断：左栏每秒重建次数（用户怀疑"每次点击都触发重建"）✓ */
     private static int perfPanelBuilds;

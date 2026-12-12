@@ -30,6 +30,10 @@ public abstract class Widget {
     public int w;
     public int h;
 
+    /** 只影响绘制的额外偏移（不参与布局/命中；左栏菜单滑动用）。 */
+    public float renderOffsetX;
+    public float renderOffsetY;
+
     public int prefW = FILL;
     public int prefH = AUTO;
     public int minW;

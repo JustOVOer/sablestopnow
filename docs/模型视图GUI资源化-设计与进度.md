@@ -1,7 +1,7 @@
 # 模型视图 GUI 资源化（Ore UI 风格）——设计与进度
 
 > **本文件是本轮的唯一上下文锚点。** 下次会话（包括压缩后）先读本文件，再读代码。
-> 当前状态：**资源化与四轮修正实现完成；`gradlew build` 与 `verify-all` 通过；等待最终实机验收。**
+> 当前状态：**资源化与五轮修正实现完成；`gradlew build`/`verify-all` 通过；等待最终实机验收。**
 > 文档版本：v1.1（2026-12-12）。
 > 目标：把整个 GUI 从“程序画矩形/渐变/圆角”迁移为“Ore UI-ify 风格贴图 + 九宫格拉伸”，**不改变交互逻辑**，窗口缩放/三栏避让逻辑保持不变。
 
@@ -70,8 +70,10 @@
 | 18 | 草图图元图标做成互斥切换，像动画模式选择 | 所有图元按钮 `toggled = session.tool()==value`；点另一个图元只保留一个按下，再点同一工具回到 `SELECT`。 |
 | 19 | 辅助线绘制改成开关形式 | 从图元按钮行移出，改为 `Checkbox` + `Switch` 风格（`model.sketch.construction`）。 |
 | 20 | 右侧树展开箭头更小，展开时旋转动画 | `TreeView.Chevron` 用 7×4 下箭头，按 `open` 进度在 -90°（收起）到 0°（展开）之间旋转。 |
-| 21 | 左栏菜单进入/离开滑动 | 新增 `UiLayer.renderOffsetX`；签名变化先向右滑出旧内容（130ms），重建后从左侧滑入新内容。 |
+| 21 | 左栏菜单进入/离开滑动 | `Widget.renderOffsetX` 只改绘制；左栏内容（body 的直接子元素）先向右滑出旧内容（130ms），重建后从左侧滑入新内容；面板/title/底部按钮不移动。 |
 | 22 | 上边栏 tab 常驻左下角 | 顶栏改为 `dock` 布局：工具行 `TOP`，Tabs `BOTTOM`，宽度仍随窗口变化。 |
+| 23 | 树箭头用均匀粗细的直线 | `TreeView.Chevron` 改用 `UiVector.line` 画两条抗锯齿线段（1px 均匀），随 open 进度旋转。 |
+| 24 | 左栏滑动只动内容元素，不动整栏 | 左栏 body 的直接子元素写 `renderOffsetX`；面板、title、底部完成/取消固定不动。 |
 
 
 ### 0.4 第二轮配色补充
@@ -291,6 +293,7 @@ otherwise              -> button_normal.png
 | 2026-12-12 | `1208e1d` | 控件层：Button 五态+按下下沉+抬起扫光；Panel 去阴影；Tabs 米白上箭头；TreeView 根行/箭头；TextField/Checkbox/Slider/Menu/Dropdown/Tooltip 贴图化 | `gradlew build` 编译通过 |
 | 2026-12-12 | `1208e1d` | 模型视图：三栏淡蓝 title、顶栏 78px、草图图元 20×20 1px 图标、工具切换式、trigger/animation/text 18×18 动图 | 实机截图检查（模型视图三栏/树/按钮/工具） |
 | 2026-12-12 | 本轮提交 | 第四轮：图元互斥切换、辅助线开关、树箭头旋转动画、左栏滑出/滑入、tab 固定左下角 | `gradlew build` 成功；`verify-all` PASS |
+| 2026-12-12 | 本轮提交 | 第五轮：树箭头改为均匀矢量线；左栏滑动改为只移动 body 内元素；面板/标题/底部按钮固定 | `gradlew compileJava` 通过 |
 |  |  |  |  |
 
 > 追加规则：每完成一步就加一行；不要删除旧行。

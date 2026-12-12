@@ -7547,6 +7547,19 @@ public final class SketchModelCheck {
                 "绝不能把夹角塞成 DISTANCE —— 语义不同的假约束 ✗（对偶断言 ✓ 必须保留）");
         near(two.value(), 45.0, "夹角 = 45°（水平线 vs 斜率 1 的斜线）", 1.0e-6);
 
+        // ★ 回归：两段线**共享端点**时，量的是角点处的内角，不能取两条延长线的补角。
+        //   A: (0,30)→(1,30)，B: (1,30)→(1+cos50°,30+sin50°)；内角应为 130°。
+        final com.ovo.sablestopnow.sketch.Sketch.Entity sharedA =
+                k.addLine(0.0, 30.0, 1.0, 30.0);
+        final com.ovo.sablestopnow.sketch.Sketch.Entity sharedB =
+                k.addLine(1.0, 30.0, 1.0 + Math.cos(Math.toRadians(50.0)),
+                        30.0 + Math.sin(Math.toRadians(50.0)));
+        final var sharedAngle = com.ovo.sablestopnow.sketch.SketchMeasure.smartDimension(k,
+                java.util.List.of(sharedA, sharedB));
+        check(sharedAngle != null, "共端点两线 → 有夹角结果");
+        near(Math.abs(sharedAngle.value()), 130.0,
+                "共端点两线的内角是 130°（不是补角 50°）", 1.0e-6);
+
         // 两个"点一样"的图元（圆 + 圆）→ 点距，能约束
         final com.ovo.sablestopnow.sketch.SketchSession s2 = editing();
         s2.setTool(com.ovo.sablestopnow.sketch.SketchSession.Tool.CIRCLE);

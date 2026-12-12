@@ -252,10 +252,13 @@ public final class SketchDebugServer {
             final JsonObject s = new JsonObject();
             s.addProperty("selection", session.selectionSize());
             final JsonArray sel = new JsonArray();
+            final JsonArray selLabels = new JsonArray();
             for (final Sketch.Entity e : session.selection()) {
                 sel.add(indexOf(work, e));
+                selLabels.add(uiLabel(work, e));
             }
             s.add("selectionIndices", sel);
+            s.add("selectionLabels", selLabels);
             s.addProperty("selectedConstraint", session.selectedConstraint());
             s.addProperty("pending", session.pendingPoints().size());
             s.addProperty("undoDepth", session.undoDepth());
@@ -352,10 +355,14 @@ public final class SketchDebugServer {
         }
         out.add("variables", vars);
         final JsonArray entities = new JsonArray();
+        final int[] kindCounts = new int[Sketch.EntityKind.values().length];
         for (int i = 0; i < s.entities().size(); i++) {
             final Sketch.Entity e = s.entities().get(i);
+            final int uiIndex = ++kindCounts[e.kind().ordinal()];
             final JsonObject j = new JsonObject();
             j.addProperty("index", i);
+            j.addProperty("uiIndex", uiIndex);
+            j.addProperty("uiLabel", e.kind().name() + "#" + uiIndex);
             j.addProperty("kind", e.kind().name());
             j.add("vars", ints(e.vars()));
             j.addProperty("cw", e.cw());
@@ -404,6 +411,23 @@ public final class SketchDebugServer {
             }
         }
         return -1;
+    }
+
+    /** 与 HUD 的“直线N/圆N…”编号一致（按 kind 从 1 开始计数）。 */
+    private static String uiLabel(final Sketch s, final Sketch.Entity target) {
+        if (s == null || target == null) {
+            return "?";
+        }
+        int n = 0;
+        for (final Sketch.Entity e : s.entities()) {
+            if (e.kind() == target.kind()) {
+                n++;
+            }
+            if (e == target) {
+                break;
+            }
+        }
+        return target.kind().name() + "#" + n;
     }
 
     private static JsonArray vec2(final double a, final double b) {

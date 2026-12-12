@@ -182,18 +182,19 @@ public final class SketchMeasure {
                 final double my1 = (sketch.variable(v[5]) + sketch.variable(v[7])) * 0.5;
                 // ★ 实测值必须**真算** ✗✓（原来直接把设定值当实测 ⇒ "标红"变成永远不红/永远红 ✓
                 //   用户实测"线线距离改完反应正确但尺寸标红"就是这个机制的另一面 ✓）
-                final double axv = sketch.variable(v[2]) - sketch.variable(v[0]);
-                final double ayv = sketch.variable(v[3]) - sketch.variable(v[1]);
-                final double bxv = sketch.variable(v[6]) - sketch.variable(v[4]);
-                final double byv = sketch.variable(v[7]) - sketch.variable(v[5]);
-                final double la = Math.hypot(axv, ayv);
-                final double lb = Math.hypot(bxv, byv);
                 double measuredDeg = c.value();
-                if (la > 1.0e-9 && lb > 1.0e-9) {
-                    // ★ 与放置时同一口径：**有向角** `atan2(叉积, 点积)` ✓
-                    //   求解器满足的是 |角| = 常量 ⇒ 实测可能是 −θ ⇒ 比较时取绝对值 ✓（见 off 判定）
-                    measuredDeg = Math.toDegrees(Math.atan2(axv * byv - ayv * bxv,
-                            axv * bxv + ayv * byv));
+                final int[] va = {v[0], v[1], v[2], v[3]};
+                final int[] vb = {v[4], v[5], v[6], v[7]};
+                final double computed = lineAngleDegrees(sketch, va, vb,
+                        Double.NaN, Double.NaN, false);
+                if (Double.isFinite(computed)) {
+                    measuredDeg = computed;
+                    // 求解器只关心 |角|；若设定值取的是补角，实测也用补角比较，避免误标红。
+                    if (Math.abs(Math.abs(measuredDeg) - Math.abs(c.value())) > 1.0e-4
+                            && Math.abs(180.0 - Math.abs(measuredDeg) - Math.abs(c.value()))
+                            < 1.0e-4) {
+                        measuredDeg = Math.copySign(180.0 - Math.abs(measuredDeg), c.value());
+                    }
                 }
                 out.add(new Dimension(i, c.kind(), c.value(), measuredDeg, true, "model.dim.angle",
                         (mx0 + mx1) * 0.5, (my0 + my1) * 0.5));
@@ -627,6 +628,73 @@ public final class SketchMeasure {
         return new double[] {ax + r1x * t, ay + r1y * t};
     }
 
+    /**
+     * 两条直线在**玩家看到的那一侧**的夹角（有向，度）。
+     *
+     * <p>关键：交点落在某条线段的**端点**时（两段线共端点、夹角标注的常见情况），
+     * 该线应取“从交点沿线段指向另一端”的方向。否则 a→b 对一条线指向交点、
+     * 对另一条线离开交点，算出来正好是补角（180−θ）—— 用户实测“钝角显示成锐角”。
+     *
+     * <p>交点在两条线段内部时，保持原来的“按指针侧翻方向”语义。
+     *
+     * @return 角度（度，带符号）；平行/退化返回 NaN
+     */
+    private static double lineAngleDegrees(final Sketch sketch, final int[] va, final int[] vb,
+                                           final double pointerU, final double pointerV,
+                                           final boolean usePointer) {
+        final double a0 = sketch.variable(va[0]);
+        final double a1 = sketch.variable(va[1]);
+        final double b0 = sketch.variable(va[2]);
+        final double b1 = sketch.variable(va[3]);
+        final double c0 = sketch.variable(vb[0]);
+        final double c1 = sketch.variable(vb[1]);
+        final double d0 = sketch.variable(vb[2]);
+        final double d1 = sketch.variable(vb[3]);
+        final double ax = b0 - a0;
+        final double ay = b1 - a1;
+        final double bx = d0 - c0;
+        final double by = d1 - c1;
+        final double lenA2 = ax * ax + ay * ay;
+        final double lenB2 = bx * bx + by * by;
+        if (lenA2 < 1.0e-18 || lenB2 < 1.0e-18) {
+            return Double.NaN;
+        }
+        final double[] inter = lineIntersection(a0, a1, b0, b1, c0, c1, d0, d1);
+        if (inter == null) {
+            return Double.NaN;
+        }
+        double dax = ax;
+        double day = ay;
+        double dbx = bx;
+        double dby = by;
+        final double tax = ((inter[0] - a0) * ax + (inter[1] - a1) * ay) / lenA2;
+        final double tbx = ((inter[0] - c0) * bx + (inter[1] - c1) * by) / lenB2;
+        // 交点在 b 端（t≈1）⇒ 从交点指向 a；在 a 端 / 延长线外（t<=0）⇒ 保持 a→b
+        if (tax >= 1.0 - 1.0e-7) {
+            dax = -ax;
+            day = -ay;
+        } else if (tax > 1.0e-7 && usePointer) {
+            final double px = pointerU - inter[0];
+            final double py = pointerV - inter[1];
+            if (dax * px + day * py < 0) {
+                dax = -dax;
+                day = -day;
+            }
+        }
+        if (tbx >= 1.0 - 1.0e-7) {
+            dbx = -bx;
+            dby = -by;
+        } else if (tbx > 1.0e-7 && usePointer) {
+            final double px = pointerU - inter[0];
+            final double py = pointerV - inter[1];
+            if (dbx * px + dby * py < 0) {
+                dbx = -dbx;
+                dby = -dby;
+            }
+        }
+        return Math.toDegrees(Math.atan2(dax * dby - day * dbx, dax * dbx + day * dby));
+    }
+
     @Nullable
     public static SmartDimension smartDimension(final Sketch sketch,
                                                 final java.util.List<Sketch.Entity> picked,
@@ -688,49 +756,15 @@ public final class SketchMeasure {
             final double lenA = Math.hypot(ax, ay);
             final double lenB = Math.hypot(bx, by);
             if (lenA > 1e-9 && lenB > 1e-9) {
-                final double cos = Math.min(1.0, Math.max(-1.0, (ax * bx + ay * by) / (lenA * lenB)));
-                // ★ 修实测问题"角度设置出来是 (180 − 目标角度)" ✓✓
-                //   原式用了 Math.abs(cos) ✗ ⇒ 永远得到**锐角**（≤90°），
-                //   而求解器的 LINES_ANGLE(kind 22) 是**有向角**（两条线的方向向量夹角，0..180 ✓）
-                //   ⇒ 两个方向相反时两边就差 180° ✓ 用户设 60 得到 120 ✓
-                //   现在去掉绝对值：acos(cos) 就是方向向量的夹角 ✓ 与求解器口径一致 ✓。
-                // ★ 按用户给的规则（= SolidWorks 的语义）✓✓：
-                //   **以两线交点为顶点，取从交点发出的两条有向射线，方向由点击位置决定** ✓
-                //   即：把每条线的方向翻到"指针所在的那一侧" ✓ 再取两方向的夹角 ✓
-                //   ⇒ 结果恒在 0…180、永不为负，且**你点哪一侧就是哪一侧的角** ✓
-                double dax = ax;
-                double day = ay;
-                double dbx = bx;
-                double dby = by;
-                if (!Double.isNaN(pointerU)) {
-                    final double[] inter = lineIntersection(
-                            sketch.variable(va[0]), sketch.variable(va[1]),
-                            sketch.variable(va[2]), sketch.variable(va[3]),
-                            sketch.variable(vb[0]), sketch.variable(vb[1]),
-                            sketch.variable(vb[2]), sketch.variable(vb[3]));
-                    if (inter != null) {
-                        // 交点 → 指针 的方向；每条线的方向若与它反向就翻过来 ✓
-                        final double px = pointerU - inter[0];
-                        final double py = pointerV - inter[1];
-                        if (dax * px + day * py < 0) {
-                            dax = -dax;
-                            day = -day;
-                        }
-                        if (dbx * px + dby * py < 0) {
-                            dbx = -dbx;
-                            dby = -dby;
-                        }
-                    }
+                // ★ 修实测"两段共端点的线，实际钝角却显示成锐角（180−角）"：
+                //   两段线共享一个端点时，a→b 对其中一条是“指向交点”，对另一条是“离开交点”。
+                //   直接取 a→b 得到的是两条**延长线**的锐角；而玩家看到的是两段线在角点处的内角。
+                //   ⇒ lineAngleDegrees 在交点落在端点时，把方向翻成“从交点沿该线段指向另一端”。
+                final double degrees = lineAngleDegrees(sketch, va, vb,
+                        pointerU, pointerV, !Double.isNaN(pointerU) && !Double.isNaN(pointerV));
+                if (!Double.isFinite(degrees)) {
+                    return null;
                 }
-                // ★★ 修实测"预览是锐角、落下变 180−x，还把原来的锐角也翻了" ✓✓
-                //   铁证在 shim：kind 22 = `LinesAtAngle(A, B, AngleKind::Other(Angle::from_degrees(常量)))`
-                //   ⇒ 求解器要的是**有向角**（A 方向 → B 方向，逆时针为正 ✓）
-                //   而我们以前给的是**无向** `acos`（0…180 ✗）⇒ 它会把 60 满足成 120 ✓✓
-                //   ⇒ 这里改用 `atan2(叉积, 点积)`：**有向**、且方向已按"点击侧"翻好 ✓
-                //     （显示与比较都取绝对值 ⇒ 用户永远看到 0…180 的正值 ✓ 与 SolidWorks 一致 ✓）
-                final double crossRay = dax * dby - day * dbx;
-                final double dotRay = dax * dbx + day * dby;
-                final double degrees = Math.toDegrees(Math.atan2(crossRay, dotRay));
                 return new SmartDimension("model.dim.angle", degrees, true,
                         SketchSolver.LINES_ANGLE,
                         new int[] {va[0], va[1], va[2], va[3], vb[0], vb[1], vb[2], vb[3]});

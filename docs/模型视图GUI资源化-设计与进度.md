@@ -275,10 +275,10 @@ otherwise              -> button_normal.png
 
 | 日期 | 提交 | 内容 | 验证 |
 |---|---|---|---|
-| 2026-12-12 | 本次提交 | 文档：登记 1B/2A/3A/4A/5A/6/7A/8A、调色板、素材表、代码结构、验收清单 | 仅文档 |
-| 2026-12-12 | 本次提交 | 资源层：生成 Ore UI 调色贴图（按钮/面板/输入框/tab/树根/开关/checkbox/slider/滚动条/图标/三张动图） | `gen_oreui_assets.py` 可重复运行 |
-| 2026-12-12 | 本次提交 | 控件层：Button 五态+按下下沉+抬起扫光；Panel 去阴影；Tabs 米白上箭头；TreeView 根行/箭头；TextField/Checkbox/Slider/Menu/Dropdown/Tooltip 贴图化 | `gradlew build` 编译通过 |
-| 2026-12-12 | 本次提交 | 模型视图：三栏淡蓝 title、顶栏 78px、草图图元 20×20 1px 图标、工具切换式、trigger/animation/text 18×18 动图 | 实机截图检查（模型视图三栏/树/按钮/工具） |
+| 2026-12-12 | `1208e1d` | 文档：登记 1B/2A/3A/4A/5A/6/7A/8A、调色板、素材表、代码结构、验收清单 | 仅文档 |
+| 2026-12-12 | `1208e1d` | 资源层：生成 Ore UI 调色贴图（按钮/面板/输入框/tab/树根/开关/checkbox/slider/滚动条/图标/三张动图） | `gen_oreui_assets.py` 可重复运行 |
+| 2026-12-12 | `1208e1d` | 控件层：Button 五态+按下下沉+抬起扫光；Panel 去阴影；Tabs 米白上箭头；TreeView 根行/箭头；TextField/Checkbox/Slider/Menu/Dropdown/Tooltip 贴图化 | `gradlew build` 编译通过 |
+| 2026-12-12 | `1208e1d` | 模型视图：三栏淡蓝 title、顶栏 78px、草图图元 20×20 1px 图标、工具切换式、trigger/animation/text 18×18 动图 | 实机截图检查（模型视图三栏/树/按钮/工具） |
 |  |  |  |  |
 
 > 追加规则：每完成一步就加一行；不要删除旧行。

@@ -52,12 +52,24 @@ public final class SketchClient {
     /** 撤销（Ctrl+Z）✓ item 12 */
     public static boolean undo() {
         if (!MODE.active() || MODE.session() == null) {
+            com.ovo.sablestopnow.SablestopNow.LOGGER.info(
+                    "[sketch-undo] unavailable active={} session={}",
+                    MODE.active(), MODE.session() == null ? "null" : "ok");
             return false;
         }
         final boolean ok = MODE.session().undo();
         if (ok) {
+            // 6A：尺寸标签位置不进快照。撤销后约束下标可能整体变了，
+            // 旧的标签覆盖位置会套到别的约束上 ⇒ 直接清掉，回到默认锚点。
+            SketchHud.clearLabelOverrides();
+            draggingEntity = false;
+            dragCandidate = null;
+            SketchRenderer.clearDragGhost();
             MODE.solve();
-            com.ovo.sablestopnow.SablestopNow.LOGGER.info("[sketch-undo] {}",
+            com.ovo.sablestopnow.SablestopNow.LOGGER.info("[sketch-undo] action=undo {}",
+                    MODE.session().undoDiag());
+        } else {
+            com.ovo.sablestopnow.SablestopNow.LOGGER.info("[sketch-undo] unavailable {}",
                     MODE.session().undoDiag());
         }
         return ok;
@@ -70,15 +82,221 @@ public final class SketchClient {
         }
         final boolean ok = MODE.session().redo();
         if (ok) {
+            SketchHud.clearLabelOverrides();
+            draggingEntity = false;
+            dragCandidate = null;
+            SketchRenderer.clearDragGhost();
             MODE.solve();
-            com.ovo.sablestopnow.SablestopNow.LOGGER.info("[sketch-redo] {}",
+            com.ovo.sablestopnow.SablestopNow.LOGGER.info("[sketch-redo] action=redo {}",
+                    MODE.session().undoDiag());
+        } else {
+            com.ovo.sablestopnow.SablestopNow.LOGGER.info("[sketch-redo] unavailable {}",
                     MODE.session().undoDiag());
         }
         return ok;
     }
 
+    /** 事件路径与轮询路径共用的去重窗口（ms）。 */
+    private static final long HOTKEY_DEDUPE_MS = 100L;
+    private static long lastUndoAt;
+    private static long lastRedoAt;
+
+    /**
+     * 撤销一次，带 100ms 去重。
+     *
+     * <p>Ctrl+Z 现在有两条路径：键盘事件（{@code ModelInput.handleKey}）和每帧轮询
+     * （{@code tickSketchHotkeys}）。事件路径先到、轮询在同一帧也会看到按键；
+     * 没有去重就会一次按键撤两步。两边都走这里，保证只生效一次。
+     */
+    public static boolean undoOnce() {
+        final long now = System.currentTimeMillis();
+        if (now - lastUndoAt < HOTKEY_DEDUPE_MS) {
+            return false;
+        }
+        lastUndoAt = now;
+        return undo();
+    }
+
+    public static boolean redoOnce() {
+        final long now = System.currentTimeMillis();
+        if (now - lastRedoAt < HOTKEY_DEDUPE_MS) {
+            return false;
+        }
+        lastRedoAt = now;
+        return redo();
+    }
+
+    /** 退出/进入草图时清掉按键边沿与去重状态，避免“上次按着”卡住。 */
+    public static void resetHotkeyEdges() {
+        lastUndoAt = 0L;
+        lastRedoAt = 0L;
+    }
+
+    // ================= 图元拖动（M4） =================
+
+    @Nullable
+    private static Sketch.Entity dragCandidate;
+    private static double dragStartU;
+    private static double dragStartV;
+    private static double dragStartScreenX;
+    private static double dragStartScreenY;
+    private static boolean draggingEntity;
+    private static long lastDragSolveAt;
+    private static long lastDragSolveNanos;
+
+    /** 单次 solve 超过 8ms 时降到约 30Hz，避免拖动把主线程拖卡。 */
+    private static final long DRAG_SOLVE_SLOW_NANOS = 8_000_000L;
+    private static final long DRAG_SOLVE_MIN_INTERVAL_NANOS = 16_000_000L;
+
+    /**
+     * 左键按下后登记拖动候选。真正的拖动要等鼠标移动超过 3px 才启动，
+     * 这样单击仍然是选择，不会因为手抖把图元挪走。
+     */
+    public static boolean beginDragCandidate(final Minecraft mc) {
+        final var session = MODE.session();
+        if (session == null || !editing() || mc.screen != null
+                || session.tool() != com.ovo.sablestopnow.sketch.SketchSession.Tool.SELECT
+                || session.working() == null || lastCursorUv == null
+                || session.selectionSize() != 1) {
+            return false;
+        }
+        final Sketch.Entity entity = session.selectedEntity();
+        if (entity == null || session.working().isReference(entity)
+                || session.working().isConstruction(entity)) {
+            return false;
+        }
+        dragCandidate = entity;
+        dragStartU = lastCursorUv.x;
+        dragStartV = lastCursorUv.y;
+        dragStartScreenX = mc.mouseHandler.xpos();
+        dragStartScreenY = mc.mouseHandler.ypos();
+        draggingEntity = false;
+        return true;
+    }
+
+    public static boolean hasDragCandidate() {
+        return dragCandidate != null;
+    }
+
+    /**
+     * MCP/CLI 用：在草图平面 uv 处点击（不依赖真实鼠标）。
+     *
+     * <p>SELECT 只做选择（不生成关键点图元，避免调试把草图改脏）；
+     * 绘制工具走与正常点击相同的吸附 + 求解路径。
+     */
+    public static boolean debugClickUv(final double u, final double v) {
+        final var session = MODE.session();
+        if (session == null || session.working() == null) {
+            return false;
+        }
+        if (session.tool() == com.ovo.sablestopnow.sketch.SketchSession.Tool.SELECT) {
+            final var hit = session.pickEntity(u, v, MODE.pickTolerance(),
+                    MODE.pointPickTolerance());
+            session.selectEntity(hit);
+            return true;
+        }
+        final double[] snapped = session.snap(u, v, MODE.pointPickTolerance());
+        session.click(snapped[0], snapped[1]);
+        MODE.solve();
+        return true;
+    }
+
+    public static boolean isDraggingEntity() {
+        return draggingEntity;
+    }
+
+    public static double dragStartScreenX() {
+        return dragStartScreenX;
+    }
+
+    public static double dragStartScreenY() {
+        return dragStartScreenY;
+    }
+
+    /** 位移超过阈值后真正开始拖动：捕获幽灵 + 打开撤销事务。 */
+    public static boolean dragBegin() {
+        ensureSolver();
+        final var session = MODE.session();
+        if (session == null || dragCandidate == null || !editing()) {
+            return false;
+        }
+        if (!MODE.beginDrag(dragCandidate, dragStartU, dragStartV)) {
+            dragCandidate = null;
+            return false;
+        }
+        draggingEntity = true;
+        lastDragSolveNanos = 0L;
+        lastDragSolveAt = 0L;
+        if (session.dragGhost() != null && session.working() != null) {
+            SketchRenderer.setDragGhost(session.dragGhost(), session.working().id());
+        }
+        com.ovo.sablestopnow.SablestopNow.LOGGER.info("[sketch-drag] begin {}",
+                com.ovo.sablestopnow.sketch.SketchSession.lastDragDiag);
+        return true;
+    }
+
+    public static boolean dragMove(final double u, final double v) {
+        if (!draggingEntity) {
+            return false;
+        }
+        final long now = System.nanoTime();
+        if (lastDragSolveNanos > DRAG_SOLVE_SLOW_NANOS
+                && now - lastDragSolveAt < DRAG_SOLVE_MIN_INTERVAL_NANOS) {
+            return true; // 上次 solve 太慢：这一帧跳过，画面不卡
+        }
+        lastDragSolveAt = now;
+        final boolean ok = MODE.dragTo(u, v);
+        lastDragSolveNanos = System.nanoTime() - now;
+        if (!ok) {
+            com.ovo.sablestopnow.SablestopNow.LOGGER.info("[sketch-drag] {}",
+                    com.ovo.sablestopnow.sketch.SketchSession.lastDragDiag);
+        }
+        return ok;
+    }
+
+    /** 松手：提交（或丢弃 no-op）并清幽灵；发生移动时立刻保存一次。 */
+    public static boolean dragEnd() {
+        if (!draggingEntity) {
+            return false;
+        }
+        final var session = MODE.session();
+        final Sketch work = session == null ? null : session.working();
+        final boolean moved = MODE.endDrag();
+        draggingEntity = false;
+        dragCandidate = null;
+        SketchRenderer.clearDragGhost();
+        com.ovo.sablestopnow.SablestopNow.LOGGER.info("[sketch-drag] end {}",
+                com.ovo.sablestopnow.sketch.SketchSession.lastDragDiag);
+        if (moved && work != null) {
+            com.ovo.sablestopnow.network.SketchNetworking.sendSave(work);
+        }
+        return moved;
+    }
+
+    /** Esc/右键/切界面：回滚到拖动前。 */
+    public static void dragCancel() {
+        draggingEntity = false;
+        dragCandidate = null;
+        MODE.cancelDrag();
+        SketchRenderer.clearDragGhost();
+    }
+
+    public static void clearDragCandidate() {
+        dragCandidate = null;
+    }
+
+    /** 进入/退出/切换草图时清掉拖动状态（不提交）。 */
+    public static void resetDragState() {
+        draggingEntity = false;
+        dragCandidate = null;
+        MODE.cancelDrag();
+        SketchRenderer.clearDragGhost();
+    }
+
     static {
         // ★ item 3：画完文字图元 ⇒ 弹出多行编辑框（模态）✓
+        com.ovo.sablestopnow.sketch.SketchMode.setLogSink(msg ->
+                com.ovo.sablestopnow.SablestopNow.LOGGER.info("{}", msg));
 
         // ★ item 1：旋转面板等轴时，"点草图里的一条线"即设为旋转轴 ✓
         com.ovo.sablestopnow.sketch.SketchMode.setLinePickHook((sketch, line) ->
@@ -164,6 +382,8 @@ public final class SketchClient {
         final Vector3d lo = localMin.min(localMax, new Vector3d());
         final Vector3d hi = localMin.max(localMax, new Vector3d());
         MODE.begin(bodyId, lo, hi);
+        resetHotkeyEdges();
+        resetDragState();
         SketchRenderer.setEditing(null);
         diag(bodyId, sub, bb, pose, lo, hi);
         return true;
@@ -231,6 +451,7 @@ public final class SketchClient {
         //   投影的改动无关：容差本身就和画面尺度脱钩了。
         //   现在用"旁边 1 像素"的平面点差分 ⇒ 容差天然是 6px，透视/正交/缩放都对 ✓
         double tol = lastPickTolerance;
+        double pointTol = lastPointPickTolerance;
         if (uv != null) {
             final double mx = com.ovo.sablestopnow.client.gui.lib.Ui.mouseXd();
             final double my = com.ovo.sablestopnow.client.gui.lib.Ui.mouseYd();
@@ -239,12 +460,18 @@ public final class SketchClient {
             final Vector3d uv1 = MODE.planePoint(toLocalPoint(pose, from1),
                     toLocalDir(pose, dir1));
             if (uv1 != null) {
-                tol = 6.0 * Math.hypot(uv1.x - uv.x, uv1.y - uv.y);
+                final double wpp = Math.hypot(uv1.x - uv.x, uv1.y - uv.y);
+                tol = SketchStyle.pickRadiusPx() * wpp;
+                pointTol = SketchStyle.pointPickRadiusPx() * wpp;
             }
         }
-        tol = Math.max(0.01, Math.min(0.6, tol));
+        // ⚠ 不能再用 0.6 世界格上限：拉远时它会把 6px 的命中范围截小。
+        tol = Math.max(1.0e-9, tol);
+        pointTol = Math.max(1.0e-9, pointTol);
         MODE.setPickTolerance(tol);
+        MODE.setPointPickTolerance(pointTol);
         lastPickTolerance = tol;
+        lastPointPickTolerance = pointTol;
         MODE.hover(localFrom, localDir);
         lastDiagUv = uv;
         lastDiagFrom = localFrom;
@@ -288,6 +515,7 @@ public final class SketchClient {
 
     // ================= 诊断快照（用户要求：日志抓全，一次测试定位问题） =================
     private static double lastPickTolerance = 0.15;
+    private static double lastPointPickTolerance = 0.20;
     @Nullable
     private static Vector3d lastDiagUv;
     @Nullable
@@ -438,19 +666,21 @@ public final class SketchClient {
         if (work == null || constraintIndex < 0 || constraintIndex >= work.constraints().size()) {
             return false;
         }
-        work.removeConstraint(constraintIndex);
-        // ★ 删除后**立刻清掉选中**：否则键盘 Delete 的重复事件会沿下标继续删下去
-        //   （用户实测"删除尺寸约束时崩溃 / 大量卡顿"）✓
-        if (session.selectedConstraint() >= constraintIndex) {
-            session.selectConstraint(-1);
-        }
-        // ★ 以"约束下标"为键的 HUD/渲染状态要整体前移，否则拖拽位置会套到别的尺寸上 ✓
-        com.ovo.sablestopnow.client.SketchHud.onConstraintRemoved(constraintIndex);
-        com.ovo.sablestopnow.client.SketchRenderer.onConstraintRemoved(constraintIndex);
-        MODE.solve();
-        logSolve("delete-after", 0, 0.0, 0);
-        com.ovo.sablestopnow.client.model.ModelMode.prompt("model.dim.deleted");
-        return true;
+        return session.runAction(() -> {
+            work.removeConstraint(constraintIndex);
+            // ★ 删除后**立刻清掉选中**：否则键盘 Delete 的重复事件会沿下标继续删下去
+            //   （用户实测"删除尺寸约束时崩溃 / 大量卡顿"）✓
+            if (session.selectedConstraint() >= constraintIndex) {
+                session.selectConstraint(-1);
+            }
+            // ★ 以"约束下标"为键的 HUD/渲染状态要整体前移，否则拖拽位置会套到别的尺寸上 ✓
+            com.ovo.sablestopnow.client.SketchHud.onConstraintRemoved(constraintIndex);
+            com.ovo.sablestopnow.client.SketchRenderer.onConstraintRemoved(constraintIndex);
+            MODE.solve();
+            logSolve("delete-after", 0, 0.0, 0);
+            com.ovo.sablestopnow.client.model.ModelMode.prompt("model.dim.deleted");
+            return true;
+        });
     }
 
     public static boolean applyDimensionValue(final int constraintIndex, final double value) {
@@ -463,6 +693,7 @@ public final class SketchClient {
                 || constraintIndex >= work.constraints().size()) {
             return false;
         }
+        return session.runAction(() -> {
         final var c = work.constraints().get(constraintIndex);
         // ★ 保留原约束值的**符号**：水平/竖直距离在求解器里是**有符号**的，
         //   而显示给玩家看的是绝对值。改值时若直接写 +|v|，当几何本来是负向时
@@ -519,6 +750,7 @@ public final class SketchClient {
             return false;
         }
         return true;
+        });
     }
     /**
      * **右键**：循环锁定对齐方式 ✓（SolidWorks 的"右键锁定当前对齐/尺寸类型"✓）。
@@ -676,7 +908,8 @@ public final class SketchClient {
             //   SolidWorks 的做法 ✓：点实体 ⇒ 选中并开始预览 ✓；已有选择时再点 ⇒ 放置 ✓。
             final Vector3d uvPick = MODE.planePoint(localFrom, localDir);
             final var hit = uvPick == null ? null
-                    : session.pickEntity(uvPick.x, uvPick.y, MODE.pickTolerance());
+                    : session.pickEntity(uvPick.x, uvPick.y,
+                            MODE.pickTolerance(), MODE.pointPickTolerance());
             com.ovo.sablestopnow.SablestopNow.LOGGER.info(
                     "[sketch-dim] click: hit={} selection={} entities={} constraints={}",
                     hit == null ? "none" : hit.kind(), picked.size(),
@@ -734,7 +967,7 @@ public final class SketchClient {
             //     之后点空白即落"点 ↔ 线 距离" ✓（圆心/端点仍走上面那条快速路径 ✓）
             if (hit == null && work != null) {
                 final var keyPt = session.pointEntityAt(
-                        session.hoverU(), session.hoverV(), MODE.pickTolerance());
+                        session.hoverU(), session.hoverV(), MODE.pointPickTolerance());
                 if (keyPt != null && !session.isSelected(keyPt)) {
                     if (picked.size() >= 2) {
                         session.clearSelection();
@@ -842,8 +1075,12 @@ public final class SketchClient {
                     @Override
                     public void save(final String text, final int argb, final double scale,
                                      final double rotationDeg) {
-                        work.replaceText(index, note.withText(text)
-                                .withLook(argb, scale, rotationDeg));
+                        final var session = MODE.session();
+                        if (session == null || session.working() != work) {
+                            return; // 编辑框开着时已经退出/换草图：不要改到别的草图
+                        }
+                        session.runActionVoid(() -> work.replaceText(index, note.withText(text)
+                                .withLook(argb, scale, rotationDeg)));
                         com.ovo.sablestopnow.network.SketchNetworking.sendSave(work);
                         com.ovo.sablestopnow.SablestopNow.LOGGER.info(
                                 "[sketch-text] saved idx={} chars={} scale={} rot={}",
@@ -852,7 +1089,11 @@ public final class SketchClient {
 
                     @Override
                     public void delete() {
-                        work.removeText(index);
+                        final var session = MODE.session();
+                        if (session == null || session.working() != work) {
+                            return;
+                        }
+                        session.runActionVoid(() -> work.removeText(index));
                         com.ovo.sablestopnow.network.SketchNetworking.sendSave(work);
                         com.ovo.sablestopnow.SablestopNow.LOGGER.info(
                                 "[sketch-text] deleted idx={}", index);
@@ -909,6 +1150,8 @@ public final class SketchClient {
             }
         }
         MODE.edit(sketch);
+        resetHotkeyEdges();
+        resetDragState();
         if (sketch != null) {
             com.ovo.sablestopnow.client.model.ModelUi.noteSketchSelected(sketch.id());
         }
@@ -1178,6 +1421,8 @@ public final class SketchClient {
                 com.ovo.sablestopnow.client.SketchClient.active(), MODE.stage(),
                 MODE.session() == null ? "none" : MODE.session().tool());
         SketchRenderer.setEditing(null);
+        resetHotkeyEdges();
+        resetDragState();
         if (sketch != null) {
             com.ovo.sablestopnow.client.model.ModelUi.noteSketchSelected(sketch.id());
             SketchNetworking.sendSave(sketch);
@@ -1206,6 +1451,8 @@ public final class SketchClient {
                 com.ovo.sablestopnow.client.SketchClient.active(), MODE.stage(),
                 MODE.session() == null ? "none" : MODE.session().tool());
         SketchRenderer.setEditing(null);
+        resetHotkeyEdges();
+        resetDragState();
     }
 
     // ------------------------------------------------------------------

@@ -6,6 +6,7 @@ import org.joml.Vector3d;
 import java.util.ArrayList;
 import java.util.List;
 import java.util.UUID;
+import java.util.function.Supplier;
 
 /**
  * 草图编辑会话：一次"从选基准面到退出草图"的完整状态机。
@@ -98,6 +99,20 @@ public final class SketchSession {
     private double hoverU;
     private double hoverV;
 
+    /**
+     * 关键点吸附半径（平面 uv）。由客户端按**屏幕像素**换算后写入；
+     * 默认 0.15 只给离线用例用（离线没有相机，无法算 worldPerPixel）。
+     */
+    private double snapTolerance = 0.15;
+
+    public double snapTolerance() {
+        return this.snapTolerance;
+    }
+
+    public void setSnapTolerance(final double value) {
+        this.snapTolerance = (Double.isFinite(value) && value > 1.0e-9) ? value : 0.15;
+    }
+
     /** 起点吸附到谁了（画完图元时据此加约束）。 */
     @Nullable
     private KeyPoint pendingSnap;
@@ -154,27 +169,29 @@ public final class SketchSession {
      */
     @Nullable
     public Sketch.Entity ensureCenterPoint(final Sketch.Entity round) {
-        if (working == null
-                || (round.kind() != Sketch.EntityKind.CIRCLE
-                && round.kind() != Sketch.EntityKind.ARC)) {
-            return null;
-        }
-        final int[] rv = round.vars();
-        final double cx = working.variable(rv[0]);
-        final double cy = working.variable(rv[1]);
-        for (final Sketch.Entity e : working.entities()) {
-            if (e.kind() == Sketch.EntityKind.POINT) {
-                final int[] pv = e.vars();
-                if (Math.hypot(working.variable(pv[0]) - cx,
-                        working.variable(pv[1]) - cy) < 0.05) {
-                    return e; // 已经有中心点 ⇒ 复用 ✓（不再造第二个 ✓）
+        return runAction(() -> {
+            if (working == null
+                    || (round.kind() != Sketch.EntityKind.CIRCLE
+                    && round.kind() != Sketch.EntityKind.ARC)) {
+                return null;
+            }
+            final int[] rv = round.vars();
+            final double cx = working.variable(rv[0]);
+            final double cy = working.variable(rv[1]);
+            for (final Sketch.Entity e : working.entities()) {
+                if (e.kind() == Sketch.EntityKind.POINT) {
+                    final int[] pv = e.vars();
+                    if (Math.hypot(working.variable(pv[0]) - cx,
+                            working.variable(pv[1]) - cy) < 0.05) {
+                        return e; // 已经有中心点 ⇒ 复用 ✓（不再造第二个 ✓）
+                    }
                 }
             }
-        }
-        final Sketch.Entity pt = working.addPoint(cx, cy);
-        final int[] pv = pt.vars();
-        working.addConstraint(SketchSolver.COINCIDENT, 0.0, pv[0], pv[1], rv[0], rv[1]);
-        return pt;
+            final Sketch.Entity pt = working.addPoint(cx, cy);
+            final int[] pv = pt.vars();
+            working.addConstraint(SketchSolver.COINCIDENT, 0.0, pv[0], pv[1], rv[0], rv[1]);
+            return pt;
+        });
     }
 
     /**
@@ -188,46 +205,48 @@ public final class SketchSession {
      */
     @Nullable
     public Sketch.Entity pointEntityAt(final double u, final double v, final double tolerance) {
-        if (working == null) {
-            return null;
-        }
-        // ★ 需求：**基准点（草图原点）也能被选中** ✓
-        //   原点本身是**虚拟**的（不是图元 ✗）⇒ 点它当然选不到 ✓
-        //   ⇒ 点它时在原点生成（或复用）一个点图元 ✓ 并用两条 FIXED 钉死在 (0,0) ✓
-        if (Math.hypot(u, v) <= tolerance) {
+        return runAction(() -> {
+            if (working == null) {
+                return null;
+            }
+            // ★ 需求：**基准点（草图原点）也能被选中** ✓
+            //   原点本身是**虚拟**的（不是图元 ✗）⇒ 点它当然选不到 ✓
+            //   ⇒ 点它时在原点生成（或复用）一个点图元 ✓ 并用两条 FIXED 钉死在 (0,0) ✓
+            if (Math.hypot(u, v) <= tolerance) {
+                for (final Sketch.Entity e : working.entities()) {
+                    if (e.kind() == Sketch.EntityKind.POINT) {
+                        final int[] pv0 = e.vars();
+                        if (Math.hypot(working.variable(pv0[0]), working.variable(pv0[1])) < 0.05) {
+                            return e; // 已经有原点处的点 ✓
+                        }
+                    }
+                }
+                final Sketch.Entity org = working.addPoint(0.0, 0.0);
+                final int[] opv = org.vars();
+                working.addConstraint(SketchSolver.FIXED, 0.0, opv[0]);
+                working.addConstraint(SketchSolver.FIXED, 0.0, opv[1]);
+                return org;
+            }
+            final KeyPoint kp = pickKeyPoint(u, v, tolerance);
+            if (kp == null || kp.owner() == null || kp.px() < 0 || kp.py() < 0) {
+                return null; // 没有关键点（或关键点不带变量 ⇒ 无法约束）⇒ 交给普通拾取 ✓
+            }
+            // 已经有同位置的点 ⇒ 直接复用 ✓
             for (final Sketch.Entity e : working.entities()) {
                 if (e.kind() == Sketch.EntityKind.POINT) {
-                    final int[] pv0 = e.vars();
-                    if (Math.hypot(working.variable(pv0[0]), working.variable(pv0[1])) < 0.05) {
-                        return e; // 已经有原点处的点 ✓
+                    final int[] pv = e.vars();
+                    if (Math.hypot(working.variable(pv[0]) - kp.u(),
+                            working.variable(pv[1]) - kp.v()) < 0.05) {
+                        return e;
                     }
                 }
             }
-            final Sketch.Entity org = working.addPoint(0.0, 0.0);
-            final int[] opv = org.vars();
-            working.addConstraint(SketchSolver.FIXED, 0.0, opv[0]);
-            working.addConstraint(SketchSolver.FIXED, 0.0, opv[1]);
-            return org;
-        }
-        final KeyPoint kp = pickKeyPoint(u, v, tolerance);
-        if (kp == null || kp.owner() == null || kp.px() < 0 || kp.py() < 0) {
-            return null; // 没有关键点（或关键点不带变量 ⇒ 无法约束）⇒ 交给普通拾取 ✓
-        }
-        // 已经有同位置的点 ⇒ 直接复用 ✓
-        for (final Sketch.Entity e : working.entities()) {
-            if (e.kind() == Sketch.EntityKind.POINT) {
-                final int[] pv = e.vars();
-                if (Math.hypot(working.variable(pv[0]) - kp.u(),
-                        working.variable(pv[1]) - kp.v()) < 0.05) {
-                    return e;
-                }
-            }
-        }
-        final Sketch.Entity pt = working.addPoint(kp.u(), kp.v());
-        final int[] pv = pt.vars();
-        // 与它所属图元的那个关键点**重合** ✓（端点/中点/圆心都走这一条 ✓）
-        working.addConstraint(SketchSolver.COINCIDENT, 0.0, pv[0], pv[1], kp.px(), kp.py());
-        return pt;
+            final Sketch.Entity pt = working.addPoint(kp.u(), kp.v());
+            final int[] pv = pt.vars();
+            // 与它所属图元的那个关键点**重合** ✓（端点/中点/圆心都走这一条 ✓）
+            working.addConstraint(SketchSolver.COINCIDENT, 0.0, pv[0], pv[1], kp.px(), kp.py());
+            return pt;
+        });
     }
 
     /** 找到坐标附近(容差内)的圆/弧，返回它的圆心图元 ✓（没有则 null ✓）。 */
@@ -487,31 +506,32 @@ public final class SketchSession {
     }
 
     public boolean dimensionWith(final int kind, final double value, final int[] vars) {
-        pushUndo(); // ★ 改尺寸前记快照（item 12 撤销）
-        if (this.working == null || vars == null || vars.length == 0 || kind == 0) {
-            return false;
-        }
-        // ★★ 修实测"水平/竖直尺寸落下后几何被镜像翻转、modify 框里是负数" ✓✓
-        //   求解器要的是**有符号**的 Δx / Δy，而玩家（和改值框）给的是**正的显示值**
-        //   ⇒ 这里按**当前几何的符号**换算：|值| 保留、方向不变 ✓ ⇒ 永不翻转 ✓
-        final double valueSigned = signedAxisValue(kind, value, vars);
-        // ① 已有同几何同种约束 ⇒ 改它的值（编辑已有尺寸 ✓ 而不是新建 ✗）
-        for (int i = 0; i < this.working.constraints().size(); i++) {
-            final Sketch.Constraint c = this.working.constraints().get(i);
-            if (c.kind() != kind || c.operands().length != vars.length) {
-                continue;
+        return runAction(() -> {
+            if (this.working == null || vars == null || vars.length == 0 || kind == 0) {
+                return false;
             }
-            if (sameOperands(c.operands(), vars)) {
-                // 注意 ✓ replaceConstraint 返回 void ✗ 而 solve() 不在 Sketch 上 ✗
-                // ⇒ 这里只改值 ✓ 求解交给上层（UI 落完后统一 mode.solve() ✓ 与既有流程一致 ✓）
-                this.working.replaceConstraint(i,
-                        new Sketch.Constraint(kind, vars.clone(), valueSigned));
-                return true;
+            // ★★ 修实测"水平/竖直尺寸落下后几何被镜像翻转、modify 框里是负数" ✓✓
+            //   求解器要的是**有符号**的 Δx / Δy，而玩家（和改值框）给的是**正的显示值**
+            //   ⇒ 这里按**当前几何的符号**换算：|值| 保留、方向不变 ✓ ⇒ 永不翻转 ✓
+            final double valueSigned = signedAxisValue(kind, value, vars);
+            // ① 已有同几何同种约束 ⇒ 改它的值（编辑已有尺寸 ✓ 而不是新建 ✗）
+            for (int i = 0; i < this.working.constraints().size(); i++) {
+                final Sketch.Constraint c = this.working.constraints().get(i);
+                if (c.kind() != kind || c.operands().length != vars.length) {
+                    continue;
+                }
+                if (sameOperands(c.operands(), vars)) {
+                    // 注意 ✓ replaceConstraint 返回 void ✗ 而 solve() 不在 Sketch 上 ✗
+                    // ⇒ 这里只改值 ✓ 求解交给上层（UI 落完后统一 mode.solve() ✓ 与既有流程一致 ✓）
+                    this.working.replaceConstraint(i,
+                            new Sketch.Constraint(kind, vars.clone(), valueSigned));
+                    return true;
+                }
             }
-        }
-        // ② 没有 ⇒ 新建 ✓
-        this.working.addConstraint(kind, valueSigned, vars.clone());
-        return true;
+            // ② 没有 ⇒ 新建 ✓
+            this.working.addConstraint(kind, valueSigned, vars.clone());
+            return true;
+        });
     }
 
     /** 两组变量是不是同一组（顺序无关 ✓）。 */
@@ -574,46 +594,310 @@ public final class SketchSession {
      */
     // ================= 撤销 / 重做（item 12） =================
 
-    /** 撤销栈（最多 64 步）✓ —— 存的是**完整状态快照**（图元+变量+约束+标记）。 */
+    /**
+     * 撤销栈：只保留**最近 3 个真实状态**。
+     *
+     * <p>存的是完整快照（变量/图元/约束/辅助线/参考线/文字）。**不存**选择、工具、
+     * 相机、尺寸标签位置 —— 与 6A 的决定一致。
+     */
     private final java.util.ArrayDeque<Sketch.State> undoStack = new java.util.ArrayDeque<>();
     private final java.util.ArrayDeque<Sketch.State> redoStack = new java.util.ArrayDeque<>();
-    private static final int UNDO_LIMIT = 64;
+    private static final int UNDO_LIMIT = 3;
 
-    /** 在**改动之前**记一份快照 ✓（所有会改草图的入口都要调）。 */
-    public void pushUndo() {
-        if (this.working == null) {
-            return;
-        }
-        this.undoStack.push(this.working.capture());
-        while (this.undoStack.size() > UNDO_LIMIT) {
-            this.undoStack.removeLast();
-        }
-        this.redoStack.clear(); // 新操作作废重做链 ✓
+    // ===== 拖动（M4）=====
+    /** 拖动时被拖图元的**原始位置**（解析后的平面 uv，不是变量下标）。 */
+    public record DragGhost(Sketch.EntityKind kind, double[] coords, boolean cw) {
     }
 
-    /** 撤销一步 ✓（不自动求解；DOF 由上层重算）。 */
+    @Nullable
+    private Action dragAction;
+    private boolean dragActive;
+    @Nullable
+    private Sketch.Entity dragEntity;
+    @Nullable
+    private DragGhost dragGhost;
+    private int[] dragVars = new int[0];
+    private double[] dragInitial = new double[0];
+    private double[] dragLastSuccess = new double[0];
+    private double dragGrabU;
+    private double dragGrabV;
+    private boolean dragRadius;
+    private int dragCenterU = -1;
+    private int dragCenterV = -1;
+    private boolean dragMoved;
+    /** 最近一次拖动诊断（客户端打 [sketch-drag] 日志用）。 */
+    public static String lastDragDiag = "none";
+
+    public boolean isDragging() {
+        return this.dragActive;
+    }
+
+    @Nullable
+    public DragGhost dragGhost() {
+        return this.dragGhost;
+    }
+
+    /** 当前打开的事务层数；只有最外层事务会真正入栈。 */
+    private int actionDepth;
+
+    /** 最外层事务开始前的快照（actionDepth == 0 时捕获）。 */
+    @Nullable
+    private Sketch.State actionBefore;
+
+    /**
+     * 一次事务的句柄。
+     *
+     * <p>用法：{@code final var a = beginAction(); try { ...; a.commit(); } catch (...) { a.rollback(); }}
+     * 或用 {@link #runAction(Supplier)} / {@link #runActionVoid(Runnable)} 自动配对。
+     *
+     * <p><b>为什么需要事务</b>：一次“画线”在数据层会分好几步（点下第一个点、点下第二个点、
+     * 求解、失败时回滚自动约束）。若每一步都各自入栈，3 步上限会被半成品状态迅速占满，
+     * 撤销一次只退半步。事务把整次用户操作合成一个快照。
+     */
+    public final class Action {
+        private final boolean outer;
+        private boolean closed;
+
+        private Action(final boolean outer) {
+            this.outer = outer;
+        }
+
+        public void commit() {
+            finishAction(this, true);
+        }
+
+        public void rollback() {
+            finishAction(this, false);
+        }
+
+        public boolean isOpen() {
+            return !closed;
+        }
+    }
+
+    /** 开始一次事务；不在编辑状态时返回 null。 */
+    @Nullable
+    public Action beginAction() {
+        if (this.working == null) {
+            return null;
+        }
+        final boolean outer = this.actionDepth == 0;
+        if (outer) {
+            this.actionBefore = this.working.capture();
+        }
+        this.actionDepth++;
+        return new Action(outer);
+    }
+
+    private void finishAction(final Action action, final boolean commit) {
+        if (action == null || action.closed) {
+            return;
+        }
+        action.closed = true;
+        this.actionDepth = Math.max(0, this.actionDepth - 1);
+        if (!action.outer) {
+            return; // 内层只负责配对，真正的判定/入栈由最外层做
+        }
+        final Sketch.State before = this.actionBefore;
+        this.actionBefore = null;
+        if (this.working == null || before == null) {
+            return;
+        }
+        if (!commit) {
+            this.working.restore(before);
+            afterRestore();
+            return;
+        }
+        // ★ 关键：只有**内容真的变了**才入栈并清空重做。
+        //   撤销后点空白、加一条重复约束、改一个相同的值 —— 都不会把重做链毁掉。
+        if (!sameState(before, this.working.capture())) {
+            pushHistory(before);
+        }
+    }
+
+    /** 通用事务包装：正常返回即 commit，抛异常则 rollback。 */
+    public <T> T runAction(final Supplier<T> body) {
+        final Action action = beginAction();
+        try {
+            final T out = body.get();
+            if (action != null) {
+                action.commit();
+            }
+            return out;
+        } catch (final RuntimeException e) {
+            if (action != null) {
+                action.rollback();
+            }
+            throw e;
+        }
+    }
+
+    /** void 版本（避免 lambda 的 Supplier/BooleanSupplier 重载歧义）。 */
+    public void runActionVoid(final Runnable body) {
+        final Action action = beginAction();
+        try {
+            body.run();
+            if (action != null) {
+                action.commit();
+            }
+        } catch (final RuntimeException e) {
+            if (action != null) {
+                action.rollback();
+            }
+            throw e;
+        }
+    }
+
+    private void pushHistory(final Sketch.State before) {
+        this.undoStack.push(before);
+        trim(this.undoStack);
+        this.redoStack.clear();
+    }
+
+    private static void trim(final java.util.ArrayDeque<Sketch.State> stack) {
+        while (stack.size() > UNDO_LIMIT) {
+            stack.removeLast();
+        }
+    }
+
+    /**
+     * 清空历史。进入/切换/退出草图时必须调用；否则会把上一张草图的状态撤回来。
+     */
+    public void clearHistory() {
+        this.undoStack.clear();
+        this.redoStack.clear();
+        this.actionDepth = 0;
+        this.actionBefore = null;
+    }
+
+    public int undoDepth() {
+        return this.undoStack.size();
+    }
+
+    public int redoDepth() {
+        return this.redoStack.size();
+    }
+
+    /** 撤销一步（不自动求解；DOF/画面由上层刷新）。 */
     public boolean undo() {
+        if (this.dragActive) {
+            cancelDrag();
+        }
         if (this.working == null || this.undoStack.isEmpty()) {
             return false;
         }
         this.redoStack.push(this.working.capture());
+        trim(this.redoStack);
         this.working.restore(this.undoStack.pop());
-        this.pending.clear();
+        afterRestore();
         return true;
     }
 
-    /** 重做一步 ✓。 */
+    /** 重做一步。重做本身**不清空**重做链，只有新的真实改动才清。 */
     public boolean redo() {
+        if (this.dragActive) {
+            cancelDrag();
+        }
         if (this.working == null || this.redoStack.isEmpty()) {
             return false;
         }
         this.undoStack.push(this.working.capture());
+        trim(this.undoStack);
         this.working.restore(this.redoStack.pop());
-        this.pending.clear();
+        afterRestore();
         return true;
     }
 
-    /** 撤销/重做栈深度（诊断用）✓。 */
+    /**
+     * 恢复快照后的统一清理：选择集/约束下标/未完成输入/圆弧缓存。
+     *
+     * <p>快照里不存选择集（6A），所以恢复后不能相信旧的 {@link Sketch.Entity} 引用：
+     * 被删的图元可能已经不在 entities 里，或者恢复出来的是**内容相同但对象不同**的新记录。
+     * 这里按内容重新映射一遍，映射不到的直接丢掉。
+     */
+    private void afterRestore() {
+        this.pending.clear();
+        this.pendingSnap = null;
+        this.createdTextIndex = -1;
+        resetArcCaches();
+        remapSelection();
+        final int count = this.working == null ? 0 : this.working.constraints().size();
+        if (this.selectedConstraint < -1 || this.selectedConstraint >= count) {
+            this.selectedConstraint = -1;
+        }
+    }
+
+    private void remapSelection() {
+        if (this.working == null) {
+            clearSelection();
+            return;
+        }
+        final List<Sketch.Entity> remapped = new ArrayList<>();
+        for (final Sketch.Entity old : this.selection) {
+            for (final Sketch.Entity current : this.working.entities()) {
+                if (sameEntity(old, current) && !remapped.contains(current)) {
+                    remapped.add(current);
+                    break;
+                }
+            }
+        }
+        this.selection.clear();
+        this.selection.addAll(remapped);
+        this.selectedEntity = remapped.isEmpty() ? null : remapped.get(0);
+    }
+
+    /** 图元内容比较（记录里含数组，不能用 record 默认的 equals）。 */
+    private static boolean sameEntity(final Sketch.Entity a, final Sketch.Entity b) {
+        return a.kind() == b.kind()
+                && a.cw() == b.cw()
+                && java.util.Arrays.equals(a.vars(), b.vars());
+    }
+
+    private static boolean sameConstraint(final Sketch.Constraint a, final Sketch.Constraint b) {
+        return a.kind() == b.kind()
+                && java.util.Arrays.equals(a.operands(), b.operands())
+                && Double.compare(a.value(), b.value()) == 0;
+    }
+
+    /** 内容比较：撤销事务的“是否真的变了”判据。 */
+    private static boolean sameState(final Sketch.State a, final Sketch.State b) {
+        if (a == null || b == null) {
+            return a == b;
+        }
+        if (!java.util.Arrays.equals(a.vars(), b.vars())) {
+            return false;
+        }
+        if (a.entities().size() != b.entities().size()) {
+            return false;
+        }
+        for (int i = 0; i < a.entities().size(); i++) {
+            if (!sameEntity(a.entities().get(i), b.entities().get(i))) {
+                return false;
+            }
+        }
+        if (a.constraints().size() != b.constraints().size()) {
+            return false;
+        }
+        for (int i = 0; i < a.constraints().size(); i++) {
+            if (!sameConstraint(a.constraints().get(i), b.constraints().get(i))) {
+                return false;
+            }
+        }
+        if (a.texts().size() != b.texts().size()) {
+            return false;
+        }
+        for (int i = 0; i < a.texts().size(); i++) {
+            if (!a.texts().get(i).equals(b.texts().get(i))) {
+                return false;
+            }
+        }
+        return new java.util.HashSet<>(a.constructionKeys())
+                .equals(new java.util.HashSet<>(b.constructionKeys()))
+                && new java.util.HashSet<>(a.referenceKeys())
+                .equals(new java.util.HashSet<>(b.referenceKeys()));
+    }
+
+    /** 撤销/重做栈深度（诊断用）。 */
     public String undoDiag() {
         return "undo=" + this.undoStack.size() + " redo=" + this.redoStack.size();
     }
@@ -698,14 +982,16 @@ public final class SketchSession {
 
     /** 删掉当前选中的约束 ✓；返回是否真的删了 ✓。 */
     public boolean deleteSelectedConstraint() {
-        if (this.working == null || this.selectedConstraint < 0
-                || this.selectedConstraint >= this.working.constraints().size()) {
+        return runAction(() -> {
+            if (this.working == null || this.selectedConstraint < 0
+                    || this.selectedConstraint >= this.working.constraints().size()) {
+                this.selectedConstraint = -1;
+                return false;
+            }
+            final Sketch.Constraint c = this.working.constraints().get(this.selectedConstraint);
             this.selectedConstraint = -1;
-            return false;
-        }
-        final Sketch.Constraint c = this.working.constraints().get(this.selectedConstraint);
-        this.selectedConstraint = -1;
-        return this.working.removeConstraint(c);
+            return this.working.removeConstraint(c);
+        });
     }
 
     public boolean snapConstraints() {
@@ -735,11 +1021,17 @@ public final class SketchSession {
 
     /** 选定结构，开始挑基准面。会清掉上一次的编辑状态。 */
     public void beginPlaneChoice(final UUID body) {
+        cancelDrag();
         this.body = body;
         this.working = null;
         this.tool = Tool.SELECT;
         this.clearVariantLock();
         this.pending.clear();
+        this.pendingSnap = null;
+        this.clearSelection();
+        this.selectedConstraint = -1;
+        this.createdTextIndex = -1;
+        this.clearHistory(); // 换草图：绝不能撤回到上一张
         this.stage = Stage.CHOOSING_PLANE;
     }
 
@@ -773,18 +1065,29 @@ public final class SketchSession {
         this.tool = Tool.SELECT;
         this.clearVariantLock();
         this.pending.clear();
+        this.pendingSnap = null;
+        this.clearSelection();
+        this.selectedConstraint = -1;
+        this.createdTextIndex = -1;
+        this.clearHistory(); // 新建草图：历史从零开始
         this.stage = Stage.EDITING;
         return this.working;
     }
 
     /** 编辑一张已有的草图。 */
     public void edit(final Sketch sketch) {
+        cancelDrag();
         resetArcCaches();
         this.body = sketch.body();
         this.working = sketch;
         this.tool = Tool.SELECT;
         this.clearVariantLock();
         this.pending.clear();
+        this.pendingSnap = null;
+        this.clearSelection();
+        this.selectedConstraint = -1;
+        this.createdTextIndex = -1;
+        this.clearHistory(); // 切换草图：历史不能跨草图残留
         this.stage = Stage.EDITING;
         // 编辑旧草图时顺手把“差一丁点”的基准点吸正，避免一直蓝色未定义。
         if (originSnap) {
@@ -793,6 +1096,7 @@ public final class SketchSession {
     }
 
     public void setTool(final Tool value) {
+        cancelDrag(); // 换工具/切绘制时不能把拖动状态留在后台
         this.tool = value;
         // 换工具必须丢掉上一半的输入，否则会出现"用直线的第一个点点出一个矩形"
         this.pending.clear();
@@ -823,20 +1127,23 @@ public final class SketchSession {
      */
     @Nullable
     public Sketch.Constraint addDimension(final Sketch.Entity entity, final double value) {
-        if (working == null) {
-            return null;
-        }
-        final int[] v = entity.vars();
-        return switch (entity.kind()) {
-            case LINE -> working.addConstraint(SketchSolver.DISTANCE, value, v[0], v[1], v[2], v[3]);
-            case CIRCLE -> working.addConstraint(SketchSolver.RADIUS, value, v[0], v[1], v[2]);
-            // 圆弧没有"半径变量"了（半径 = hypot(起点 − 圆心) ✓ 见 Sketch.EntityKind.ARC ✓）
-            // ⇒ 用求解器按 6 个操作数定义的 ARC_RADIUS（kind 19 ✓）✓
-            case ARC -> working.addConstraint(SketchSolver.ARC_RADIUS, value,
-                    v[0], v[1], v[2], v[3], v[4], v[5]);
-            // 贝塞尔（需求 ⑤）：暂时不给"半径/长度"这类尺寸 ✓（曲线长度不是求解器支持的约束 ✓）
-            case POINT, BEZIER -> null;
-        };
+        return runAction(() -> {
+            if (working == null) {
+                return null;
+            }
+            final int[] v = entity.vars();
+            return switch (entity.kind()) {
+                case LINE -> working.addConstraint(SketchSolver.DISTANCE, value,
+                        v[0], v[1], v[2], v[3]);
+                case CIRCLE -> working.addConstraint(SketchSolver.RADIUS, value, v[0], v[1], v[2]);
+                // 圆弧没有"半径变量"了（半径 = hypot(起点 − 圆心) ✓ 见 Sketch.EntityKind.ARC ✓）
+                // ⇒ 用求解器按 6 个操作数定义的 ARC_RADIUS（kind 19 ✓）✓
+                case ARC -> working.addConstraint(SketchSolver.ARC_RADIUS, value,
+                        v[0], v[1], v[2], v[3], v[4], v[5]);
+                // 贝塞尔（需求 ⑤）：暂时不给"半径/长度"这类尺寸 ✓
+                case POINT, BEZIER -> null;
+            };
+        });
     }
 
     /**
@@ -856,16 +1163,18 @@ public final class SketchSession {
      */
     public boolean dimensionBetween(final Sketch.Entity a, final Sketch.Entity b,
                                     final double value) {
-        if (working == null || a == null || b == null || a.equals(b)) {
-            return false;
-        }
-        final int[] pa = centreVars(a);
-        final int[] pb = centreVars(b);
-        if (pa == null || pb == null) {
-            return false; // 有一边不是"一个点"（比如线段没有单一代表点）
-        }
-        working.addConstraint(SketchSolver.DISTANCE, value, pa[0], pa[1], pb[0], pb[1]);
-        return true;
+        return runAction(() -> {
+            if (working == null || a == null || b == null || a.equals(b)) {
+                return false;
+            }
+            final int[] pa = centreVars(a);
+            final int[] pb = centreVars(b);
+            if (pa == null || pb == null) {
+                return false; // 有一边不是"一个点"（比如线段没有单一代表点）
+            }
+            working.addConstraint(SketchSolver.DISTANCE, value, pa[0], pa[1], pb[0], pb[1]);
+            return true;
+        });
     }
 
     /**
@@ -884,40 +1193,42 @@ public final class SketchSession {
      * @return 真的落上了才返回 true
      */
     public boolean dimensionEntity(@Nullable final Sketch.Entity entity, final double value) {
-        if (working == null || entity == null || !Double.isFinite(value)) {
-            return false;
-        }
-        final int[] v = entity.vars();
-        switch (entity.kind()) {
-            case LINE -> {
-                if (v.length < 4) {
-                    return false;
-                }
-                working.addConstraint(SketchSolver.DISTANCE, Math.abs(value),
-                        v[0], v[1], v[2], v[3]);
-                return true;
-            }
-            case CIRCLE -> {
-                if (v.length < 3) {
-                    return false;
-                }
-                working.addConstraint(SketchSolver.RADIUS, Math.abs(value), v[0], v[1], v[2]);
-                return true;
-            }
-            case ARC -> {
-                // 弧的"尺寸"仍然是半径 ✓ 但约束种类不同：弧没有半径变量 ✓
-                // ⇒ ARC_RADIUS（kind 19 ✓ 操作数 = 圆心 xy + 起点 xy + 终点 xy ✓）
-                if (v.length < 6) {
-                    return false;
-                }
-                working.addConstraint(SketchSolver.ARC_RADIUS, Math.abs(value),
-                        v[0], v[1], v[2], v[3], v[4], v[5]);
-                return true;
-            }
-            default -> {
+        return runAction(() -> {
+            if (working == null || entity == null || !Double.isFinite(value)) {
                 return false;
             }
-        }
+            final int[] v = entity.vars();
+            switch (entity.kind()) {
+                case LINE -> {
+                    if (v.length < 4) {
+                        return false;
+                    }
+                    working.addConstraint(SketchSolver.DISTANCE, Math.abs(value),
+                            v[0], v[1], v[2], v[3]);
+                    return true;
+                }
+                case CIRCLE -> {
+                    if (v.length < 3) {
+                        return false;
+                    }
+                    working.addConstraint(SketchSolver.RADIUS, Math.abs(value), v[0], v[1], v[2]);
+                    return true;
+                }
+                case ARC -> {
+                    // 弧的"尺寸"仍然是半径 ✓ 但约束种类不同：弧没有半径变量 ✓
+                    // ⇒ ARC_RADIUS（kind 19 ✓ 操作数 = 圆心 xy + 起点 xy + 终点 xy ✓）
+                    if (v.length < 6) {
+                        return false;
+                    }
+                    working.addConstraint(SketchSolver.ARC_RADIUS, Math.abs(value),
+                            v[0], v[1], v[2], v[3], v[4], v[5]);
+                    return true;
+                }
+                default -> {
+                    return false;
+                }
+            }
+        });
     }
 
     /**
@@ -928,20 +1239,22 @@ public final class SketchSession {
      * 玩家会以为是自己操作错了。
      */
     public boolean applyRelation(final int kind, final int[] operands) {
-        if (working == null || operands == null) {
-            return false;
-        }
-        for (final Sketch.Constraint c : working.constraints()) {
-            if (c.kind() != kind) {
-                continue;
+        return runAction(() -> {
+            if (working == null || operands == null) {
+                return false;
             }
-            final int[] ops = c.operands();
-            if (ops.length == operands.length && java.util.Arrays.equals(ops, operands)) {
-                return false; // 已经有一条一模一样的
+            for (final Sketch.Constraint c : working.constraints()) {
+                if (c.kind() != kind) {
+                    continue;
+                }
+                final int[] ops = c.operands();
+                if (ops.length == operands.length && java.util.Arrays.equals(ops, operands)) {
+                    return false; // 已经有一条一模一样的
+                }
             }
-        }
-        working.addConstraint(kind, 0.0, operands);
-        return true;
+            working.addConstraint(kind, 0.0, operands);
+            return true;
+        });
     }
 
     /**
@@ -994,19 +1307,22 @@ public final class SketchSession {
      * @return 是否找到了这个尺寸
      */
     public boolean setDimensionValue(final Sketch.Constraint target, final double value) {
-        if (working == null || !SketchSolver.takesConstant(target.kind())) {
-            return false;
-        }
-        final List<Sketch.Constraint> list = working.constraints();
-        for (int i = 0; i < list.size(); i++) {
-            final Sketch.Constraint c = list.get(i);
-            if (c.kind() == target.kind()
-                    && java.util.Arrays.equals(c.operands(), target.operands())) {
-                working.replaceConstraint(i, new Sketch.Constraint(c.kind(), c.operands(), value));
-                return true;
+        return runAction(() -> {
+            if (working == null || !SketchSolver.takesConstant(target.kind())) {
+                return false;
             }
-        }
-        return false;
+            final List<Sketch.Constraint> list = working.constraints();
+            for (int i = 0; i < list.size(); i++) {
+                final Sketch.Constraint c = list.get(i);
+                if (c.kind() == target.kind()
+                        && java.util.Arrays.equals(c.operands(), target.operands())) {
+                    working.replaceConstraint(i,
+                            new Sketch.Constraint(c.kind(), c.operands(), value));
+                    return true;
+                }
+            }
+            return false;
+        });
     }
 
     // ------------------------------------------------------------------
@@ -1029,40 +1345,48 @@ public final class SketchSession {
      */
     @Nullable
     public Sketch.Entity pickEntity(final double u, final double v, final double tolerance) {
+        return pickEntity(u, v, tolerance, tolerance);
+    }
+
+    /**
+     * 按平面内坐标找最近的图元，**线/点用各自的容差**。
+     *
+     * <p>屏幕固定拾取：客户端按 6px（线）与 8px（点）分别换算成 uv 后传进来。
+     * 点仍然优先 —— 否则端点永远输给距离为 0 的直线。
+     */
+    @Nullable
+    public Sketch.Entity pickEntity(final double u, final double v,
+                                    final double lineTolerance, final double pointTolerance) {
         if (working == null) {
             return null;
         }
         // ★★ 修实测"总是选到点所在的直线上""选不到除圆心外的其他点" ✓✓
         //   原因：所有图元**同一轮**比较距离 ✗ ⇒ 点正好在直线端点/中点时，
-        //   到直线的距离是 0（更近）⇒ 永远输给直线 ✓（即使点已经有 ×0.75 的加成 ✗）
-        //   修法：**点优先** —— 先在容差内找点（含圆心生成的中心点 ✓），有就立刻返回 ✓
-        //   ⇒ 悬停高亮也会因此变成**点**而不是直线 ✓（用户明确要求 ✓）
+        //   到直线的距离是 0（更近）⇒ 永远输给直线 ✓
+        //   修法：**点优先** —— 先在点容差内找点，有就立刻返回 ✓
         Sketch.Entity pointBest = null;
-        double pointBestDistance = tolerance;
+        double pointBestDistance = pointTolerance;
         for (final Sketch.Entity entity : working.entities()) {
             if (entity.kind() != Sketch.EntityKind.POINT) {
                 continue;
             }
             final int[] pv = entity.vars();
-            final double pd = Math.hypot(u - working.variable(pv[0]), v - working.variable(pv[1]))
-                    * 0.75;
+            final double pd = Math.hypot(u - working.variable(pv[0]), v - working.variable(pv[1]));
             if (pd <= pointBestDistance) {
                 pointBestDistance = pd;
                 pointBest = entity;
             }
         }
         if (pointBest != null) {
-            return pointBest; // 点在容差内 ⇒ 点赢 ✓（与 SolidWorks 的优先级一致 ✓）
+            return pointBest; // 点在点容差内 ⇒ 点赢 ✓（与 SolidWorks 的优先级一致 ✓）
         }
         Sketch.Entity best = null;
-        double bestDistance = tolerance;
+        double bestDistance = lineTolerance;
         for (final Sketch.Entity entity : working.entities()) {
             final int[] e = entity.vars();
             final double distance = switch (entity.kind()) {
-                // ★ 点比线/圆**更难点中** ✓（它只有一个位置 ✓ 没有"沿线"的方向可利用 ✓）
-                //   ⇒ 给它更大的命中容差 ✓（用户反馈："点也要能像线一样被选中" ✓）
-                case POINT -> Math.hypot(u - working.variable(e[0]), v - working.variable(e[1]))
-                        * 0.75;
+                // 点已经在上面的优先轮处理过；这里不再让点参与线/圆的比较
+                case POINT -> Double.MAX_VALUE;
                 case LINE -> distanceToSegment(u, v,
                         working.variable(e[0]), working.variable(e[1]),
                         working.variable(e[2]), working.variable(e[3]));
@@ -1220,6 +1544,7 @@ public final class SketchSession {
      * @return 新建的图元数
      */
     public int mirrorSelection(@Nullable final Sketch.Entity axisEntity) {
+        return runAction(() -> {
         if (axisEntity == null
                 || axisEntity.kind() != Sketch.EntityKind.LINE
                 || selection.isEmpty()) {
@@ -1292,6 +1617,7 @@ public final class SketchSession {
             }
         }
         return created;
+        });
     }
 
     /**
@@ -1321,23 +1647,25 @@ public final class SketchSession {
      * @return 真的删掉了才返回 true（没选中时返回 false，UI 据此给提示而不是静默无反应）
      */
     public boolean removeSelected() {
-        if (selection.isEmpty() || working == null) {
-            return false;
-        }
-        // 多选时**一起删**。逐个删而不是"删完直接清空"：Sketch.removeEntity 会连带
-        // 删掉引用该图元的约束，跨图元的重合约束在删第一个时就已经没了，
-        // 删第二个时不会重复处理 —— 顺序无关，结果是确定的。
-        boolean any = false;
-        for (final Sketch.Entity entity : java.util.List.copyOf(selection)) {
-            if (working.removeEntity(entity)) {
-                any = true;
+        return runAction(() -> {
+            if (selection.isEmpty() || working == null) {
+                return false;
             }
-        }
-        if (any) {
-            clearSelection();
-            pendingSnap = null;
-        }
-        return any;
+            // 多选时**一起删**。逐个删而不是"删完直接清空"：Sketch.removeEntity 会连带
+            // 删掉引用该图元的约束，跨图元的重合约束在删第一个时就已经没了，
+            // 删第二个时不会重复处理 —— 顺序无关，结果是确定的。
+            boolean any = false;
+            for (final Sketch.Entity entity : java.util.List.copyOf(selection)) {
+                if (working.removeEntity(entity)) {
+                    any = true;
+                }
+            }
+            if (any) {
+                clearSelection();
+                pendingSnap = null;
+            }
+            return any;
+        });
     }
 
     /**
@@ -1346,41 +1674,43 @@ public final class SketchSession {
      * @return 真的删掉了才返回 true
      */
     public boolean removeEntity(final Sketch.Entity entity) {
-        pushUndo(); // ★ item 12：删除前记快照 ✓
-        if (entity == null || working == null) {
-            return false;
-        }
-        final boolean removed = working.removeEntity(entity);
-        if (removed && selection.remove(entity)) {
-            selectedEntity = selection.isEmpty() ? null : selection.get(0);
-            pendingSnap = null;
-        }
-        return removed;
+        return runAction(() -> {
+            if (entity == null || working == null) {
+                return false;
+            }
+            final boolean removed = working.removeEntity(entity);
+            if (removed && selection.remove(entity)) {
+                selectedEntity = selection.isEmpty() ? null : selection.get(0);
+                pendingSnap = null;
+            }
+            return removed;
+        });
     }
 
     /** Delete 键：删掉当前选中的所有草图图元。 */
     public boolean deleteSelectedEntities() {
-        if (working == null) {
-            return false;
-        }
-        final java.util.List<Sketch.Entity> targets = selection.isEmpty()
-                && selectedEntity != null
-                        ? java.util.List.of(selectedEntity)
-                        : java.util.List.copyOf(selection);
-        if (targets.isEmpty()) {
-            return false;
-        }
-        pushUndo();
-        boolean removed = false;
-        for (final Sketch.Entity e : targets) {
-            if (working.removeEntity(e)) {
-                selection.remove(e);
-                removed = true;
+        return runAction(() -> {
+            if (working == null) {
+                return false;
             }
-        }
-        selectedEntity = selection.isEmpty() ? null : selection.get(0);
-        pendingSnap = null;
-        return removed;
+            final java.util.List<Sketch.Entity> targets = selection.isEmpty()
+                    && selectedEntity != null
+                            ? java.util.List.of(selectedEntity)
+                            : java.util.List.copyOf(selection);
+            if (targets.isEmpty()) {
+                return false;
+            }
+            boolean removed = false;
+            for (final Sketch.Entity e : targets) {
+                if (working.removeEntity(e)) {
+                    selection.remove(e);
+                    removed = true;
+                }
+            }
+            selectedEntity = selection.isEmpty() ? null : selection.get(0);
+            pendingSnap = null;
+            return removed;
+        });
     }
 
     // ------------------------------------------------------------------
@@ -1747,7 +2077,7 @@ public final class SketchSession {
             //   `pendingSnap` 只在**悬停**时被写入 ⇒ 玩家**没悬停就直接点击**时它是 null ✗
             //   ⇒ "吸到了端点却不落约束" ✗（看着贴上了，动一下就散开 ✓）
             //   修法：用点击位置**补算一次**关键点 ✓（与悬停用的是同一个函数 ✓ 口径一致 ✓）
-            snapped = pickKeyPoint(this.hoverU, this.hoverV, 0.15);
+            snapped = pickKeyPoint(this.hoverU, this.hoverV, snapTolerance);
         }
         if (snapped == null || working == null || !this.snapConstraints) {
             return;
@@ -1837,24 +2167,26 @@ public final class SketchSession {
      * @return 是否至少加上了一条
      */
     public boolean constrainSelected(final int kind) {
-        if (selection.isEmpty() || working == null) {
-            return false;
-        }
-        // ⚠ 水平/竖直/固定是**对单个图元**的约束，不是"元素之间的关系"。
-        // 多选时逐条各加一次，既是把同一个约束加两遍（对两条不平行线毫无意义），
-        // 也会让玩家以为自己在表达"这两条线的关系"（用户实测反馈）。
-        // 多选请走 makeEqual / makeConcentric 这类关系型入口。
-        if (selection.size() > 1
-                && (kind == SketchSolver.HORIZONTAL || kind == SketchSolver.VERTICAL)) {
-            return false;
-        }
-        boolean any = false;
-        for (final Sketch.Entity entity : selection) {
-            if (applyConstraint(entity, kind)) {
-                any = true;
+        return runAction(() -> {
+            if (selection.isEmpty() || working == null) {
+                return false;
             }
-        }
-        return any;
+            // ⚠ 水平/竖直/固定是**对单个图元**的约束，不是"元素之间的关系"。
+            // 多选时逐条各加一次，既是把同一个约束加两遍（对两条不平行线毫无意义），
+            // 也会让玩家以为自己在表达"这两条线的关系"（用户实测反馈）。
+            // 多选请走 makeEqual / makeConcentric 这类关系型入口。
+            if (selection.size() > 1
+                    && (kind == SketchSolver.HORIZONTAL || kind == SketchSolver.VERTICAL)) {
+                return false;
+            }
+            boolean any = false;
+            for (final Sketch.Entity entity : selection) {
+                if (applyConstraint(entity, kind)) {
+                    any = true;
+                }
+            }
+            return any;
+        });
     }
 
     /**
@@ -1865,25 +2197,27 @@ public final class SketchSession {
      * @return 是否至少加上了一条
      */
     public boolean makeEqual() {
-        if (working == null) {
-            return false;
-        }
-        final List<Sketch.Entity> lines = new ArrayList<>();
-        for (final Sketch.Entity e : selection) {
-            if (e.kind() == Sketch.EntityKind.LINE) {
-                lines.add(e);
+        return runAction(() -> {
+            if (working == null) {
+                return false;
             }
-        }
-        if (lines.size() < 2) {
-            return false;
-        }
-        final int[] base = lines.get(0).vars();
-        for (int i = 1; i < lines.size(); i++) {
-            final int[] v = lines.get(i).vars();
-            working.addConstraint(SketchSolver.EQUAL_LEN, 0.0,
-                    base[0], base[1], base[2], base[3], v[0], v[1], v[2], v[3]);
-        }
-        return true;
+            final List<Sketch.Entity> lines = new ArrayList<>();
+            for (final Sketch.Entity e : selection) {
+                if (e.kind() == Sketch.EntityKind.LINE) {
+                    lines.add(e);
+                }
+            }
+            if (lines.size() < 2) {
+                return false;
+            }
+            final int[] base = lines.get(0).vars();
+            for (int i = 1; i < lines.size(); i++) {
+                final int[] v = lines.get(i).vars();
+                working.addConstraint(SketchSolver.EQUAL_LEN, 0.0,
+                        base[0], base[1], base[2], base[3], v[0], v[1], v[2], v[3]);
+            }
+            return true;
+        });
     }
 
     /**
@@ -1895,24 +2229,27 @@ public final class SketchSession {
      * @return 是否至少加上了一条
      */
     public boolean makeConcentric() {
-        if (working == null) {
-            return false;
-        }
-        final List<Sketch.Entity> rounds = new ArrayList<>();
-        for (final Sketch.Entity e : selection) {
-            if (e.kind() == Sketch.EntityKind.CIRCLE || e.kind() == Sketch.EntityKind.ARC) {
-                rounds.add(e);
+        return runAction(() -> {
+            if (working == null) {
+                return false;
             }
-        }
-        if (rounds.size() < 2) {
-            return false;
-        }
-        final int[] base = rounds.get(0).vars();
-        for (int i = 1; i < rounds.size(); i++) {
-            final int[] v = rounds.get(i).vars();
-            working.addConstraint(SketchSolver.COINCIDENT, 0.0, base[0], base[1], v[0], v[1]);
-        }
-        return true;
+            final List<Sketch.Entity> rounds = new ArrayList<>();
+            for (final Sketch.Entity e : selection) {
+                if (e.kind() == Sketch.EntityKind.CIRCLE || e.kind() == Sketch.EntityKind.ARC) {
+                    rounds.add(e);
+                }
+            }
+            if (rounds.size() < 2) {
+                return false;
+            }
+            final int[] base = rounds.get(0).vars();
+            for (int i = 1; i < rounds.size(); i++) {
+                final int[] v = rounds.get(i).vars();
+                working.addConstraint(SketchSolver.COINCIDENT, 0.0,
+                        base[0], base[1], v[0], v[1]);
+            }
+            return true;
+        });
     }
 
     /** 给单个图元加约束；不适用则返回 false。 */
@@ -1941,26 +2278,28 @@ public final class SketchSession {
 
     /** 给**两个选中图元**加「等长」（只有两条线段才有意义）。 */
     public boolean equalLengthSelected(final Sketch.Entity other) {
-        if (selectedEntity == null || working == null
-                || selectedEntity.kind() != Sketch.EntityKind.LINE
-                || other.kind() != Sketch.EntityKind.LINE) {
-            return false;
-        }
-        // ⚠ 自己和自己等长是**平凡约束**（永远成立），加进去只会干扰求解器。
-        // 用"变量集合是否重叠"判断而不是 equals：同一张草图里两个 Entity 记录
-        // 只要下标一样就是同一条线，而它们未必是同一个对象。
-        final int[] a = selectedEntity.vars();
-        final int[] b = other.vars();
-        for (final int x : a) {
-            for (final int y : b) {
-                if (x == y) {
-                    return false;
+        return runAction(() -> {
+            if (selectedEntity == null || working == null
+                    || selectedEntity.kind() != Sketch.EntityKind.LINE
+                    || other.kind() != Sketch.EntityKind.LINE) {
+                return false;
+            }
+            // ⚠ 自己和自己等长是**平凡约束**（永远成立），加进去只会干扰求解器。
+            // 用"变量集合是否重叠"判断而不是 equals：同一张草图里两个 Entity 记录
+            // 只要下标一样就是同一条线，而它们未必是同一个对象。
+            final int[] a = selectedEntity.vars();
+            final int[] b = other.vars();
+            for (final int x : a) {
+                for (final int y : b) {
+                    if (x == y) {
+                        return false;
+                    }
                 }
             }
-        }
-        working.addConstraint(SketchSolver.EQUAL_LEN, 0.0,
-                a[0], a[1], a[2], a[3], b[0], b[1], b[2], b[3]);
-        return true;
+            working.addConstraint(SketchSolver.EQUAL_LEN, 0.0,
+                    a[0], a[1], a[2], a[3], b[0], b[1], b[2], b[3]);
+            return true;
+        });
     }
 
     /** 取消当前工具的进行中状态（Esc）。返回是否真的取消了什么。 */
@@ -1979,22 +2318,287 @@ public final class SketchSession {
      * @return 编辑好的草图；不在编辑状态时返回 null
      */
     public Sketch finish() {
+        cancelDrag();
         final Sketch out = working;
         working = null;
         body = null;
         tool = Tool.SELECT;
         pending.clear();
+        pendingSnap = null;
+        clearSelection();
+        selectedConstraint = -1;
+        createdTextIndex = -1;
+        clearHistory(); // 退出草图：历史不能留到下一次编辑
+        resetArcCaches();
         stage = Stage.IDLE;
         return out;
     }
 
     /** 放弃编辑（不提交）。 */
     public void abort() {
+        cancelDrag();
         working = null;
         body = null;
         tool = Tool.SELECT;
         pending.clear();
+        pendingSnap = null;
+        clearSelection();
+        selectedConstraint = -1;
+        createdTextIndex = -1;
+        clearHistory();
+        resetArcCaches();
         stage = Stage.IDLE;
+    }
+
+    // ------------------------------------------------------------------
+    // 图元拖动（M4）：临时 FIXED + 幽灵
+    // ------------------------------------------------------------------
+
+    /**
+     * 开始拖动一个图元。
+     *
+     * <p>只在 SELECT 工具下、且命中的是普通几何时允许；参考线/辅助线不拖（5A/5D 决策）。
+     * 完全定义（被驱动变量全不自由）直接拒绝 —— 不制造“拖了但没动”的假象。
+     *
+     * @param lineTolerance  线/圆的命中半径（平面 uv）
+     * @param pointTolerance 端点/圆心/控制点的命中半径
+     * @return 是否真的进入拖动状态
+     */
+    public boolean beginDrag(@Nullable final Sketch.Entity entity,
+                             final double grabU, final double grabV,
+                             final double lineTolerance, final double pointTolerance) {
+        if (this.working == null || this.tool != Tool.SELECT || entity == null
+                || !this.working.entities().contains(entity)
+                || this.working.isReference(entity)
+                || this.working.isConstruction(entity)) {
+            return false;
+        }
+        // 5C 未选：多选整体拖动本轮不做；只拖鼠标下那一个
+        if (this.selection.size() > 1) {
+            return false;
+        }
+        final boolean[] free = SketchDof.freeVariablesOf(this.working);
+        final int[] v = entity.vars();
+        final List<Integer> driven = new ArrayList<>();
+        boolean radius = false;
+        int centerU = -1;
+        int centerV = -1;
+        switch (entity.kind()) {
+            case POINT -> addDriven(driven, free, v[0], v[1]);
+            case LINE -> {
+                final double da = Math.hypot(grabU - this.working.variable(v[0]),
+                        grabV - this.working.variable(v[1]));
+                final double db = Math.hypot(grabU - this.working.variable(v[2]),
+                        grabV - this.working.variable(v[3]));
+                if (da <= pointTolerance && da <= db) {
+                    addDriven(driven, free, v[0], v[1]);
+                } else if (db <= pointTolerance) {
+                    addDriven(driven, free, v[2], v[3]);
+                } else {
+                    addDriven(driven, free, v[0], v[1], v[2], v[3]);
+                }
+            }
+            case CIRCLE -> {
+                final double cx = this.working.variable(v[0]);
+                final double cy = this.working.variable(v[1]);
+                final double r = Math.abs(this.working.variable(v[2]));
+                final double d = Math.hypot(grabU - cx, grabV - cy);
+                if (d <= pointTolerance) {
+                    addDriven(driven, free, v[0], v[1]); // 圆心：整体平移
+                } else if (Math.abs(d - r) <= lineTolerance) {
+                    if (free[v[2]]) { // 圆周：改半径
+                        driven.add(v[2]);
+                        radius = true;
+                        centerU = v[0];
+                        centerV = v[1];
+                    }
+                } else if (d < r) {
+                    addDriven(driven, free, v[0], v[1]); // 圆内部：整体平移
+                }
+            }
+            case ARC -> {
+                final double dc = Math.hypot(grabU - this.working.variable(v[0]),
+                        grabV - this.working.variable(v[1]));
+                final double ds = Math.hypot(grabU - this.working.variable(v[2]),
+                        grabV - this.working.variable(v[3]));
+                final double de = Math.hypot(grabU - this.working.variable(v[4]),
+                        grabV - this.working.variable(v[5]));
+                if (dc <= pointTolerance && dc <= Math.min(ds, de)) {
+                    addDriven(driven, free, v[0], v[1]);
+                } else if (ds <= pointTolerance && ds <= de) {
+                    addDriven(driven, free, v[2], v[3]);
+                } else if (de <= pointTolerance) {
+                    addDriven(driven, free, v[4], v[5]);
+                } else {
+                    addDriven(driven, free, v[0], v[1], v[2], v[3], v[4], v[5]);
+                }
+            }
+            case BEZIER -> {
+                final int[] near = nearestBezierControl(v, grabU, grabV, pointTolerance);
+                if (near != null) {
+                    addDriven(driven, free, near[0], near[1]);
+                } else {
+                    addDriven(driven, free, v[0], v[1], v[2], v[3],
+                            v[4], v[5], v[6], v[7]);
+                }
+            }
+            default -> {
+                return false;
+            }
+        }
+        if (driven.isEmpty()) {
+            lastDragDiag = "reject fully-defined kind=" + entity.kind();
+            return false;
+        }
+        this.dragVars = new int[driven.size()];
+        this.dragInitial = new double[driven.size()];
+        for (int i = 0; i < this.dragVars.length; i++) {
+            this.dragVars[i] = driven.get(i);
+            this.dragInitial[i] = this.working.variable(this.dragVars[i]);
+        }
+        this.dragEntity = entity;
+        this.dragRadius = radius;
+        this.dragCenterU = centerU;
+        this.dragCenterV = centerV;
+        this.dragGrabU = grabU;
+        this.dragGrabV = grabV;
+        this.dragLastSuccess = this.working.variables();
+        this.dragMoved = false;
+        this.dragGhost = captureGhost(entity);
+        this.dragAction = beginAction();
+        this.dragActive = this.dragAction != null;
+        lastDragDiag = "begin kind=" + entity.kind() + " vars="
+                + java.util.Arrays.toString(this.dragVars) + " ghost="
+                + (this.dragGhost != null);
+        return this.dragActive;
+    }
+
+    private static void addDriven(final List<Integer> out, final boolean[] free,
+                                  final int... vars) {
+        for (final int var : vars) {
+            if (var >= 0 && var < free.length && free[var]) {
+                out.add(var);
+            }
+        }
+    }
+
+    @Nullable
+    private int[] nearestBezierControl(final int[] v, final double u, final double vv,
+                                       final double tolerance) {
+        final int[][] pairs = {{v[0], v[1]}, {v[2], v[3]}, {v[4], v[5]}, {v[6], v[7]}};
+        int[] best = null;
+        double bestD = tolerance;
+        for (final int[] p : pairs) {
+            final double d = Math.hypot(u - this.working.variable(p[0]),
+                    vv - this.working.variable(p[1]));
+            if (d <= bestD) {
+                bestD = d;
+                best = p;
+            }
+        }
+        return best;
+    }
+
+    private DragGhost captureGhost(final Sketch.Entity entity) {
+        final int[] v = entity.vars();
+        final double[] c = new double[v.length];
+        for (int i = 0; i < v.length; i++) {
+            c[i] = this.working.variable(v[i]);
+        }
+        return new DragGhost(entity.kind(), c, entity.cw());
+    }
+
+    /**
+     * 拖动到指针位置：每条被驱动变量一条临时 FIXED，解完再按结果更新。
+     *
+     * <p>失败（冲突/塌陷）时恢复上一次成功值；临时约束不会写进 {@code constraints}。
+     */
+    public boolean dragTo(final double u, final double v, final SketchSolver solver) {
+        if (!this.dragActive || this.working == null || solver == null) {
+            return false;
+        }
+        final List<Sketch.Constraint> extra = new ArrayList<>();
+        for (int i = 0; i < this.dragVars.length; i++) {
+            final int var = this.dragVars[i];
+            final double target;
+            if (this.dragRadius) {
+                target = Math.hypot(u - this.working.variable(this.dragCenterU),
+                        v - this.working.variable(this.dragCenterV));
+            } else {
+                // 图元的变量按 (x,y) 成对分配；用下标奇偶判断方向
+                target = this.dragInitial[i] + ((var % 2 == 0) ? (u - this.dragGrabU)
+                        : (v - this.dragGrabV));
+            }
+            extra.add(new Sketch.Constraint(SketchSolver.FIXED, new int[] {var}, target));
+        }
+        final SketchSolver.Result result = this.working.solve(solver, extra);
+        if (result.ok()) {
+            this.dragLastSuccess = this.working.variables();
+            for (int i = 0; i < this.dragVars.length; i++) {
+                if (Math.abs(this.working.variable(this.dragVars[i])
+                        - this.dragInitial[i]) > 1.0e-9) {
+                    this.dragMoved = true;
+                    break;
+                }
+            }
+            lastDragDiag = "step ok iters=" + result.iterations();
+            return true;
+        }
+        this.working.setVariables(this.dragLastSuccess);
+        lastDragDiag = "fail unsatisfied=" + result.unsatisfied()
+                + " iters=" + result.iterations();
+        return false;
+    }
+
+    /** 松手：提交为一步撤销；没真的移动则不产生历史。返回是否发生了移动。 */
+    public boolean endDrag() {
+        if (!this.dragActive) {
+            return false;
+        }
+        final boolean moved = this.dragMoved;
+        final Action action = this.dragAction;
+        this.dragActive = false;
+        this.dragAction = null;
+        this.dragEntity = null;
+        this.dragGhost = null;
+        this.dragVars = new int[0];
+        this.dragInitial = new double[0];
+        this.dragLastSuccess = new double[0];
+        this.dragRadius = false;
+        this.dragCenterU = -1;
+        this.dragCenterV = -1;
+        if (action != null) {
+            if (moved) {
+                action.commit();
+            } else {
+                action.rollback();
+            }
+        }
+        lastDragDiag = "end moved=" + moved + " undo=" + undoDiag();
+        return moved;
+    }
+
+    /** Esc/右键：恢复拖动前状态，丢弃这次事务。 */
+    public boolean cancelDrag() {
+        if (!this.dragActive) {
+            return false;
+        }
+        final Action action = this.dragAction;
+        this.dragActive = false;
+        this.dragAction = null;
+        this.dragEntity = null;
+        this.dragGhost = null;
+        this.dragVars = new int[0];
+        this.dragInitial = new double[0];
+        this.dragLastSuccess = new double[0];
+        this.dragRadius = false;
+        this.dragCenterU = -1;
+        this.dragCenterV = -1;
+        if (action != null) {
+            action.rollback();
+        }
+        lastDragDiag = "cancel " + undoDiag();
+        return true;
     }
 
     // ------------------------------------------------------------------
@@ -2007,13 +2611,10 @@ public final class SketchSession {
      * @return 是否刚刚完成了一个图元（完成时 pending 会被清空，方便连续画）
      */
     public boolean click(final double u, final double v) {
-        // ★ item 12：每次"落点/画图"之前记一份快照 ⇒ Ctrl+Z 能逐步回退 ✓
-        if (this.working != null && this.tool() != Tool.SELECT) {
-            pushUndo();
-        }
-        if (stage != Stage.EDITING || working == null) {
-            return false;
-        }
+        return runAction(() -> {
+            if (stage != Stage.EDITING || working == null) {
+                return false;
+            }
         switch (tool) {
             case LINE -> {
                 pending.add(new double[] {u, v});
@@ -2045,7 +2646,6 @@ public final class SketchSession {
                     if (w < 2.0e-2 || h < 2.0e-2) {
                         return true; // 太小：当没画 ✓
                     }
-                    pushUndo();
                     this.working.addText(new Sketch.TextNote(u0, v0, w, h, "文字",
                             0xFFFFFFFF, 1.0, 0.0));
                     final int idx2 = this.working.texts().size() - 1;
@@ -2089,6 +2689,7 @@ public final class SketchSession {
             }
         }
         return false;
+        });
     }
 
     /**
@@ -2125,8 +2726,8 @@ public final class SketchSession {
         //   于是起点和终点被钉到同一点 ⇒ 线段长度 0 ✓ 而上面那道"原始距离"检查
         //   看的是鼠标点之间的距离（>1e-3 ✓）⇒ 拦不住 ✗
         //   ⇒ 这里比较**吸附之后**的关键点身份：同一个就干脆不建 ✓（玩家再点一次即可 ✓）
-        final KeyPoint kpA = pickKeyPoint(ax, ay, 0.15);
-        final KeyPoint kpB = pickKeyPoint(bx, by, 0.15);
+        final KeyPoint kpA = pickKeyPoint(ax, ay, snapTolerance);
+        final KeyPoint kpB = pickKeyPoint(bx, by, snapTolerance);
         // ★ 修实测"零长直线仍高概率出现、且自带一个点约束" ✗
         //   真因：两次点击吸到了**同一个位置**，但 owner 可能是不同图元
         //   （例如 A 的端点与 B 的中点坐标重合 ✓）⇒ 上一条"同 owner"的判断漏掉 ✓
@@ -2159,8 +2760,8 @@ public final class SketchSession {
         //   距离 0 ⇒ 拾到的永远是**它自己** ✗ ⇒ 被"自己和自己重合是退化约束"那道保护
         //   直接 return 掉 ✓ ⇒ 一条约束都落不下来 ✓
         //   ⇒ 修法：**建线之前**先把两端该吸的关键点拾好 ✓，建完线直接用这两个 ✓
-        final KeyPoint kpStart = pickKeyPoint(ax, ay, 0.15);
-        final KeyPoint kpEnd = pickKeyPoint(bx, by, 0.15);
+        final KeyPoint kpStart = pickKeyPoint(ax, ay, snapTolerance);
+        final KeyPoint kpEnd = pickKeyPoint(bx, by, snapTolerance);
         final int constraintsBefore = working.constraints().size();
         final Sketch.Entity line = working.addLine(ax, ay, bx, by);
         final int[] v = line.vars();
@@ -2264,7 +2865,7 @@ public final class SketchSession {
     }
 
     private void constrainAt(final int[] pointVars, final double u, final double v) {
-        final KeyPoint kp = pickKeyPoint(u, v, 0.15);
+        final KeyPoint kp = pickKeyPoint(u, v, snapTolerance);
         // ★ 诊断（"没有钉住"要落到具体一环 ✓）：这次重拾**拾到了什么 / 没拾到** ✓
         //   ⇒ 日志里 `[sketch-line]` 的 `re=` 字段就能直接判断：
         //     re=none ⇒ 吸附半径没覆盖 / 坐标没重合；re=ENDPOINT ⇒ 拾到了但约束没落 ✓
@@ -2311,7 +2912,7 @@ public final class SketchSession {
                 Math.toDegrees(a0), Math.toDegrees(a1), Math.toDegrees(delta), clockwise);
         // ★ 修"圆弧圆心钉不住"同样的坑 ✓：**建弧之前**先把圆心该吸的关键点拾好 ✓
         //   （建完弧再拾 ⇒ 拾到的是弧自己的圆心、距离 0 ⇒ 被退化保护丢掉 ✗）
-        final KeyPoint kpCenter = pickKeyPoint(center[0], center[1], 0.15);
+        final KeyPoint kpCenter = pickKeyPoint(center[0], center[1], snapTolerance);
         final Sketch.Entity arc = working.addArcPoints(center[0], center[1],
                 start[0], start[1], ex, ey, clockwise);
         Sketch.setArcCwCache(clockwise);
@@ -2336,8 +2937,8 @@ public final class SketchSession {
      */
     private void addBezierFromFourPoints(final double[] p0, final double[] c1,
                                          final double[] p3, final double[] c2) {
-        final KeyPoint kp0 = pickKeyPoint(p0[0], p0[1], 0.15);
-        final KeyPoint kp3 = pickKeyPoint(p3[0], p3[1], 0.15);
+        final KeyPoint kp0 = pickKeyPoint(p0[0], p0[1], snapTolerance);
+        final KeyPoint kp3 = pickKeyPoint(p3[0], p3[1], snapTolerance);
         final Sketch.Entity curve = working.addBezier(
                 p0[0], p0[1], c1[0], c1[1], c2[0], c2[1], p3[0], p3[1], bezierHandles);
         final int[] v = curve.vars();

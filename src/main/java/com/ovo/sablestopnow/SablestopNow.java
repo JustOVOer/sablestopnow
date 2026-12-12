@@ -62,6 +62,8 @@ public class SablestopNow {
         // 模组列表里的“配置”按钮 → 本模组的自定义设置界面（仅客户端）
         if (net.neoforged.fml.loading.FMLEnvironment.dist.isClient()) {
             com.ovo.sablestopnow.client.ClientConfigScreens.register(container);
+            // M5：默认关闭；-Dsablestopnow.sketchMcp=true 开启，只绑 127.0.0.1。
+            com.ovo.sablestopnow.client.SketchDebugServer.startIfEnabled();
         }
         // 整组拖拽：每物理子步驱动（跨平台 API，同 Simulated.init() 用法）
         SableEventPlatform.INSTANCE.onPhysicsTick(StaffEnhanceServer::physicsTick);

@@ -151,6 +151,16 @@ public final class SketchSolver implements AutoCloseable {
         };
     }
 
+    /**
+     * 该约束的常量是不是**角度（度）**。
+     *
+     * <p>求解器精度缩放（K）只乘长度类常量；角度乘 K 会改变几何语义。
+     * 必须与 {@link #takesConstant(int)} 配合使用：只有吃常量的才谈单位。
+     */
+    public static boolean isAngleConstant(final int kind) {
+        return kind == ARC_ANGLE || kind == LINES_ANGLE || kind == POINTS_AT_ANGLE;
+    }
+
     /** 这种约束需要几个操作数（变量下标）。与 Rust 侧 {@code operand_count()} 一致。 */
     public static int operandCount(final int kind) {
         // ★★ 必须与 Rust 侧 operand_count() **逐项一致** ✓✓

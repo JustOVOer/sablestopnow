@@ -862,17 +862,19 @@ public final class ModelUi {
                     //   原因：这条关系是**无条件建议**的（哪怕现在并不相切 ✓）
                     //   ⇒ 加上去后求解器无法满足 ⇒ 整张草图标红 ✗
                     //   处理：求解后若不满足就**回滚掉这条约束** ✓ 并提示 ✓
-                    final int before = live.constraints().size();
-                    live.addConstraint(rel.solverKind(), 0.0, rel.vars());
-                    com.ovo.sablestopnow.client.SketchClient.mode().solve();
-                    final var solved = com.ovo.sablestopnow.client.SketchClient.mode().lastSolve();
-                    if (solved == null || !solved.ok()) {
-                        if (live.constraints().size() > before) {
-                            live.removeConstraint(live.constraints().size() - 1);
-                        }
-                        com.ovo.sablestopnow.client.model.ModelMode.prompt("model.dim.unsatisfied");
+                    session.runActionVoid(() -> {
+                        final int before = live.constraints().size();
+                        live.addConstraint(rel.solverKind(), 0.0, rel.vars());
                         com.ovo.sablestopnow.client.SketchClient.mode().solve();
-                    }
+                        final var solved = com.ovo.sablestopnow.client.SketchClient.mode().lastSolve();
+                        if (solved == null || !solved.ok()) {
+                            if (live.constraints().size() > before) {
+                                live.removeConstraint(live.constraints().size() - 1);
+                            }
+                            com.ovo.sablestopnow.client.model.ModelMode.prompt("model.dim.unsatisfied");
+                            com.ovo.sablestopnow.client.SketchClient.mode().solve();
+                        }
+                    });
                     refreshLeftPanel();
                 }));
             }

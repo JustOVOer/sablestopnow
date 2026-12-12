@@ -46,6 +46,20 @@ public final class SketchMode {
     @Nullable
     private String lastSolveError;
 
+    /** 上一次打印过的缩放诊断；只在 K/结果变化时打，避免每帧刷屏。 */
+    private static String lastScaleLogged = "";
+
+    /**
+     * 日志出口：本类刻意不依赖 Minecraft（离线可编译），由客户端注入。
+     * 未注入时静默，不影响离线用例。
+     */
+    @Nullable
+    private static java.util.function.Consumer<String> logSink;
+
+    public static void setLogSink(@Nullable final java.util.function.Consumer<String> sink) {
+        logSink = sink;
+    }
+
     /**
      * 拾取容差（平面内距离，格）。
      *
@@ -54,13 +68,26 @@ public final class SketchMode {
      */
     private double pickTolerance = 0.5;
 
+    /** 点/端点/圆心的拾取容差（平面 uv）；由客户端按 point_pick_radius_px 换算。 */
+    private double pointPickTolerance = 0.5;
+
     /** 设置拾取容差（客户端按相机距离算好传进来）。 */
     public void setPickTolerance(final double value) {
-        this.pickTolerance = Math.max(1.0e-4, value);
+        this.pickTolerance = Math.max(1.0e-6, value);
     }
 
     public double pickTolerance() {
         return pickTolerance;
+    }
+
+    /** 设置点拾取容差；同时把关键点吸附半径写进会话（两者都是“点”语义）。 */
+    public void setPointPickTolerance(final double value) {
+        this.pointPickTolerance = Math.max(1.0e-6, value);
+        this.session.setSnapTolerance(this.pointPickTolerance);
+    }
+
+    public double pointPickTolerance() {
+        return pointPickTolerance;
     }
 
     /** 注入求解器（客户端在进入草图前调用）。 */
@@ -171,7 +198,7 @@ public final class SketchMode {
             previewUv = null;
             return;
         }
-        snapAt = session.pickKeyPoint(uv.x, uv.y, pickTolerance);
+        snapAt = session.pickKeyPoint(uv.x, uv.y, pointPickTolerance);
         if (snapAt == null) {
             // ★ **MC 网格吸附** ✓（用户要求：该面的方块网格"顶点与网格线"都可吸附 ✓）
             //   顺序与 SolidWorks 一致 ✓：先几何吸附（端点/中点/圆心 ✓ 上面已试 ✓）
@@ -202,7 +229,7 @@ public final class SketchMode {
         // 鼠标下的图元：**任何工具**都要高亮，不只是 SELECT。
         // SolidWorks 的手感是"指到哪就亮到哪"，玩家靠高亮确认自己会对齐到哪条线；
         // 只在 SELECT 下高亮的话，画线时完全没有反馈。
-        hoveredEntity = session.pickEntity(uv.x, uv.y, pickTolerance);
+        hoveredEntity = session.pickEntity(uv.x, uv.y, pickTolerance, pointPickTolerance);
         // ★ 用户建议：**将要选到点时，用现有的吸附框提示** ✓
         //   做法：悬停到的图元是点时，把 snapAt 指向它 ⇒ 渲染器那套
         //   "关键点小方框 + 名称提示"立刻复用 ✓ 玩家一眼看出"这次选的是点、不是直线" ✓
@@ -327,6 +354,7 @@ public final class SketchMode {
                 return true;
             }
             case EDITING -> {
+                return session.runAction(() -> {
                 final SketchPlane plane = session.working() == null
                         ? null : session.working().plane();
                 if (plane == null) {
@@ -341,7 +369,8 @@ public final class SketchMode {
                 // SELECT 工具：拾取鼠标下的图元（加约束/标尺寸的目标）。
                 // 其余工具：先吸附到关键点，再交给绘制。
                 if (session.tool() == SketchSession.Tool.SELECT) {
-                    Sketch.Entity hit = session.pickEntity(uv.x, uv.y, pickTolerance);
+                    Sketch.Entity hit = session.pickEntity(uv.x, uv.y,
+                            pickTolerance, pointPickTolerance);
                     // ★ 需求 ③：点在**圆心**附近 ⇒ 自动在圆心放一个点图元并选中它 ✓
                     //   （圆心不是图元 ⇒ 原来点圆心什么也选不到 ✓ 用户实测"点圆心无反应"✗）
                     if (hit == null || hit.kind() != Sketch.EntityKind.POINT) {
@@ -349,7 +378,7 @@ public final class SketchMode {
                         //   在那里生成（或复用）一个**点图元**并选中它 ✓
                         //   原来只处理圆心 ⇒ 直线的端点/中点永远选不到点 ✓ 用户实测"只能选到线"✗
                         final Sketch.Entity keyPt = session.pointEntityAt(
-                                uv.x, uv.y, pickTolerance);
+                                uv.x, uv.y, pointPickTolerance);
                         if (keyPt != null) {
                             hit = keyPt;
                         }
@@ -373,7 +402,7 @@ public final class SketchMode {
                 // ⚠ 画之前先吸附：鼠标落在端点/中点/圆心附近时，落点直接吸到那个点上。
                 // 这是仿 SolidWorks 手感的关键一层 —— 不吸的话，玩家"看起来接上了"的两条线
                 // 实际差零点几格，之后一加约束就散开。
-                final double[] snapped = session.snap(uv.x, uv.y, pickTolerance);
+                final double[] snapped = session.snap(uv.x, uv.y, pointPickTolerance);
                 // ★ 过定义拦截：这一笔会加"吸附即约束"，解完若不可满足，就把**这一笔
                 //   新加的约束**撤掉再解一次（几何留在画出的位置）。
                 //   实测：从固定线段的中点拉一条线、另一端点也落在该线段上，
@@ -397,6 +426,7 @@ public final class SketchMode {
                     }
                 }
                 return true;
+                });
             }
             default -> {
                 return false;
@@ -473,6 +503,13 @@ public final class SketchMode {
         try {
             lastSolve = session.working().solve(solver);
             lastSolveError = null;
+            final String scaleDiag = Sketch.lastScaleDiag;
+            if (!scaleDiag.equals(lastScaleLogged)) {
+                lastScaleLogged = scaleDiag;
+                if (logSink != null) {
+                    logSink.accept("[sketch-scale] " + scaleDiag);
+                }
+            }
         } catch (final RuntimeException e) {
             // 求解器拒绝了输入（变量下标越界、约束程序截断……）：记下来，界面提示，不崩
             lastSolve = null;
@@ -491,11 +528,13 @@ public final class SketchMode {
      * @return 是否成功（没选中、或选中的是点）
      */
     public boolean dimension(final double value) {
-        if (!session.dimensionSelected(value)) {
-            return false;
-        }
-        solve();
-        return true;
+        return session.runAction(() -> {
+            if (!session.dimensionSelected(value)) {
+                return false;
+            }
+            solve();
+            return true;
+        });
     }
 
     /**
@@ -504,11 +543,13 @@ public final class SketchMode {
      * @return 是否成功
      */
     public boolean retypeDimension(final double value) {
-        if (!session.retypeSelectedDimension(value)) {
-            return false;
-        }
-        solve();
-        return true;
+        return session.runAction(() -> {
+            if (!session.retypeSelectedDimension(value)) {
+                return false;
+            }
+            solve();
+            return true;
+        });
     }
 
     /**
@@ -520,20 +561,24 @@ public final class SketchMode {
      * @return 是否加上（约束与图元种类不匹配时返回 false，UI 据此提示）
      */
     public boolean constrain(final int kind) {
-        if (!session.constrainSelected(kind)) {
-            return false;
-        }
-        solve();
-        return true;
+        return session.runAction(() -> {
+            if (!session.constrainSelected(kind)) {
+                return false;
+            }
+            solve();
+            return true;
+        });
     }
 
     /** 给两个图元加「等长」并求解。 */
     public boolean equalLength(final Sketch.Entity other) {
-        if (!session.equalLengthSelected(other)) {
-            return false;
-        }
-        solve();
-        return true;
+        return session.runAction(() -> {
+            if (!session.equalLengthSelected(other)) {
+                return false;
+            }
+            solve();
+            return true;
+        });
     }
 
     /** 鼠标所在位置在草图平面上的落点（预览用）；拿不到返回 null。 */
@@ -550,6 +595,28 @@ public final class SketchMode {
         hoveredEntity = null;
         previewUv = null;
         snapAt = null;
+    }
+
+    // ------------------------------------------------------------------
+    // 图元拖动（M4）
+    // ------------------------------------------------------------------
+
+    /** 开始拖动；线/点容差用当前屏幕固定值。没有求解器时拒绝（否则会出现“有幽灵但不跟手”）。 */
+    public boolean beginDrag(final Sketch.Entity entity, final double u, final double v) {
+        return solver != null && session.beginDrag(entity, u, v, pickTolerance, pointPickTolerance);
+    }
+
+    /** 拖动到指针位置（用当前求解器 + 临时 FIXED）。 */
+    public boolean dragTo(final double u, final double v) {
+        return solver != null && session.dragTo(u, v, solver);
+    }
+
+    public boolean endDrag() {
+        return session.endDrag();
+    }
+
+    public boolean cancelDrag() {
+        return session.cancelDrag();
     }
 
     // ------------------------------------------------------------------

@@ -310,7 +310,7 @@ if (-not (Test-Path $solverSrc) -or -not (Test-Path $harnessSrc)) {
             'SketchPlane.java', 'Sketch.java', 'SketchSession.java', 'SketchDatumPlanes.java', 'ReferenceOutline.java', 'EdgeChains.java', 'TopoRef.java', 'TopoRefs.java', 'TopoStore.java', 'TopoRebuild.java',
             'SketchMode.java', 'SketchProfiles.java', 'Extrude.java', 'Revolve.java',
             'Solid.java', 'SolidMesh.java', 'SolidUv.java', 'SolidAppearance.java',
-            'MeshRepair.java',
+            'MeshRepair.java', 'Screen.java',
             'SolidCollision.java', 'SketchDof.java', 'SketchMeasure.java',
             'ConvexDecomposition.java'
         ) | ForEach-Object { Join-Path $sketchDir $_ }
@@ -359,6 +359,10 @@ if (-not (Test-Path $solverSrc) -or -not (Test-Path $harnessSrc)) {
             Remove-Item -Recurse -Force $modelOut -ErrorAction SilentlyContinue
             New-Item -ItemType Directory -Force -Path $modelOut | Out-Null
             $modelCp = $jomlJar.FullName + ';' + $jnaJar + ';' + $annJar.FullName
+            # Screen.java 是 Solid 的同包类型，但它依赖 Minecraft NBT；离线模型检查
+            # 只多借一个 merged jar 的 NBT 类，不改变检查的语义。
+            $modelMerged = Get-ChildItem (Join-Path $root 'build\moddev\artifacts') -Filter 'neoforge-*-merged.jar' -ErrorAction SilentlyContinue | Select-Object -First 1
+            if ($modelMerged) { $modelCp = $modelCp + ';' + $modelMerged.FullName }
             # model 块最容易"文件没进编译"；只打 15 行会把真正原因截掉（今天就被带偏过一次）⇒ 打 60 行
             & javac -encoding UTF-8 -nowarn -cp $modelCp -d $modelOut @pureSketch $solverSrc (Join-Path $PSScriptRoot 'SketchModelCheck.java') 2>&1 |
                 Select-Object -First 60 | ForEach-Object { Write-Host ('  ' + $_) }

@@ -54,6 +54,7 @@ public class SablestopNowConfig {
         try {
             animations = INSTANCE.uiAnimations.get();
             fontScale = INSTANCE.uiFontScale.get().floatValue();
+            com.ovo.sablestopnow.sketch.Sketch.setSolverScale(INSTANCE.sketchSolverScale.get());
             com.ovo.sablestopnow.client.gui.lib.UiSettings.textShrinkMin = INSTANCE.uiTextShrinkMin.get().floatValue();
 
         } catch (final IllegalStateException ignored) {
@@ -259,6 +260,59 @@ public class SablestopNowConfig {
         }
     }
 
+    // ===== 草图屏幕固定尺寸（M2）：配置未加载时用默认值 =====
+    public static double sketchLineWidthPx() {
+        try { return INSTANCE.sketchLineWidthPx.get(); } catch (IllegalStateException e) { return 1.5; }
+    }
+
+    public static double sketchGridLineWidthPx() {
+        try { return INSTANCE.sketchGridLineWidthPx.get(); } catch (IllegalStateException e) { return 1.0; }
+    }
+
+    public static double sketchPointSizePx() {
+        try { return INSTANCE.sketchPointSizePx.get(); } catch (IllegalStateException e) { return 8.0; }
+    }
+
+    public static double sketchDimensionArrowPx() {
+        try { return INSTANCE.sketchDimensionArrowPx.get(); } catch (IllegalStateException e) { return 8.0; }
+    }
+
+    public static double sketchDimensionOffsetPx() {
+        try { return INSTANCE.sketchDimensionOffsetPx.get(); } catch (IllegalStateException e) { return 24.0; }
+    }
+
+    public static double sketchPickRadiusPx() {
+        try { return INSTANCE.sketchPickRadiusPx.get(); } catch (IllegalStateException e) { return 6.0; }
+    }
+
+    public static double sketchPointPickRadiusPx() {
+        try { return INSTANCE.sketchPointPickRadiusPx.get(); } catch (IllegalStateException e) { return 8.0; }
+    }
+
+    public static double sketchTextHeightPx() {
+        try { return INSTANCE.sketchTextHeightPx.get(); } catch (IllegalStateException e) { return 9.0; }
+    }
+
+    public static double sketchDashOnPx() {
+        try { return INSTANCE.sketchDashOnPx.get(); } catch (IllegalStateException e) { return 7.0; }
+    }
+
+    public static double sketchDashOffPx() {
+        try { return INSTANCE.sketchDashOffPx.get(); } catch (IllegalStateException e) { return 5.0; }
+    }
+
+    public static double sketchInferenceLengthPx() {
+        try { return INSTANCE.sketchInferenceLengthPx.get(); } catch (IllegalStateException e) { return 200.0; }
+    }
+
+    public static double sketchOriginAxisPx() {
+        try { return INSTANCE.sketchOriginAxisPx.get(); } catch (IllegalStateException e) { return 28.0; }
+    }
+
+    public static double sketchSolverScale() {
+        try { return INSTANCE.sketchSolverScale.get(); } catch (IllegalStateException e) { return 1000.0; }
+    }
+
     public static class Config {
         // 移除 enableForceLimiter
         public final ModConfigSpec.DoubleValue forceThreshold;
@@ -309,6 +363,23 @@ public class SablestopNowConfig {
         public final ModConfigSpec.ConfigValue<String> colorPreview;
     /** 文字自动缩字号的下限（0.6~1.0，默认 0.80）—— 见 UiSettings#textShrinkMin。 */
     public final ModConfigSpec.DoubleValue uiTextShrinkMin;
+
+        // ===== 草图屏幕固定尺寸（M2）=====
+        // 全部是**GUI 像素**；渲染时按当前 worldPerPixel 换算成世界格。
+        // 只影响显示/拾取，不改草图存储的几何长度。
+        public final ModConfigSpec.DoubleValue sketchLineWidthPx;
+        public final ModConfigSpec.DoubleValue sketchGridLineWidthPx;
+        public final ModConfigSpec.DoubleValue sketchPointSizePx;
+        public final ModConfigSpec.DoubleValue sketchDimensionArrowPx;
+        public final ModConfigSpec.DoubleValue sketchDimensionOffsetPx;
+        public final ModConfigSpec.DoubleValue sketchPickRadiusPx;
+        public final ModConfigSpec.DoubleValue sketchPointPickRadiusPx;
+        public final ModConfigSpec.DoubleValue sketchTextHeightPx;
+        public final ModConfigSpec.DoubleValue sketchDashOnPx;
+        public final ModConfigSpec.DoubleValue sketchDashOffPx;
+        public final ModConfigSpec.DoubleValue sketchInferenceLengthPx;
+        public final ModConfigSpec.DoubleValue sketchOriginAxisPx;
+        public final ModConfigSpec.DoubleValue sketchSolverScale;
 
         Config(ModConfigSpec.Builder builder) {
             builder.comment("Sable Force Limiter Configuration")
@@ -534,6 +605,66 @@ public class SablestopNowConfig {
                       "草图网格", "Sketch grid");
               colorPreview = colorEntry(builder, "preview", "FFFFD400",
                       "模型操作预览线框", "Feature preview wireframe");
+              builder.pop();
+
+              // ===== 草图屏幕固定尺寸（M2）=====
+              builder.comment("Sketch display sizes in GUI pixels. Zoom changes geometry length only;",
+                              "line widths, point markers, arrows and text stay the same pixel size.",
+                              "草图显示尺寸（GUI 像素）。缩放只改变几何长度；线宽/点标记/箭头/文字屏幕大小不变。")
+                      .push("sketch");
+              sketchLineWidthPx = builder
+                      .comment("Sketch line width in GUI pixels (entities/dimensions/preview/construction).")
+                      .translation("config.sablestopnow.sketch.line_width_px")
+                      .defineInRange("line_width_px", 1.5, 0.5, 6.0);
+              sketchGridLineWidthPx = builder
+                      .comment("Grid line width in GUI pixels.")
+                      .translation("config.sablestopnow.sketch.grid_line_width_px")
+                      .defineInRange("grid_line_width_px", 1.0, 0.5, 4.0);
+              sketchPointSizePx = builder
+                      .comment("Point marker / key-point box size in GUI pixels (total size).")
+                      .translation("config.sablestopnow.sketch.point_size_px")
+                      .defineInRange("point_size_px", 8.0, 2.0, 32.0);
+              sketchDimensionArrowPx = builder
+                      .comment("Dimension arrow length in GUI pixels.")
+                      .translation("config.sablestopnow.sketch.dimension_arrow_px")
+                      .defineInRange("dimension_arrow_px", 8.0, 2.0, 32.0);
+              sketchDimensionOffsetPx = builder
+                      .comment("Default distance from geometry to dimension line, in GUI pixels.")
+                      .translation("config.sablestopnow.sketch.dimension_offset_px")
+                      .defineInRange("dimension_offset_px", 24.0, 4.0, 120.0);
+              sketchPickRadiusPx = builder
+                      .comment("Pick radius for lines/arcs/circles/beziers, in GUI pixels.")
+                      .translation("config.sablestopnow.sketch.pick_radius_px")
+                      .defineInRange("pick_radius_px", 6.0, 2.0, 24.0);
+              sketchPointPickRadiusPx = builder
+                      .comment("Pick radius for points/endpoints/centers, in GUI pixels.")
+                      .translation("config.sablestopnow.sketch.point_pick_radius_px")
+                      .defineInRange("point_pick_radius_px", 8.0, 2.0, 32.0);
+              sketchTextHeightPx = builder
+                      .comment("Sketch text height in GUI pixels (multiplied by each note's scale).")
+                      .translation("config.sablestopnow.sketch.text_height_px")
+                      .defineInRange("text_height_px", 9.0, 4.0, 48.0);
+              sketchDashOnPx = builder
+                      .comment("Dash 'on' length for inference/construction lines, in GUI pixels.")
+                      .translation("config.sablestopnow.sketch.dash_on_px")
+                      .defineInRange("dash_on_px", 7.0, 1.0, 32.0);
+              sketchDashOffPx = builder
+                      .comment("Dash 'off' length for inference/construction lines, in GUI pixels.")
+                      .translation("config.sablestopnow.sketch.dash_off_px")
+                      .defineInRange("dash_off_px", 5.0, 1.0, 32.0);
+              sketchInferenceLengthPx = builder
+                      .comment("Total inference guide length in GUI pixels.")
+                      .translation("config.sablestopnow.sketch.inference_length_px")
+                      .defineInRange("inference_length_px", 200.0, 20.0, 1000.0);
+              sketchOriginAxisPx = builder
+                      .comment("Origin axis length in GUI pixels.")
+                      .translation("config.sablestopnow.sketch.origin_axis_px")
+                      .defineInRange("origin_axis_px", 28.0, 8.0, 120.0);
+              sketchSolverScale = builder
+                      .comment("Solver precision scale K for sketch length variables/constants (1..100000).",
+                              "草图求解器精度缩放 K：小尺寸乘 K 后再解，解完除回来；角度常量不乘。")
+                      .translation("config.sablestopnow.sketch.solver_scale")
+                      .defineInRange("solver_scale", 1000.0, 1.0, 100000.0);
               builder.pop();
 
             builder.pop();

@@ -1,0 +1,11 @@
+{
+  "mcpServers": {
+    "sablestopnow-sketch": {
+      "command": "python",
+      "args": ["tools/sketch_mcp.py"],
+      "env": {
+        "SKETCH_MCP_URL": "http://127.0.0.1:38765"
+      }
+    }
+  }
+}

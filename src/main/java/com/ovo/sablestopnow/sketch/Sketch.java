@@ -337,6 +337,7 @@ public final class Sketch {
         noteCreate("addLineVars", variable(ax), variable(ay), variable(bx), variable(by));
         final Entity e = new Entity(EntityKind.LINE, new int[] {ax, ay, bx, by});
         entities.add(e);
+        revision++; // 结构变了：DOF 缓存必须失效（共享变量的辅助线也是图元）
         return e;
     }
 
@@ -1085,8 +1086,13 @@ public final class Sketch {
      * 所以这两个方法总是一起用，别单独调用。
      */
     public int[] toOps() {
+        return buildOps(this.constraints);
+    }
+
+    /** 把一组约束（正式 + 临时拖动约束）打成求解器程序。 */
+    private int[] buildOps(final List<Constraint> source) {
         final List<Integer> ops = new ArrayList<>();
-        for (final Constraint c : constraints) {
+        for (final Constraint c : source) {
             // ★★ **线线距离在模型层也要自己组合** ✓✓（用户实测："能调、反应正确，但尺寸标红"✗）
             //
             // 之前我只把组合写进了 `SketchSolver.Program.parallelLinesDistance(...)`（那是**构造器**路径 ✗），
@@ -1126,8 +1132,12 @@ public final class Sketch {
 
     /** 约束常量，按约束出现顺序 —— **只为吃常量的约束产出**（见下面的说明）。 */
     public double[] toConsts() {
+        return buildConsts(this.constraints);
+    }
+
+    private double[] buildConsts(final List<Constraint> source) {
         final List<Double> out = new ArrayList<>();
-        for (final Constraint c : constraints) {
+        for (final Constraint c : source) {
             // ⚠⚠ 只对 takesConstant 的约束产出值！
             // 原生侧是按「这个约束吃不吃常量」逐个取的，如果我们给 HORIZONTAL 这类
             // 也塞一个值，后面的常量就会整体错位一格 —— 症状是"解成功了但尺寸不对"。
@@ -1151,19 +1161,61 @@ public final class Sketch {
      * 应该由 UI 提示，而不是炸掉。
      */
     public SketchSolver.Result solve(final SketchSolver solver) {
+        return solve(solver, List.of());
+    }
+
+    /**
+     * 带**临时约束**的求解（拖动用）。
+     *
+     * <p>{@code extra} 只参与本次求解，不写入 {@link #constraints}、不写盘、不进 DOF/撤销快照。
+     * 拖动时每条被驱动变量一条 {@code FIXED}，目标值是抓取点 + 指针位移。
+     */
+    public SketchSolver.Result solve(final SketchSolver solver, final List<Constraint> extra) {
+        final List<Constraint> all = new ArrayList<>(this.constraints);
+        if (extra != null) {
+            all.addAll(extra);
+        }
         final double[] vars = variables();
         // 先存一份：求解是**就地**覆写 vars 的，塌了要能回滚
         this.preSolve = vars.clone();
         final double extentBefore = extent(vars);
-        final SketchSolver.Result result = solver.solve(vars, toOps(), toConsts());
+
+        // ★ 精度缩放（M3）：小特征在绝对残差 1e-8 下相对误差可能很大。
+        //   长度类变量/常量同乘 K，解完再除回来；角度常量绝不乘。
+        //   K 会被 MAX_SCALED / maxAbs 压住，避免二次项溢出。
+        final double maxAbs = maxAbsForScale(vars, all);
+        final double k = chooseScale(maxAbs);
+        lastScaleK = k;
+        final double[] scaledVars = new double[vars.length];
+        for (int i = 0; i < vars.length; i++) {
+            scaledVars[i] = vars[i] * k;
+        }
+        final int[] ops = buildOps(all);
+        final double[] consts = buildConsts(all);
+        final double[] scaledConsts = new double[consts.length];
+        int ci = 0;
+        for (final Constraint c : all) {
+            if (!SketchSolver.takesConstant(c.kind())) {
+                continue;
+            }
+            final double value = consts[ci];
+            scaledConsts[ci] = SketchSolver.isAngleConstant(c.kind()) ? value : value * k;
+            ci++;
+        }
+        final SketchSolver.Result result = solver.solve(scaledVars, ops, scaledConsts);
+        final double[] decoded = new double[vars.length];
+        for (int i = 0; i < decoded.length; i++) {
+            decoded[i] = scaledVars[i] / k;
+        }
         // ★ FIXED 的实际值必须精确落地：求解器收敛容差约 1e-3，
         //   会把“网格吸附到整数”的坐标留成 1.0009 这类值。固定约束是硬约束，
         //   求解后再把对应变量写回常量，保证网格线/固定点真的在整数上。
-        for (final Constraint c : constraints) {
+        //   ⚠ 这里写的是**未缩放**的 c.value()（INV-06）。
+        for (final Constraint c : all) {
             if (c.kind() == SketchSolver.FIXED && c.operands().length >= 1) {
                 final int v = c.operands()[0];
-                if (v >= 0 && v < vars.length) {
-                    vars[v] = c.value();
+                if (v >= 0 && v < decoded.length) {
+                    decoded[v] = c.value();
                 }
             }
         }
@@ -1171,22 +1223,22 @@ public final class Sketch {
         //   轮廓焊接容差也正好是 1e-3 ⇒ 会出现“看着闭合、拉伸却说没有闭合轮廓”。
         //   多跑几遍以处理共享端点的约束链。
         for (int pass = 0; pass < 4; pass++) {
-            for (final Constraint c : constraints) {
+            for (final Constraint c : all) {
                 if (c.kind() != SketchSolver.COINCIDENT || c.operands().length < 4) {
                     continue;
                 }
                 final int[] o = c.operands();
                 if (o[0] < 0 || o[1] < 0 || o[2] < 0 || o[3] < 0
-                        || o[0] >= vars.length || o[1] >= vars.length
-                        || o[2] >= vars.length || o[3] >= vars.length) {
+                        || o[0] >= decoded.length || o[1] >= decoded.length
+                        || o[2] >= decoded.length || o[3] >= decoded.length) {
                     continue;
                 }
-                final double u = (vars[o[0]] + vars[o[2]]) * 0.5;
-                final double v = (vars[o[1]] + vars[o[3]]) * 0.5;
-                vars[o[0]] = u;
-                vars[o[1]] = v;
-                vars[o[2]] = u;
-                vars[o[3]] = v;
+                final double u = (decoded[o[0]] + decoded[o[2]]) * 0.5;
+                final double v = (decoded[o[1]] + decoded[o[3]]) * 0.5;
+                decoded[o[0]] = u;
+                decoded[o[1]] = v;
+                decoded[o[2]] = u;
+                decoded[o[3]] = v;
             }
         }
         // ⚠ 不许解塌。
@@ -1199,7 +1251,10 @@ public final class Sketch {
         // 这里的守卫很朴素：如果解出来的图形**范围缩水到几乎为零**，而解之前是有范围的，
         // 那就判定为退化解，**保留原几何**并把结果标成不满足。
         // 宁可让玩家看到"约束没生效"，也不要让图形凭空塌掉。
-        final double extentAfter = extent(vars);
+        final double extentAfter = extent(decoded);
+        lastScaleDiag = String.format(java.util.Locale.ROOT,
+                "K=%.3f maxAbs=%.3e scaledMax=%.3e satisfied=%s iters=%d",
+                k, maxAbs, maxAbs * k, result.satisfied(), result.iterations());
         if (extentBefore > 1.0e-6 && extentAfter < extentBefore * 1.0e-3) {
             setVariables(this.preSolve);
             return new SketchSolver.Result(false, result.converged(), result.iterations(),
@@ -1208,54 +1263,50 @@ public final class Sketch {
         // ★★ 修实测"0 长直线 / 弧半径错乱 / 贝塞尔被压成直线"的**共同根因** ✓✓
         //   上面那道守卫只看**整张草图的范围** ⇒ 单独**一个图元**塌成 0 时它抓不到 ✗
         //   （整张草图还有别的几何 ⇒ 范围几乎不变 ✓）
-        //   ⇒ 这里按**图元**判：解完后"退化图元"变多了 ⇒ 判定为退化解 ⇒ 回滚 ✓
-        //     宁可让玩家看到"约束没生效"，也不要让某条线/某段弧凭空塌掉 ✓
-        final int degenAfter = degenerateCount(vars);
-        final int degenBefore = degenerateCount(this.preSolve);
-        if (degenAfter > degenBefore) {
+        //   ⇒ 这里按**图元**判：解完后相对自己解前缩水到 1e-3 以下 ⇒ 退化解 ⇒ 回滚 ✓
+        //   ⚠ 不能再用固定 1e-3 绝对阈值：小尺寸草图（0.001 格）本来就只有 1e-3，
+        //     那会把正常的小特征全判成退化（M3 小尺寸用例实测：K=1000 也被回滚）。
+        final int collapsed = collapsedEntityCount(this.preSolve, decoded);
+        if (collapsed > 0) {
             setVariables(this.preSolve);
             return new SketchSolver.Result(false, result.converged(), result.iterations(),
                     Math.max(1, result.unsatisfied()), this.preSolve);
         }
-        setVariables(vars);
-        return result;
+        setVariables(decoded);
+        return new SketchSolver.Result(result.satisfied(), result.converged(),
+                result.iterations(), result.unsatisfied(), decoded);
     }
 
     /**
-     * 退化图元的个数 ✓（长度/半径/端点距近乎为 0 的线、弧、贝塞尔）。
-     *
-     * <p>用来在求解后判断"有没有某个图元被解塌了" ✓ —— 这是用户实测三类问题
-     * （0 长直线 / 弧半径与圆心角错乱 / 贝塞尔变直线）的**共同根因** ✓
+     * 一个图元的“尺寸”：线/弧的起终点距、贝塞尔的端点距；其它图元返回 -1。
      */
-    private int degenerateCount(final double[] vars) {
-        final double eps = 1.0e-3;
+    private static double entityLength(final double[] vars, final Entity e) {
+        final int[] v = e.vars();
+        return switch (e.kind()) {
+            case LINE -> v.length >= 4
+                    ? Math.hypot(vars[v[2]] - vars[v[0]], vars[v[3]] - vars[v[1]]) : -1.0;
+            case ARC -> v.length >= 6
+                    ? Math.hypot(vars[v[2]] - vars[v[0]], vars[v[3]] - vars[v[1]]) : -1.0;
+            case BEZIER -> v.length >= 8
+                    ? Math.hypot(vars[v[6]] - vars[v[0]], vars[v[7]] - vars[v[1]]) : -1.0;
+            default -> -1.0;
+        };
+    }
+
+    /**
+     * 解前有长度、解后相对自己缩水到千分之一以下的图元数。
+     *
+     * <p>用来判断"有没有某个图元被解塌了"。必须用**相对自身**的比例，不能用固定
+     * 1e-3 绝对阈值：0.001 格的小特征本来就是 1e-3，固定阈值会把它误判成退化，
+     * 导致 K 缩放后的正确解被回滚。
+     */
+    private int collapsedEntityCount(final double[] before, final double[] after) {
         int count = 0;
         for (final Entity e : entities) {
-            final int[] v = e.vars();
-            switch (e.kind()) {
-                case LINE -> {
-                    if (v.length >= 4
-                            && Math.hypot(vars[v[2]] - vars[v[0]],
-                            vars[v[3]] - vars[v[1]]) < eps) {
-                        count++;
-                    }
-                }
-                case ARC -> {
-                    if (v.length >= 6
-                            && Math.hypot(vars[v[2]] - vars[v[0]],
-                            vars[v[3]] - vars[v[1]]) < eps) {
-                        count++;
-                    }
-                }
-                case BEZIER -> {
-                    if (v.length >= 8
-                            && Math.hypot(vars[v[6]] - vars[v[0]],
-                            vars[v[7]] - vars[v[1]]) < eps) {
-                        count++;
-                    }
-                }
-                default -> {
-                }
+            final double a = entityLength(before, e);
+            final double b = entityLength(after, e);
+            if (a > 1.0e-9 && b >= 0.0 && b < a * 1.0e-3) {
+                count++;
             }
         }
         return count;
@@ -1378,6 +1429,71 @@ public final class Sketch {
 
     /** 解之前保存的一份变量（解塌时回滚用）。 */
     private double[] preSolve = new double[0];
+
+    /**
+     * 求解器精度缩放的上限（默认 1000，可配置）。
+     *
+     * <p>小特征（0.001 格级）在绝对残差 1e-8 下相对误差可能很大；把长度类变量/常量
+     * 同乘 K 后再解，等于把绝对容差收紧到 1e-8/K。角度常量不能乘。
+     */
+    private static double solverScale = 1000.0;
+
+    /** 缩放后允许的最大绝对值；二次项 1e200 仍远小于 double 上限。 */
+    private static final double MAX_SCALED = 1.0e100;
+
+    /** 最近一次求解用的 K（诊断/测试用）。 */
+    private static double lastScaleK = 1.0;
+
+    /** 最近一次缩放的完整诊断串（由客户端打 [sketch-scale] 日志）。 */
+    public static String lastScaleDiag = "K=1 (not solved yet)";
+
+    public static double solverScale() {
+        return solverScale;
+    }
+
+    /** 设置 K；非法值回落到 1000。范围与文档一致：1..100000。 */
+    public static void setSolverScale(final double value) {
+        solverScale = (!Double.isFinite(value) || value < 1.0 || value > 100000.0)
+                ? 1000.0 : value;
+    }
+
+    public static double lastScaleK() {
+        return lastScaleK;
+    }
+
+    /** 收集变量与**长度类常量**的最大绝对值；含非有限值时返回 NaN。 */
+    private double maxAbsForScale(final double[] vars, final List<Constraint> source) {
+        double max = 0.0;
+        for (final double v : vars) {
+            if (!Double.isFinite(v)) {
+                return Double.NaN;
+            }
+            max = Math.max(max, Math.abs(v));
+        }
+        for (final Constraint c : source) {
+            if (!SketchSolver.takesConstant(c.kind())
+                    || SketchSolver.isAngleConstant(c.kind())) {
+                continue;
+            }
+            if (!Double.isFinite(c.value())) {
+                return Double.NaN;
+            }
+            max = Math.max(max, Math.abs(c.value()));
+        }
+        return max;
+    }
+
+    private static double chooseScale(final double maxAbs) {
+        if (!Double.isFinite(maxAbs)) {
+            return 1.0;
+        }
+        if (maxAbs == 0.0) {
+            return solverScale;
+        }
+        final double fit = MAX_SCALED / maxAbs;
+        final double k = Math.min(solverScale, fit);
+        return k < 1.0 ? 1.0 : k;
+    }
 
     /** 变量数组的"范围"：包围盒对角线长度。用来判断有没有解塌。 */
     private static double extent(final double[] vars) {

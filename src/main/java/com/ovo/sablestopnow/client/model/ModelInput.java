@@ -105,6 +105,7 @@ public final class ModelInput {
         tickModelDrag(window, mc, dx, dy);
         tickSketchRightClick(window, mc);
         tickDimLabelDrag(window, mc);
+        tickSketchEntityDrag(window, mc);
     }
 
     /** 正在拖动的尺寸标签（约束下标 ✓ -1 = 没在拖 ✓）。 */
@@ -141,6 +142,55 @@ public final class ModelInput {
 
     /** 右键是否按着（用来取**上升沿** ⇒ 按住不会连发 ✓）。 */
     private static boolean sketchRightDown;
+
+    /**
+     * 草图图元拖动（M4）：按下后先当“选择”，移动超过 3px 才启动拖动。
+     *
+     * <p>拖动开始后每帧把指针 uv 交给模型层；模型层用临时 FIXED 求解，
+     * 正式约束表不变。松手提交为一步撤销，没动则不产生历史。
+     */
+    private static void tickSketchEntityDrag(final long window, final Minecraft mc) {
+        if (!com.ovo.sablestopnow.client.SketchClient.active() || mc.screen != null) {
+            if (com.ovo.sablestopnow.client.SketchClient.isDraggingEntity()
+                    || com.ovo.sablestopnow.client.SketchClient.hasDragCandidate()) {
+                com.ovo.sablestopnow.client.SketchClient.dragCancel();
+            }
+            return;
+        }
+        final boolean left = GLFW.glfwGetMouseButton(window, GLFW.GLFW_MOUSE_BUTTON_LEFT)
+                == GLFW.GLFW_PRESS;
+        if (!com.ovo.sablestopnow.client.SketchClient.isDraggingEntity()) {
+            if (!com.ovo.sablestopnow.client.SketchClient.hasDragCandidate()) {
+                return;
+            }
+            if (!left) {
+                com.ovo.sablestopnow.client.SketchClient.clearDragCandidate();
+                return;
+            }
+            final double mx = mc.mouseHandler.xpos();
+            final double my = mc.mouseHandler.ypos();
+            if (Math.hypot(mx - com.ovo.sablestopnow.client.SketchClient.dragStartScreenX(),
+                    my - com.ovo.sablestopnow.client.SketchClient.dragStartScreenY()) >= 3.0) {
+                com.ovo.sablestopnow.client.SketchClient.dragBegin();
+            }
+            return;
+        }
+        if (!left) {
+            com.ovo.sablestopnow.client.SketchClient.dragEnd();
+            return;
+        }
+        // 右键 = 取消，恢复到拖动前
+        if (GLFW.glfwGetMouseButton(window, GLFW.GLFW_MOUSE_BUTTON_RIGHT) == GLFW.GLFW_PRESS) {
+            com.ovo.sablestopnow.client.SketchClient.dragCancel();
+            return;
+        }
+        final double[] uv = com.ovo.sablestopnow.client.SketchClient.cursorUv();
+        if (uv != null) {
+            com.ovo.sablestopnow.client.SketchClient.dragMove(uv[0], uv[1]);
+        }
+    }
+
+
 
     /**
      * 草图里的**右键**：循环锁定智能尺寸的对齐方式 ✓（上升沿触发 ✓）。
@@ -243,17 +293,23 @@ public final class ModelInput {
      * <p>用"上升沿"触发（按住不会连发）✓；只在草图编辑中生效 ✓。
      */
     private static void tickSketchHotkeys(final long window) {
+        if (!com.ovo.sablestopnow.client.SketchClient.active()) {
+            // 出草图时清掉边沿，避免下次进来把“上次按着”当成新的一次按下
+            lastUndoDown = false;
+            lastRedoDown = false;
+            return;
+        }
         final boolean ctrl = isDown(window, GLFW.GLFW_KEY_LEFT_CONTROL, GLFW.GLFW_KEY_RIGHT_CONTROL);
         final boolean shift = isDown(window, GLFW.GLFW_KEY_LEFT_SHIFT, GLFW.GLFW_KEY_RIGHT_SHIFT);
         final boolean z = GLFW.glfwGetKey(window, GLFW.GLFW_KEY_Z) == GLFW.GLFW_PRESS;
         final boolean y = GLFW.glfwGetKey(window, GLFW.GLFW_KEY_Y) == GLFW.GLFW_PRESS;
         final boolean undoPressed = ctrl && z && !shift;
         final boolean redoPressed = ctrl && (y || (z && shift));
-        if (undoPressed && !lastUndoDown && com.ovo.sablestopnow.client.SketchClient.active()) {
-            com.ovo.sablestopnow.client.SketchClient.undo();
+        if (undoPressed && !lastUndoDown) {
+            com.ovo.sablestopnow.client.SketchClient.undoOnce();
         }
-        if (redoPressed && !lastRedoDown && com.ovo.sablestopnow.client.SketchClient.active()) {
-            com.ovo.sablestopnow.client.SketchClient.redo();
+        if (redoPressed && !lastRedoDown) {
+            com.ovo.sablestopnow.client.SketchClient.redoOnce();
         }
         lastUndoDown = undoPressed;
         lastRedoDown = redoPressed;
@@ -579,6 +635,25 @@ public final class ModelInput {
         if (mc.screen != null || ModelUi.focusedTextField()) {
             return false;
         }
+        // ★ 草图撤销/重做的**事件路径**：轮询仍然保留（两条路互为主备），
+        //   但两条路都必须经过 SketchClient.undoOnce/redoOnce 的 100ms 去重，
+        //   否则一次按键会撤两步。输入框聚焦时上面已经 return，不会抢文本框的 Ctrl+Z。
+        if (com.ovo.sablestopnow.client.SketchClient.active()
+                && (keyCode == GLFW.GLFW_KEY_Z || keyCode == GLFW.GLFW_KEY_Y)
+                && net.minecraft.client.gui.screens.Screen.hasControlDown()) {
+            final boolean shift = net.minecraft.client.gui.screens.Screen.hasShiftDown();
+            if (keyCode == GLFW.GLFW_KEY_Y || shift) {
+                com.ovo.sablestopnow.client.SketchClient.redoOnce();
+            } else {
+                com.ovo.sablestopnow.client.SketchClient.undoOnce();
+            }
+            return true;
+        }
+        if (keyCode == GLFW.GLFW_KEY_ESCAPE
+                && com.ovo.sablestopnow.client.SketchClient.isDraggingEntity()) {
+            com.ovo.sablestopnow.client.SketchClient.dragCancel();
+            return true;
+        }
         switch (keyCode) {
             case GLFW.GLFW_KEY_SPACE -> {
                 ModelUi.openViewPopup();
@@ -784,6 +859,13 @@ public final class ModelInput {
                         "[perf] sketchClick={}ms", clickMs);
             }
             if (sketchClicked) {
+                // 选择语义已经完成；登记拖动候选，真正拖动要等移动 >3px。
+                if (com.ovo.sablestopnow.client.SketchClient.editing()
+                        && com.ovo.sablestopnow.client.SketchClient.mode().session() != null
+                        && com.ovo.sablestopnow.client.SketchClient.mode().session().tool()
+                                == com.ovo.sablestopnow.sketch.SketchSession.Tool.SELECT) {
+                    com.ovo.sablestopnow.client.SketchClient.beginDragCandidate(mc);
+                }
                 // 选中基准面之后必须重建左栏：状态已从「选面」变成「编辑中」，
                 // 不刷新的话左栏还停在"点击一个基准面开始画草图"（实测反馈过）。
                 ModelUi.refreshLeftPanel();

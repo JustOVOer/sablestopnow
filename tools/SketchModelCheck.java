@@ -323,6 +323,104 @@ public final class SketchModelCheck {
                 + s.usedVariables().length + "）");
     }
 
+    /**
+     * M1：事务式撤销 —— 3 步上限、no-op 不清 redo、换草图清栈、撤销后选择集不悬空。
+     *
+     * <p>这些断言是离线能抓到的主要回归点：以前 {@code click()} 每落一个点就 push 一次，
+     * 画一条线会占掉两步；{@code pushUndo()} 又无条件清空 redo，撤销后点一下空白就丢重做。
+     */
+    private static void undoTransactions() {
+        final com.ovo.sablestopnow.sketch.SketchPlane plane =
+                com.ovo.sablestopnow.sketch.SketchPlane.base(
+                        com.ovo.sablestopnow.sketch.SketchPlane.Base.FRONT,
+                        new org.joml.Vector3d(0, 0, 0));
+        final com.ovo.sablestopnow.sketch.SketchSession session =
+                new com.ovo.sablestopnow.sketch.SketchSession();
+        final com.ovo.sablestopnow.sketch.Sketch sketch =
+                new com.ovo.sablestopnow.sketch.Sketch(java.util.UUID.randomUUID(),
+                        java.util.UUID.randomUUID(), "undo-tx", plane);
+        session.edit(sketch);
+        session.setTool(com.ovo.sablestopnow.sketch.SketchSession.Tool.LINE);
+
+        session.click(1.0, 1.0);
+        session.click(2.0, 1.0);
+        check(sketch.entities().size() == 1, "undo-tx: 画一条线后 1 个图元");
+        check(session.undoDepth() == 1,
+                "undo-tx: 一次画线只占一步（实际 " + session.undoDepth() + "）");
+
+        check(session.undo(), "undo-tx: 可以撤销");
+        check(sketch.entities().isEmpty(),
+                "undo-tx: 撤销后图元清空（实际 " + sketch.entities().size() + "）");
+        check(session.redoDepth() == 1, "undo-tx: 撤销后 redo=1");
+        check(session.redo(), "undo-tx: 可以重做");
+        check(sketch.entities().size() == 1, "undo-tx: 重做恢复图元");
+
+        // no-op：撤销后做一次“没改任何数据”的操作，redo 必须还在
+        check(session.undo(), "undo-tx: 第二次撤销");
+        final boolean noop = session.dimensionWith(0, 1.0, null);
+        check(!noop, "undo-tx: 非法 dimensionWith 返回 false");
+        check(session.redo(), "undo-tx: no-op 之后 redo 仍然可用");
+        check(sketch.entities().size() == 1, "undo-tx: no-op 后重做成功");
+
+        // 3 步上限：画 4 条线，只保留最近 3 个“操作前”状态
+        final com.ovo.sablestopnow.sketch.Sketch cap =
+                new com.ovo.sablestopnow.sketch.Sketch(java.util.UUID.randomUUID(),
+                        java.util.UUID.randomUUID(), "undo-cap", plane);
+        session.edit(cap);
+        session.setTool(com.ovo.sablestopnow.sketch.SketchSession.Tool.LINE);
+        for (int i = 0; i < 4; i++) {
+            session.click(i, 0.0);
+            session.click(i + 1, 0.0);
+        }
+        check(cap.entities().size() == 4, "undo-tx: 4 条线（实际 " + cap.entities().size() + "）");
+        check(session.undoDepth() == 3,
+                "undo-tx: 撤销栈最多 3（实际 " + session.undoDepth() + "）");
+        check(session.undo() && session.undo() && session.undo(), "undo-tx: 连续撤销 3 次");
+        check(cap.entities().size() == 1,
+                "undo-tx: 第 4 步丢最旧，撤 3 次后剩第 1 条（实际 "
+                        + cap.entities().size() + "）");
+        check(!session.undo(), "undo-tx: 第 4 次撤销返回 false");
+
+        // 删除后撤销：选择集不能继续指向已删除/已恢复的旧对象
+        final com.ovo.sablestopnow.sketch.Sketch del =
+                new com.ovo.sablestopnow.sketch.Sketch(java.util.UUID.randomUUID(),
+                        java.util.UUID.randomUUID(), "undo-del", plane);
+        session.edit(del);
+        session.setTool(com.ovo.sablestopnow.sketch.SketchSession.Tool.LINE);
+        session.click(5.0, 5.0);
+        session.click(6.0, 5.0);
+        final com.ovo.sablestopnow.sketch.Sketch.Entity line = del.entities().get(0);
+        session.selectEntity(line);
+        check(session.deleteSelectedEntities(), "undo-tx: 删除选中图元");
+        check(del.entities().isEmpty(), "undo-tx: 删除后为空");
+        check(session.undo(), "undo-tx: 删除可撤销");
+        check(del.entities().size() == 1, "undo-tx: 撤销删除恢复图元");
+        check(session.selection().isEmpty(), "undo-tx: 撤销后选择集为空");
+        check(session.selectedEntity() == null, "undo-tx: 撤销后 selectedEntity 为空");
+
+        // 换草图：历史必须清空，绝不能撤回上一张
+        final com.ovo.sablestopnow.sketch.Sketch other =
+                new com.ovo.sablestopnow.sketch.Sketch(java.util.UUID.randomUUID(),
+                        java.util.UUID.randomUUID(), "undo-other", plane);
+        session.edit(other);
+        check(session.undoDepth() == 0, "undo-tx: 换草图后 undo=0");
+        check(!session.undo(), "undo-tx: 换草图后不能撤销上一张");
+
+        // 约束操作也进历史
+        final com.ovo.sablestopnow.sketch.Sketch con =
+                new com.ovo.sablestopnow.sketch.Sketch(java.util.UUID.randomUUID(),
+                        java.util.UUID.randomUUID(), "undo-con", plane);
+        session.edit(con);
+        final com.ovo.sablestopnow.sketch.Sketch.Entity l1 = con.addLine(0, 0, 1, 0);
+        final com.ovo.sablestopnow.sketch.Sketch.Entity l2 = con.addLine(0, 1, 1, 1);
+        session.selectEntity(l1);
+        session.toggleEntity(l2);
+        check(session.makeEqual(), "undo-tx: 加等长约束");
+        check(con.constraints().size() == 1, "undo-tx: 约束数 1");
+        check(session.undo(), "undo-tx: 约束可撤销");
+        check(con.constraints().isEmpty(), "undo-tx: 撤销后约束清空");
+    }
+
     /** item 4：特征顺序/依赖校验 ✓ */
     private static void featureOrder() {
         final java.util.UUID body = java.util.UUID.randomUUID();
@@ -1726,6 +1824,7 @@ public final class SketchModelCheck {
         filletCsg();
         featureOrder();
         undoSnapshot();
+        undoTransactions();
         revolveEdges();
         referenceNotInDof();
         featuresFromMesh();
@@ -1809,6 +1908,8 @@ public final class SketchModelCheck {
 
         if (args.length >= 1) {
             endToEndSolve(args[0]);
+            solverScalePrecision(args[0]);
+            dragTemporaryConstraints(args[0]);
         } else {
             System.out.println("  (未给原生库路径，跳过端到端求解)");
         }
@@ -7999,6 +8100,128 @@ public final class SketchModelCheck {
         s.beginPlaneChoice(java.util.UUID.randomUUID());
         s.choosePlane(SketchPlane.base(SketchPlane.Base.FRONT, new Vector3d()), "Sketch1");
         return s;
+    }
+
+    /**
+     * M4：拖动事务 + 临时 FIXED。
+     *
+     * <p>断言：临时约束不进 constraints；拖动一次只占一步撤销；完全定义拒绝拖动；
+     * 幽灵在开始/结束的生命周期正确。
+     */
+    private static void dragTemporaryConstraints(final String nativeLib) {
+        final SketchSolver solver = SketchSolver.load(Path.of(nativeLib));
+        final Sketch s = new Sketch(java.util.UUID.randomUUID(), java.util.UUID.randomUUID(),
+                "drag", SketchPlane.base(SketchPlane.Base.FRONT, new Vector3d()));
+        final Sketch.Entity line = s.addLine(2.0, 1.0, 3.0, 1.0);
+        final int[] v = line.vars();
+        final com.ovo.sablestopnow.sketch.SketchSession session =
+                new com.ovo.sablestopnow.sketch.SketchSession();
+        session.edit(s);
+        session.selectEntity(line);
+        check(session.beginDrag(line, 2.5, 1.0, 0.1, 0.1),
+                "drag: 选中线身后可以开始拖动");
+        check(session.dragGhost() != null, "drag: 开始时有幽灵数据");
+        check(s.constraints().isEmpty(), "drag: 临时约束没有写进 constraints");
+        check(session.dragTo(3.0, 1.2, solver), "drag: 拖动求解成功");
+        check(construe(s.variable(v[0]), 2.5) && construe(s.variable(v[1]), 1.2),
+                "drag: 线整体平移 (0.5,0.2)（实际 "
+                        + s.variable(v[0]) + "," + s.variable(v[1]) + "）");
+        check(s.constraints().isEmpty(), "drag: 解完临时约束仍不在 constraints");
+        check(session.endDrag(), "drag: 松手报告发生了移动");
+        check(session.dragGhost() == null, "drag: 松手后幽灵清空");
+        check(session.undoDepth() == 1, "drag: 一次拖动只占一步撤销");
+        check(session.undo(), "drag: 拖动可撤销");
+        check(construe(s.variable(v[0]), 2.0) && construe(s.variable(v[1]), 1.0),
+                "drag: 撤销恢复到拖动前");
+
+        // 完全定义：四个变量都 FIXED ⇒ 拒绝拖动
+        final Sketch fixed = new Sketch(java.util.UUID.randomUUID(), java.util.UUID.randomUUID(),
+                "drag-fixed", SketchPlane.base(SketchPlane.Base.FRONT, new Vector3d()));
+        final Sketch.Entity fixedLine = fixed.addLine(0.0, 0.0, 2.0, 0.0);
+        final int[] fv = fixedLine.vars();
+        for (final int var : fv) {
+            fixed.addConstraint(SketchSolver.FIXED, fixed.variable(var), var);
+        }
+        session.edit(fixed);
+        session.selectEntity(fixedLine);
+        check(!session.beginDrag(fixedLine, 1.0, 0.0, 0.1, 0.1),
+                "drag: 完全定义图元拒绝拖动");
+        check(session.dragGhost() == null, "drag: 拒绝时不产生幽灵");
+    }
+
+    private static boolean construe(final double a, final double b) {
+        return Math.abs(a - b) <= 1.0e-8;
+    }
+
+    /**
+     * M3：求解器精度缩放 K。
+     *
+     * <p>断言三件事：小尺寸残差随 K 改善；角度常量不被乘；超大坐标把 K 压回 1。
+     */
+    private static void solverScalePrecision(final String nativeLib) {
+        final SketchSolver solver = SketchSolver.load(Path.of(nativeLib));
+
+        check(SketchSolver.isAngleConstant(SketchSolver.ARC_ANGLE),
+                "scale: ARC_ANGLE 是角度常量");
+        check(SketchSolver.isAngleConstant(SketchSolver.LINES_ANGLE),
+                "scale: LINES_ANGLE 是角度常量");
+        check(SketchSolver.isAngleConstant(SketchSolver.POINTS_AT_ANGLE),
+                "scale: POINTS_AT_ANGLE 是角度常量");
+        check(!SketchSolver.isAngleConstant(SketchSolver.DISTANCE),
+                "scale: DISTANCE 不是角度常量");
+
+        final double err1 = smallDistanceError(solver, 1.0);
+        final double err1000 = smallDistanceError(solver, 1000.0);
+        check(err1000 <= err1 + 1.0e-15,
+                "scale: K=1000 的小尺寸残差不劣于 K=1（K1=" + err1
+                        + " K1000=" + err1000 + "）");
+        check(err1000 < 1.0e-9,
+                "scale: 0.0005 尺寸残差 < 1e-9（实际 " + err1000 + "）");
+
+        // 角度常量若被误乘，1e99 会把 K 压到 1；它不该参与 maxAbs。
+        final Sketch angle = new Sketch(java.util.UUID.randomUUID(),
+                java.util.UUID.randomUUID(), "scale-angle",
+                SketchPlane.base(SketchPlane.Base.FRONT, new Vector3d()));
+        final Sketch.Entity a1 = angle.addLine(0, 0, 1, 0);
+        final Sketch.Entity a2 = angle.addLine(0, 0, 1, 1);
+        final int[] av1 = a1.vars();
+        final int[] av2 = a2.vars();
+        angle.addConstraint(SketchSolver.LINES_ANGLE, 1.0e99,
+                av1[0], av1[1], av1[2], av1[3], av2[0], av2[1], av2[2], av2[3]);
+        Sketch.setSolverScale(1000.0);
+        angle.solve(solver);
+        check(Sketch.lastScaleK() == 1000.0,
+                "scale: 角度常量不参与 K（实际 K=" + Sketch.lastScaleK() + "）");
+
+        // 超大坐标：1e150 必须把 K 压到 1，且不能出现 Infinity/NaN 写入。
+        final Sketch huge = new Sketch(java.util.UUID.randomUUID(),
+                java.util.UUID.randomUUID(), "scale-huge",
+                SketchPlane.base(SketchPlane.Base.FRONT, new Vector3d()));
+        huge.addPoint(1.0e150, 0.0);
+        huge.solve(solver);
+        check(Sketch.lastScaleK() == 1.0,
+                "scale: 超大坐标 K 回落到 1（实际 K=" + Sketch.lastScaleK() + "）");
+        boolean finite = true;
+        for (final double v : huge.variables()) {
+            if (!Double.isFinite(v)) {
+                finite = false;
+            }
+        }
+        check(finite, "scale: 超大坐标求解后变量仍有限");
+
+        Sketch.setSolverScale(1000.0); // 复位，避免影响后续用例
+    }
+
+    /** 用指定 K 解一条 0.001 长、目标 0.0005 的线，返回 |解出长度 − 目标|。 */
+    private static double smallDistanceError(final SketchSolver solver, final double k) {
+        final Sketch s = new Sketch(java.util.UUID.randomUUID(), java.util.UUID.randomUUID(),
+                "scale-small-" + k, SketchPlane.base(SketchPlane.Base.FRONT, new Vector3d()));
+        final Sketch.Entity line = s.addLine(0.0, 0.0, 0.001, 0.0);
+        final int[] v = line.vars();
+        s.addConstraint(SketchSolver.DISTANCE, 0.0005, v[0], v[1], v[2], v[3]);
+        Sketch.setSolverScale(k);
+        s.solve(solver);
+        return Math.abs(dist(s, v[0], v[1], v[2], v[3]) - 0.0005);
     }
 
     /**

@@ -149,6 +149,10 @@ public final class SketchHud {
         return null;
     }
 
+    public static void clearLabelOverrides() {
+        LABEL_OVERRIDE.clear();
+    }
+
     /**
      * 约束被删除后**搬移**以“约束下标”为键的 HUD 状态 ✓
      *
@@ -440,6 +444,10 @@ public final class SketchHud {
             snapLabel = null;
             return;
         }
+        // ★ HUD 与 3D 必须共用同一帧的 worldPerPixel：尺寸偏移、原点轴长都从这里换算。
+        //   放在最前面，避免依赖 SketchRenderer 与本回调的先后顺序。
+        SketchStyle.beginFrame(com.ovo.sablestopnow.client.model.ModelCamera
+                .worldPerPixel(Minecraft.getInstance()));
         // 尺寸标签先画：它是"贴在世界里的"，跟光标无关，不该被下面的提前 return 跳过
         final long hu0 = System.nanoTime();
         drawDimensionLabels(event.getGuiGraphics(), mc);
@@ -681,9 +689,10 @@ public final class SketchHud {
                     final double mx = (sa[0] + sb[0]) * 0.5;
                     final double my = (sa[1] + sb[1]) * 0.5;
                     // ★ 修"尺寸文字与 3D 尺寸线不对齐"✗
-                      //   3D 尺寸线是把几何沿**平面内**法向偏 0.35 格画的（SketchRenderer.drawDimensions3D）✓
-                      //   ⇒ 文字位置也改成"**同一个平面偏移点**投影到屏幕" ✓ 而不是屏幕里偏 18px ✗
-                      final double dimOff = 0.35;
+                      //   3D 尺寸线是把几何沿**平面内**法向偏 dimensionOffsetWorld 画的 ✓
+                      //   ⇒ 文字位置也改成"**同一个平面偏移点**投影到屏幕" ✓
+                      //   ⚠ 必须与 SketchRenderer 共用 SketchStyle，不能再硬编码 0.35 ✗
+                      final double dimOff = SketchStyle.dimensionOffsetWorld();
                       final double mdU = (ends[0] + ends[2]) * 0.5 + (dimHoriz ? 0.0
                               : (dimVert ? dimOff : offX * dimOff));
                       final double mdV = (ends[1] + ends[3]) * 0.5 + (dimHoriz ? dimOff
@@ -1322,8 +1331,10 @@ public final class SketchHud {
         crispLine(g, o[0] - 4, o[1] + 4, o[0] - 4, o[1] - 4,
                 1.2f, 0xFFFFFFFF);
         // U 轴（红 ✓）/ V 轴（绿 ✓）：短线 + 两笔箭头 ✓
-        arrow(g, work, sub, mc, tmp, o, 0.45, 0.0, 0xFFFF5555);
-        arrow(g, work, sub, mc, tmp, o, 0.0, 0.45, 0xFF55FF55);
+        // 轴长按屏幕像素固定（默认 28px）；缩放不再改变它。
+        final double axis = SketchStyle.originAxisWorld();
+        arrow(g, work, sub, mc, tmp, o, axis, 0.0, 0xFFFF5555);
+        arrow(g, work, sub, mc, tmp, o, 0.0, axis, 0xFF55FF55);
     }
 
     /** 从原点画一支带箭头的轴 ✓（屏幕空间 ✓）。 */
@@ -1372,7 +1383,7 @@ public final class SketchHud {
             return;
         }
         final var hovered = session.pickEntity(session.hoverU(), session.hoverV(),
-                SketchClient.mode().pickTolerance());
+                SketchClient.mode().pickTolerance(), SketchClient.mode().pointPickTolerance());
         if (hovered == null) {
             return;
         }
@@ -1558,10 +1569,10 @@ public final class SketchHud {
         final boolean uInt = Math.abs(kp.u() - Math.round(kp.u())) < 1.0e-6;
         final boolean vInt = Math.abs(kp.v() - Math.round(kp.v())) < 1.0e-6;
         // ★ 用户实测反馈："网格吸附的线会挡住 GUI" ✗✓
-        //   根因就是这里的半长 32 格 ✗：投影后横跨整个画面，必然压在左右面板上 ✓
-        //   ⇒ 改成 **近处引导线**（±4 格 = 全长 8 格）✓：
+        //    ⇒ 改成 **近处引导线**（半长 40px）✓：
         //     贴着吸附点给方向指引 ✓ 又永远不会伸到画面边缘的面板里 ✓。
-        final double half = 4.0; // 半长（方块 ✓）近处引导 ✓ 不跨屏 ✓
+        //   半长按屏幕像素固定 ⇒ 放大时不会变成横跨整屏的长线。
+        final double half = SketchStyle.pxToWorld(40.0);
         final org.joml.Vector3d tmp = new org.joml.Vector3d();
         final int argb = 0xCC66E0FF;
         if (uInt && !vInt) {

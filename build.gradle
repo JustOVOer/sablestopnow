@@ -85,6 +85,13 @@ neoForge {
             // ★ 客户端堆固定 6G（用户要求）：模型/镜像/阵列的网格与 CSG 数据量不小，
             //   默认堆在反复进出草图/复制大体量特征时容易 GC 抖动。
             jvmArguments.addAll '-Xmx6G'
+            // 草图调试 HTTP 服务默认关闭；`gradlew runClient -PsketchMcp=true` 开启。
+            if (project.hasProperty('sketchMcp')) {
+                jvmArguments.add('-Dsablestopnow.sketchMcp=true')
+                if (project.hasProperty('sketchMcpPort')) {
+                    jvmArguments.add("-Dsablestopnow.sketchMcpPort=${project.property('sketchMcpPort')}")
+                }
+            }
         }
 
         server {

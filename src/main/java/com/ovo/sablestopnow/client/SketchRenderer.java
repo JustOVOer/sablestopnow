@@ -80,7 +80,7 @@ public final class SketchRenderer {
     private static final int CIRCLE_SEGMENTS = 48;
 
     /** 关键点标识方框的半边长（平面内格数）。 */
-    private static final double MARKER_HALF = 0.09;
+    // 点/关键点的屏幕固定大小统一由 SketchStyle 换算（见 §3.3.4）
 
     /** 普通草图线的颜色（淡蓝，和选择标记区分开）。 */
     private static float[] IDLE_COLOR = {0.42f, 0.62f, 0.95f};
@@ -140,6 +140,12 @@ public final class SketchRenderer {
     /** 正在编辑的草图 id；由草图 UI 设置。 */
     @Nullable
     private static UUID editingId;
+
+    /** 拖动时被拖图元的**原位置**幽灵（SolidWorks 风格）；null = 没在拖。 */
+    @Nullable
+    private static SketchSession.DragGhost dragGhost;
+    @Nullable
+    private static UUID dragGhostSketch;
     /** roll 诊断：每次进草图只打一行日志 ✓ */
     private static boolean rollLogged;
 
@@ -214,6 +220,22 @@ public final class SketchRenderer {
     public static void setEditing(@Nullable final UUID id) {
         editingId = id;
         previewPoint = null;
+        if (id == null) {
+            clearDragGhost();
+        }
+    }
+
+    /** 拖动开始：记录幽灵并绑定到当前草图。 */
+    public static void setDragGhost(@Nullable final SketchSession.DragGhost ghost,
+                                    @Nullable final UUID sketchId) {
+        dragGhost = ghost;
+        dragGhostSketch = ghost == null ? null : sketchId;
+    }
+
+    /** 拖动结束/取消：幽灵立刻消失。 */
+    public static void clearDragGhost() {
+        dragGhost = null;
+        dragGhostSketch = null;
     }
 
     /** UI 选中一条旋转轴时调用（平面内坐标：点 + 方向）。 */
@@ -279,13 +301,10 @@ public final class SketchRenderer {
         }
         // ★ item 2：每帧从配置刷新颜色（8 次解析，开销可忽略）✓
         reloadColors();
-        // ★ 草图线宽：**只作用于草图内容**（目标半宽 3 像素）。
-        //   ⚠ 以前写成全局 barScale ⇒ 基准面线框也被一起加粗了（用户实测回归）✗
-        //   ⇒ 这里只"算好"，真正设置/恢复放在画草图的前后（见 working 块）。
-        final double wppBar = com.ovo.sablestopnow.client.model.ModelCamera.worldPerPixel(mc);
-        final double sketchBarScale = wppBar > 0.0
-                ? Math.max(0.5, Math.min(10.0, (1.0 * wppBar) / BAR_WIDTH_HALF))
-                : 1.0;
+        // ★ 草图线宽/点/箭头/文字：每帧把 worldPerPixel 注入 SketchStyle。
+        //   这里只做 px→world 换算，几何仍然在世界空间画；缩放只改变长度。
+        final double wpp = com.ovo.sablestopnow.client.model.ModelCamera.worldPerPixel(mc);
+        SketchStyle.beginFrame(wpp);
         // ★ 模型视图：只有**模型模式**才需要面/棱/点的悬停拾取 ✓
         //   以前普通游戏里也每帧构建所有实体的 Features 特征图（大模型/40k 多边形
         //   镜像体在进世界时就会被完整分桶合并 ⇒ 加载明显变慢、平时也占 CPU）。
@@ -544,7 +563,7 @@ public final class SketchRenderer {
                 // ★ 草图线宽只在**画草图内容**时生效；画完恢复，避免污染基准面/其它图元 ✓
                 final long perfT0 = System.nanoTime();
                 final double prevBar = barScale;
-                barScale = sketchBarScale;
+                barScale = 1.0; // 悬停加粗的基准倍率；不再承担缩放补偿
                 // ★ 需求 ②：**常驻背景网格** ✓ 必须先画（在图元下面）✓
                 //   独立缓冲源：从同一个 BufferSource 取第二个 RenderType 会结束掉前一个 builder ✓
                 final MultiBufferSource.BufferSource gridBuf =
@@ -1330,6 +1349,12 @@ public final class SketchRenderer {
                 }
             }
         }
+        // ★ SolidWorks 风格：被拖图元的**原位置**用半透明线画在底层，松手即消失。
+        //   它画在当前几何之前，所以拖动中的新位置仍然在上层。
+        if (dragGhost != null && dragGhostSketch != null
+                && dragGhostSketch.equals(sketch.id())) {
+            lines += drawDragGhost(vc, pose, cameraPos, renderPose, sketch, dragGhost);
+        }
         for (final Sketch.Entity entity : sketch.entities()) {
             if (sketch.isConstruction(entity)) { continue; } // ★ 辅助线交给屏幕空间**虚线**画 ✓ 否则实线叠虚线看起来还是实线 ✗
             final int[] v = entity.vars();
@@ -1380,8 +1405,8 @@ public final class SketchRenderer {
                     // 点画成一个小十字（单纯一个点是看不见的）
                     final Vec3 c = world(cameraPos, renderPose, sketch,
                             sketch.variable(v[0]), sketch.variable(v[1]));
-                    // ★ 画大一点 ✓（原来是 0.06 ⇒ 12cm 的小十字 ✓ 太难点中 ✓ 用户反馈 ✓）
-                    final double t = 0.10;
+                    // ★ 画大一点 ✓；屏幕固定：总尺寸 point_size_px，半长 = /2
+                    final double t = SketchStyle.pointHalfWorld();
                     line(vc, pose, c.add(-t, 0, 0), c.add(t, 0, 0), entityColor);
                     line(vc, pose, c.add(0, -t, 0), c.add(0, t, 0), entityColor);
                     lines += 2;
@@ -1391,7 +1416,7 @@ public final class SketchRenderer {
                     //   画法与小点一致（小十字 ✓），但用**另一种颜色**避免和真正的点混淆 ✓
                     final Vec3 centerC = world(cameraPos, renderPose, sketch,
                             sketch.variable(v[0]), sketch.variable(v[1]));
-                    final double ct = 0.07;
+                    final double ct = SketchStyle.pointHalfWorld() * 0.85;
                     line(vc, pose, centerC.add(-ct, 0, 0), centerC.add(ct, 0, 0), CENTER_COLOR);
                     line(vc, pose, centerC.add(0, -ct, 0), centerC.add(0, ct, 0), CENTER_COLOR);
                     lines += 2;
@@ -1401,7 +1426,7 @@ public final class SketchRenderer {
                     // ★ 圆心常驻显示 ✓（同圆 ✓ 用户要求 ✓）
                     final Vec3 centerA = world(cameraPos, renderPose, sketch,
                             sketch.variable(v[0]), sketch.variable(v[1]));
-                    final double at = 0.07;
+                    final double at = SketchStyle.pointHalfWorld() * 0.85;
                     line(vc, pose, centerA.add(-at, 0, 0), centerA.add(at, 0, 0), CENTER_COLOR);
                     line(vc, pose, centerA.add(0, -at, 0), centerA.add(0, at, 0), CENTER_COLOR);
                     lines += 2;
@@ -1529,9 +1554,9 @@ public final class SketchRenderer {
                     // ★ 修实测"辅助线还是实线" ✗ —— 原来虚线段只有 0.10 格（≈几像素），
                     //   空隙 0.07 格 ⇒ 肉眼基本连成一条实线 ✓
                     //   ⇒ 改成与推理虚线同一档（0.35 实 / 0.25 空）✓
-                    // ★ bug 15：只有「正在编辑」才是虚线；退出草图后画**实线** ✓
-                    final double dash = dashed ? 0.35 : 1.0e9;
-                    final double gap = dashed ? 0.25 : 0.0;
+                    // ★ 虚线节距也屏幕固定：随缩放变的是线的长度，不是虚线的颗粒度。
+                    final double dash = dashed ? SketchStyle.dashOnWorld() : 1.0e9;
+                    final double gap = dashed ? SketchStyle.dashOffWorld() : 0.0;
                     double at = 0.0;
                     while (at < len) {
                         final double end = Math.min(len, at + dash);
@@ -1552,33 +1577,76 @@ public final class SketchRenderer {
                     if (r < 1.0e-9) {
                         continue;
                     }
-                    for (int i = 0; i < CIRCLE_SEGMENTS; i += dashed ? 2 : 1) {
-                        final double a0 = 2.0 * Math.PI * i / CIRCLE_SEGMENTS;
-                        final double a1 = 2.0 * Math.PI * (i + 1) / CIRCLE_SEGMENTS;
-                        line(vc, pose,
-                                world(cameraPos, renderPose, sketch,
-                                        cx + r * Math.cos(a0), cy + r * Math.sin(a0)),
-                                world(cameraPos, renderPose, sketch,
-                                        cx + r * Math.cos(a1), cy + r * Math.sin(a1)),
-                                consColor);
-                        drawn++;
+                    if (!dashed) {
+                        for (int i = 0; i < CIRCLE_SEGMENTS; i++) {
+                            final double a0 = 2.0 * Math.PI * i / CIRCLE_SEGMENTS;
+                            final double a1 = 2.0 * Math.PI * (i + 1) / CIRCLE_SEGMENTS;
+                            line(vc, pose,
+                                    world(cameraPos, renderPose, sketch,
+                                            cx + r * Math.cos(a0), cy + r * Math.sin(a0)),
+                                    world(cameraPos, renderPose, sketch,
+                                            cx + r * Math.cos(a1), cy + r * Math.sin(a1)),
+                                    consColor);
+                            drawn++;
+                        }
+                    } else {
+                        // 圆周长按屏幕固定节距切：缩放只改变半径，不改变虚线颗粒度。
+                        final double period = SketchStyle.dashPeriodWorld();
+                        final int dashes = Math.min(512, Math.max(8,
+                                (int) Math.ceil(2.0 * Math.PI * r / period)));
+                        final double on = SketchStyle.dashOnWorld() / period;
+                        for (int i = 0; i < dashes; i++) {
+                            final double a0 = 2.0 * Math.PI * i / dashes;
+                            final double a1 = 2.0 * Math.PI * (i + on) / dashes;
+                            line(vc, pose,
+                                    world(cameraPos, renderPose, sketch,
+                                            cx + r * Math.cos(a0), cy + r * Math.sin(a0)),
+                                    world(cameraPos, renderPose, sketch,
+                                            cx + r * Math.cos(a1), cy + r * Math.sin(a1)),
+                                    consColor);
+                            drawn++;
+                        }
                     }
                 }
                 case ARC -> {
                     final double sweep = sketch.arcSweep(entity);
-                    final int segs = Math.max(4,
-                            (int) Math.ceil(CIRCLE_SEGMENTS * Math.abs(sweep) / (2.0 * Math.PI)));
-                    for (int i = 0; i < segs; i += dashed ? 2 : 1) {
-                        final double[] p0 = sketch.arcPoint(entity, (double) i / segs);
-                        final double[] p1 = sketch.arcPoint(entity, (double) (i + 1) / segs);
-                        if (p0 == null || p1 == null) {
-                            continue;
+                    final double r = Math.abs(sketch.arcRadius(entity));
+                    if (!dashed) {
+                        final int segs = Math.max(4,
+                                (int) Math.ceil(CIRCLE_SEGMENTS * Math.abs(sweep)
+                                        / (2.0 * Math.PI)));
+                        for (int i = 0; i < segs; i++) {
+                            final double[] p0 = sketch.arcPoint(entity, (double) i / segs);
+                            final double[] p1 = sketch.arcPoint(entity, (double) (i + 1) / segs);
+                            if (p0 == null || p1 == null) {
+                                continue;
+                            }
+                            line(vc, pose,
+                                    world(cameraPos, renderPose, sketch, p0[0], p0[1]),
+                                    world(cameraPos, renderPose, sketch, p1[0], p1[1]),
+                                    consColor);
+                            drawn++;
                         }
-                        line(vc, pose,
-                                world(cameraPos, renderPose, sketch, p0[0], p0[1]),
-                                world(cameraPos, renderPose, sketch, p1[0], p1[1]),
-                                consColor);
-                        drawn++;
+                    } else {
+                        final double period = SketchStyle.dashPeriodWorld();
+                        final double arcLen = r * Math.abs(sweep);
+                        final int dashes = Math.min(512, Math.max(4,
+                                (int) Math.ceil(arcLen / period)));
+                        final double on = SketchStyle.dashOnWorld() / period;
+                        for (int i = 0; i < dashes; i++) {
+                            final double t0 = (double) i / dashes;
+                            final double t1 = (i + on) / dashes;
+                            final double[] p0 = sketch.arcPoint(entity, t0);
+                            final double[] p1 = sketch.arcPoint(entity, t1);
+                            if (p0 == null || p1 == null) {
+                                continue;
+                            }
+                            line(vc, pose,
+                                    world(cameraPos, renderPose, sketch, p0[0], p0[1]),
+                                    world(cameraPos, renderPose, sketch, p1[0], p1[1]),
+                                    consColor);
+                            drawn++;
+                        }
                     }
                 }
                 default -> {
@@ -1618,15 +1686,126 @@ public final class SketchRenderer {
         return lines;
     }
 
-    /** 平面内一个边长为 {@code 2*MARKER_HALF} 的方框。返回画出的线段数（4）。 */
+    private static final float[] DRAG_GHOST_COLOR = {0.86f, 0.86f, 0.86f, 0.38f};
+
+    /**
+     * 被拖图元的原位置幽灵：世界空间半透明线，画在当前几何之前。
+     * 圆/弧/贝塞尔按现有折线采样，屏幕尺寸不参与（它就是几何原样）。
+     */
+    private static int drawDragGhost(final VertexConsumer vc, final PoseStack.Pose pose,
+                                     final Vec3 cameraPos, final Pose3dc renderPose,
+                                     final Sketch sketch, final SketchSession.DragGhost ghost) {
+        final double[] c = ghost.coords();
+        int drawn = 0;
+        switch (ghost.kind()) {
+            case POINT -> {
+                if (c.length < 2) {
+                    return 0;
+                }
+                final Vec3 p = world(cameraPos, renderPose, sketch, c[0], c[1]);
+                final double t = SketchStyle.pointHalfWorld();
+                line(vc, pose, p.add(-t, 0, 0), p.add(t, 0, 0), DRAG_GHOST_COLOR);
+                line(vc, pose, p.add(0, -t, 0), p.add(0, t, 0), DRAG_GHOST_COLOR);
+                drawn = 2;
+            }
+            case LINE -> {
+                if (c.length >= 4) {
+                    line(vc, pose,
+                            world(cameraPos, renderPose, sketch, c[0], c[1]),
+                            world(cameraPos, renderPose, sketch, c[2], c[3]),
+                            DRAG_GHOST_COLOR);
+                    drawn = 1;
+                }
+            }
+            case CIRCLE -> {
+                if (c.length < 3) {
+                    return 0;
+                }
+                final int segs = 48;
+                Vec3 prev = null;
+                for (int i = 0; i <= segs; i++) {
+                    final double a = 2.0 * Math.PI * i / segs;
+                    final Vec3 cur = world(cameraPos, renderPose, sketch,
+                            c[0] + Math.abs(c[2]) * Math.cos(a),
+                            c[1] + Math.abs(c[2]) * Math.sin(a));
+                    if (prev != null) {
+                        line(vc, pose, prev, cur, DRAG_GHOST_COLOR);
+                        drawn++;
+                    }
+                    prev = cur;
+                }
+            }
+            case ARC -> {
+                if (c.length < 6) {
+                    return 0;
+                }
+                final double r = Math.hypot(c[2] - c[0], c[3] - c[1]);
+                final double a0 = Math.atan2(c[3] - c[1], c[2] - c[0]);
+                final double a1 = Math.atan2(c[5] - c[1], c[4] - c[0]);
+                double sweep = a1 - a0;
+                while (sweep > Math.PI) {
+                    sweep -= 2.0 * Math.PI;
+                }
+                while (sweep <= -Math.PI) {
+                    sweep += 2.0 * Math.PI;
+                }
+                if (ghost.cw() && sweep > 0.0) {
+                    sweep -= 2.0 * Math.PI;
+                } else if (!ghost.cw() && sweep < 0.0) {
+                    sweep += 2.0 * Math.PI;
+                }
+                final int segs = 32;
+                Vec3 prev = null;
+                for (int i = 0; i <= segs; i++) {
+                    final double a = a0 + sweep * i / segs;
+                    final Vec3 cur = world(cameraPos, renderPose, sketch,
+                            c[0] + r * Math.cos(a), c[1] + r * Math.sin(a));
+                    if (prev != null) {
+                        line(vc, pose, prev, cur, DRAG_GHOST_COLOR);
+                        drawn++;
+                    }
+                    prev = cur;
+                }
+            }
+            case BEZIER -> {
+                if (c.length < 8) {
+                    return 0;
+                }
+                final int segs = 40;
+                Vec3 prev = null;
+                for (int i = 0; i <= segs; i++) {
+                    final double t = (double) i / segs;
+                    final double mt = 1.0 - t;
+                    final double a = mt * mt * mt;
+                    final double b = 3.0 * mt * mt * t;
+                    final double d = 3.0 * mt * t * t;
+                    final double e = t * t * t;
+                    final double u = a * c[0] + b * c[2] + d * c[4] + e * c[6];
+                    final double v = a * c[1] + b * c[3] + d * c[5] + e * c[7];
+                    final Vec3 cur = world(cameraPos, renderPose, sketch, u, v);
+                    if (prev != null) {
+                        line(vc, pose, prev, cur, DRAG_GHOST_COLOR);
+                        drawn++;
+                    }
+                    prev = cur;
+                }
+            }
+            default -> {
+            }
+        }
+        return drawn;
+    }
+
+    /** 平面内一个边长为 {@code 2*half} 的方框。返回画出的线段数（4）。 */
     private static int marker(final VertexConsumer vc, final PoseStack.Pose pose,
                              final Vec3 cameraPos, final Pose3dc renderPose,
                              final Sketch sketch, final double u, final double v) {
+        final double half = SketchStyle.pointHalfWorld();
         final double[][] corners = {
-                {u - MARKER_HALF, v - MARKER_HALF},
-                {u + MARKER_HALF, v - MARKER_HALF},
-                {u + MARKER_HALF, v + MARKER_HALF},
-                {u - MARKER_HALF, v + MARKER_HALF},
+                {u - half, v - half},
+                {u + half, v - half},
+                {u + half, v + half},
+                {u - half, v + half},
         };
         for (int i = 0; i < 4; i++) {
             line(vc, pose,
@@ -1815,17 +1994,12 @@ public final class SketchRenderer {
                 world(cameraPos, renderPose, sketch, u1, v1), PREVIEW_COLOR);
     }
 
-    /** 推理线延伸的半长（平面内格数）。够长才有"延伸到远处"的感觉。 */
-    private static final double INFERENCE_HALF = 24.0;
-    /** 虚线每段实线的长度与间隔（平面内格数）。 */
-    private static final double DASH_ON = 0.35;
-    private static final double DASH_OFF = 0.25;
-
     /**
      * 画推理虚线：当前正在推理水平/竖直时，沿那个方向画一条穿过落点的**长虚线**。
      *
      * <p>方向来自 {@link SketchMode#previewOrtho()} —— 与真正落笔用的是**同一次**推理判断，
      * 所以虚线指的方向和最后画出来的线一定一致（不会出现"虚线说水平、画出来是斜的"）。
+     * 长度与节距由 {@link SketchStyle} 按屏幕像素换算，缩放时不变。
      */
     private static void drawInferenceLine(final VertexConsumer vc, final PoseStack.Pose pose,
                                           final Vec3 cameraPos, final Pose3dc renderPose,
@@ -1841,11 +2015,12 @@ public final class SketchRenderer {
         final double cu = bu;
         final double cv = bv;
         // 用等间距短段画虚线，不引入新的 RenderType（线宽/深度设置都沿用 SKETCH_LINES）
-        final double step = DASH_ON + DASH_OFF;
-        final int dashes = (int) (INFERENCE_HALF / step);
+        final double step = SketchStyle.dashPeriodWorld();
+        final int dashes = Math.max(1,
+                (int) Math.ceil(SketchStyle.inferenceLengthWorld() * 0.5 / step));
         for (int i = -dashes; i < dashes; i++) {
             final double s0 = i * step;
-            final double s1 = s0 + DASH_ON;
+            final double s1 = s0 + SketchStyle.dashOnWorld();
             line(vc, pose,
                     world(cameraPos, renderPose, sketch, cu + du * s0, cv + dv * s0),
                     world(cameraPos, renderPose, sketch, cu + du * s1, cv + dv * s1),
@@ -1983,8 +2158,6 @@ public final class SketchRenderer {
 
     /** 网格半宽（格）：±40 ⇒ 80×80 格，足够罩住一个面上的草图 ✓ */
     private static final int GRID_HALF = 40;
-    /** 网格线半宽（格）：0.02 格 ≈ 2cm，细且稳定（不依赖 GL 线宽）✓ */
-    private static final double GRID_LINE_HALF = 0.02;
 
     /**
      * **从配置重新读取 8 项颜色** ✓（item 2）。
@@ -2008,6 +2181,7 @@ public final class SketchRenderer {
         final int grid = Colors.gridArgb();
         GRID_GREY = (((grid >> 16) & 0xFF) + ((grid >> 8) & 0xFF) + (grid & 0xFF)) / (3.0f * 255.0f);
     }
+
     /** 淡灰 #C8C8C8 ✓ */
     private static float GRID_GREY = 0.784f;
 
@@ -2017,6 +2191,8 @@ public final class SketchRenderer {
      * <p>规格（用户指定）：间距 **1 格**；网格线淡灰 70% 不透明、细线；
      * 背景同一淡灰 20% 不透明。范围 ±40 格，以草图原点 (0,0) 为中心 ✓
      * <p>用 **QUADS 细长条**画线（与 BOXES 同思路）⇒ 线宽跨平台一致 ✓
+     * <p>网格**间距**是 1 世界格（长度随缩放），但**线宽**由 {@link SketchStyle}
+     * 按屏幕像素换算 ⇒ 放大时不会变成粗条。
      */
     private static void drawSketchGrid(final VertexConsumer vc, final PoseStack.Pose pose,
                                        final Vec3 cameraPos, final Pose3dc renderPose,
@@ -2030,7 +2206,7 @@ public final class SketchRenderer {
                 world(cameraPos, renderPose, sketch, -h, h),
                 GRID_GREY, 0.20f);
         // ② 网格线（70%）：竖线（沿 V 走）+ 横线（沿 U 走）
-        final double w = GRID_LINE_HALF;
+        final double w = SketchStyle.gridLineHalfWorld();
         for (int i = -GRID_HALF; i <= GRID_HALF; i++) {
             final double c = i;
             // 竖线：u = c
@@ -2216,12 +2392,10 @@ public final class SketchRenderer {
                 .setColor(c[0], c[1], c[2], c.length > 3 ? c[3] : 1.0f);
     }
 
-    /** 尺寸线相对几何的偏移（格）✓、界线留缝 / 超出（格）✓、箭头尺寸（格）✓ */
-    private static final double DIM_OFFSET = 0.35;
-    private static final double DIM_GAP = 0.06;
-    private static final double DIM_OVER = 0.12;
-    private static final double DIM_ARROW = 0.15;
-
+    /**
+     * 尺寸线偏移 / 界线留缝 / 箭头尺寸：**全部走 {@link SketchStyle} 的像素换算**。
+     * 不能再有固定世界格常量 —— 高倍放大时它们会变成巨物并互相遮挡。
+     */
     /** 智能尺寸预览色（原 HUD 的黄色预览，改成 3D 后保持同一观感）✓ */
     private static final float[] SMART_PREVIEW_COLOR = {1.0f, 0.82f, 0.35f};
 
@@ -2292,9 +2466,9 @@ public final class SketchRenderer {
         final double midV = (v1 + v2) * 0.5;
         final double perp = (session.hoverU() - midU) * du + (session.hoverV() - midV) * dv;
         // ★ 允许负偏移：光标移到尺寸线的另一侧时，预览线也要跟过去 ✓
-        //   （原来的 Math.max(DIM_OFFSET, perp) 把它永远钉在正侧，用户实测"只能在一侧"）
-        final double off = Math.abs(perp) < DIM_OFFSET
-                ? (perp < 0.0 ? -DIM_OFFSET : DIM_OFFSET)
+        //   （原来的 Math.max(SketchStyle.dimensionOffsetWorld(), perp) 把它永远钉在正侧，用户实测"只能在一侧"）
+        final double off = Math.abs(perp) < SketchStyle.dimensionOffsetWorld()
+                ? (perp < 0.0 ? -SketchStyle.dimensionOffsetWorld() : SketchStyle.dimensionOffsetWorld())
                 : perp;
         final double a1;
         final double b1;
@@ -2382,25 +2556,25 @@ public final class SketchRenderer {
             double du = 0;
             double dv = 0;
             if (horiz) {
-                dv = DIM_OFFSET;
+                dv = SketchStyle.dimensionOffsetWorld();
             } else if (vert) {
-                du = DIM_OFFSET;
+                du = SketchStyle.dimensionOffsetWorld();
             } else {
                 final double ex = u2 - u1;
                 final double ey = v2 - v1;
                 final double el = Math.hypot(ex, ey);
                 if (el > 1.0e-6) {
-                    du = -ey / el * DIM_OFFSET;
-                    dv = ex / el * DIM_OFFSET;
+                    du = -ey / el * SketchStyle.dimensionOffsetWorld();
+                    dv = ex / el * SketchStyle.dimensionOffsetWorld();
                 } else {
-                    dv = DIM_OFFSET;
+                    dv = SketchStyle.dimensionOffsetWorld();
                 }
             }
             // ★ 拖动（修用户实测"一按下就瞬移到鼠标下方"✗）：
             //   ① 基准必须取**端点中点** —— 不能取 d.anchorU/V ✗：
             //      半径/直径的 anchor 是 "center + r + 20" 的旧屏幕式位置 ✗
             //      ⇒ 一按下 perp 就差了 20 格 ⇒ 整条尺寸线瞬移 ✓（根因）
-            //   ② 拖动量取**绝对值**（原来在 DIM_OFFSET 上再加 perp ⇒ 按下瞬间
+            //   ② 拖动量取**绝对值**（原来在 SketchStyle.dimensionOffsetWorld() 上再加 perp ⇒ 按下瞬间
             //      多跳一个偏移量 ✗）
             //   ③ 尺寸线只沿**垂直于自身**的方向移动（SolidWorks ✓）：
             //      数字可以沿线的方向滑动 ✓ 但界线始终垂直于尺寸线 ✓（不会变斜）
@@ -2681,15 +2855,15 @@ public final class SketchRenderer {
         final double dx = qu - pu;
         final double dy = qv - pv;
         final double len = Math.hypot(dx, dy);
-        if (len < DIM_GAP + DIM_OVER + 1.0e-6) {
+        if (len < SketchStyle.dimensionGapWorld() + SketchStyle.dimensionOverWorld() + 1.0e-6) {
             seg3(vcq, pose, cameraPos, renderPose, sketch, pu, pv, qu, qv, colour);
             return;
         }
         final double ux = dx / len;
         final double uy = dy / len;
         seg3(vcq, pose, cameraPos, renderPose, sketch,
-                pu + ux * DIM_GAP, pv + uy * DIM_GAP,
-                qu + ux * DIM_OVER, qv + uy * DIM_OVER, colour);
+                pu + ux * SketchStyle.dimensionGapWorld(), pv + uy * SketchStyle.dimensionGapWorld(),
+                qu + ux * SketchStyle.dimensionOverWorld(), qv + uy * SketchStyle.dimensionOverWorld(), colour);
     }
 
     /** 尺寸线一端的箭头（两条斜线）✓。 */
@@ -2707,7 +2881,7 @@ public final class SketchRenderer {
         final double uy = dy / len;
         final double px = -uy;
         final double py = ux;
-        final double s = DIM_ARROW;
+        final double s = SketchStyle.dimensionArrowWorld();
         final double spread = 0.42;
         seg3(vcq, pose, cameraPos, renderPose, sketch, tipU, tipV,
                 tipU - ux * s + px * s * spread, tipV - uy * s + py * s * spread, colour);
@@ -2809,7 +2983,11 @@ public final class SketchRenderer {
                                     (float) -nW.x, (float) -nW.y, (float) -nW.z, 0.0f,
                                     0.0f, 0.0f, 0.0f, 1.0f))
                     .rotateZ((float) Math.toRadians(-note.rotationDeg()))
-                    .scale(0.022f * (float) Math.max(0.25, Math.min(8.0, note.scale())));
+                    // 字体内部行高是 9 单位 ⇒ 矩阵缩放 = 目标世界高度 / 9。
+                    // textHeightWorld 已按当前 wpp 换算 ⇒ 正视时屏幕高度固定；
+                    // note.scale 仍是玩家自己的相对倍率。
+                    .scale((float) (SketchStyle.textHeightWorld() / 9.0)
+                            * (float) Math.max(0.25, Math.min(8.0, note.scale())));
             final String[] lines = (note.text() == null ? "" : note.text()).split("\n", -1);
             final int colour = (note.argb() & 0xFFFFFF) | 0xFF000000;
             // ★ bug ⑤（用户方案）：在草图平面**两侧极近处各画一遍**，用**有深度测试**的通道 ✓
@@ -3291,14 +3469,8 @@ public final class SketchRenderer {
         return drawn;
     }
 
-    /** 3D 棒的**半宽**（格）✓ 方向在基准面内、垂直于线段。 */
-    private static final double BAR_WIDTH_HALF = 0.012;
-
     /** 当前批次的棒宽/厚缩放 ✓（高亮描边要更粗 ⇒ 置 2.5，画完复位 1） */
     private static double barScale = 1.0;
-
-    /** 3D 棒的**半厚**（格）✓ 沿基准面法线 ⇒ 侧看也有厚度，不是一张纸。 */
-    private static final double BAR_THICK_HALF = 0.012;
 
     /**
      * 用**四边形细条**画一条线 ✓ —— 尺寸/预览线要"和背景网格一样的呈现方式"。
@@ -3341,7 +3513,7 @@ public final class SketchRenderer {
         if (side.lengthSqr() < 1.0e-9) {
             side = dir.cross(new Vec3(1, 0, 0));
         }
-        side = side.normalize().scale(BAR_WIDTH_HALF * barScale);
+        side = side.normalize().scale(SketchStyle.lineHalfWorld() * barScale);
         // 只画面向相机的一片；不画厚度侧面，避免侧看时变粗。
         final Vec3 a0 = a.subtract(side);
         final Vec3 a1 = a.add(side);

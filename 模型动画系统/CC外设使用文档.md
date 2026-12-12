@@ -99,6 +99,24 @@ while true do
 end
 ```
 
+更推荐**事件驱动**，完全不需要轮询，CC 电脑也不会被高频率的
+`getState/isRunning` 拖慢：
+
+```lua
+while true do
+  local _, id, _, _, running = os.pullEvent("anim_state")
+  if not running then
+    -- 这个动画刚结束
+  end
+end
+```
+
+事件里的 `id` 是动画 UUID；可以先：
+
+```lua
+local doorId = term.getState("door_left").id
+```
+
 这些方法仍要求对应模式和输入权限。
 
 ---

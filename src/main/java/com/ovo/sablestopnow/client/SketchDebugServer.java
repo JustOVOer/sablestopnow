@@ -547,6 +547,22 @@ public final class SketchDebugServer {
                 mode.solve();
                 return done(session);
             }
+            case "/v1/constraint/set" -> {
+                final int idx = integer(body, "index", -1);
+                final double value = number(body, "value", Double.NaN);
+                if (idx < 0 || idx >= work.constraints().size() || !Double.isFinite(value)) {
+                    return error("bad constraint index/value");
+                }
+                final Sketch.Constraint c = work.constraints().get(idx);
+                if (!SketchSolver.takesConstant(c.kind())) {
+                    return error("constraint does not take a constant");
+                }
+                if (!session.setDimensionValue(c, value)) {
+                    return error("constraint not found");
+                }
+                mode.solve();
+                return done(session);
+            }
             case "/v1/solve" -> {
                 mode.solve();
                 return done(session);

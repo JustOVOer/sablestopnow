@@ -115,6 +115,10 @@ def main() -> int:
     p = sub.add_parser("constraint-remove")
     p.add_argument("index", type=int)
 
+    p = sub.add_parser("constraint-set")
+    p.add_argument("index", type=int)
+    p.add_argument("value", type=float)
+
     p = sub.add_parser("drag-start")
     p.add_argument("entity", type=int)
     p.add_argument("u", type=float)
@@ -165,6 +169,9 @@ def main() -> int:
     elif args.command == "constraint-remove":
         body = {"index": args.index}
         path = "/v1/constraint/remove"
+    elif args.command == "constraint-set":
+        body = {"index": args.index, "value": args.value}
+        path = "/v1/constraint/set"
     elif args.command == "drag-start":
         body = {"entity": args.entity, "u": args.u, "v": args.v}
         path = "/v1/drag/start"

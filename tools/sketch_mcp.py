@@ -165,6 +165,18 @@ TOOLS = [
         },
     },
     {
+        "name": "sketch_set_constraint",
+        "description": "Set the constant value of an existing dimension constraint.",
+        "inputSchema": {
+            "type": "object",
+            "properties": {
+                "index": {"type": "integer"},
+                "value": {"type": "number"},
+            },
+            "required": ["index", "value"],
+        },
+    },
+    {
         "name": "sketch_solve",
         "description": "Solve the current sketch.",
         "inputSchema": {"type": "object", "properties": {}},
@@ -226,6 +238,10 @@ def call_tool(name: str, args: dict) -> dict:
         })
     if name == "sketch_remove_constraint":
         return http("POST", "/v1/constraint/remove", {"index": args["index"]})
+    if name == "sketch_set_constraint":
+        return http("POST", "/v1/constraint/set", {
+            "index": args["index"], "value": args["value"],
+        })
     if name == "sketch_solve":
         return http("POST", "/v1/solve", {})
     if name == "sketch_undo":

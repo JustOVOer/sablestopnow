@@ -59,6 +59,7 @@ public final class UiTextures {
     public static final ResourceLocation CHEVRON_DOWN = tex("chevron_down");
     public static final ResourceLocation CHEVRON_UP = tex("chevron_up");
     public static final ResourceLocation CHEVRON_RIGHT = tex("chevron_right");
+    public static final ResourceLocation CHEVRON_SMALL = tex("chevron_small");
 
     public static final ResourceLocation SKETCH_SELECT = tex("sketch_select");
     public static final ResourceLocation SKETCH_LINE = tex("sketch_line");

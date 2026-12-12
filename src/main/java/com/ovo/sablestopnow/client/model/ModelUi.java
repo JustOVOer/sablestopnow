@@ -168,12 +168,14 @@ public final class ModelUi {
             openPanels();
             return;
         }
-        // 左栏菜单切换：只让左栏内容元素在栏内滑动，面板/title 不动。
-        LEFT_SLIDE.tick(com.ovo.sablestopnow.client.gui.lib.UiSettings.animations, 1.0 / 60.0);
-        applyLeftSlide((float) LEFT_SLIDE.value());
+        // 先处理到期的重建，再推进/应用偏移：否则新内容会先以 offset=0 画一帧，
+        // 下一帧才跳到左侧开始滑入，看起来就是“抽搐一下再滑入”。
         if (pendingLeftSignature != null && System.currentTimeMillis() >= leftSlideAt) {
             refreshLeftPanel();
         }
+        // 左栏菜单切换：只让左栏内容元素在栏内滑动，面板/title 不动。
+        LEFT_SLIDE.tick(com.ovo.sablestopnow.client.gui.lib.UiSettings.animations, 1.0 / 60.0);
+        applyLeftSlide((float) LEFT_SLIDE.value());
         // 触发点工具的黄色预览要**每帧**跟着鼠标（不能等 12 帧的重建节奏）
         tickTriggerPreview();
         tickTextPreview();
@@ -5820,7 +5822,7 @@ public final class ModelUi {
             pendingLeftSignature = null;
         } else if (!firstBuild && menuChanged
                 && com.ovo.sablestopnow.client.gui.lib.UiSettings.animations
-                && leftPanelRef != null) {
+                && leftPanelRef != null && LEFT_SLIDE.settled()) {
             // 旧菜单先向右滑出；到时间后由 tickRefresh 再次调用本方法重建。
             pendingLeftSignature = signature;
             leftSlideAt = System.currentTimeMillis() + 130L;

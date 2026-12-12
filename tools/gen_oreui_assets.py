@@ -311,6 +311,12 @@ def chevrons() -> None:
         d.line(points, fill=(0xDC, 0xE4, 0xFF, 255), width=1)
         save(img, name)
 
+    # Crisp native-size small chevron for the tree (no downscale blur).
+    small = Image.new("RGBA", (7, 4), (0, 0, 0, 0))
+    d = ImageDraw.Draw(small)
+    d.line([(0, 0), (3, 3), (6, 0)], fill=(0xDC, 0xE4, 0xFF, 255), width=1)
+    save(small, "chevron_small.png")
+
 
 # ---------------------------------------------------------------------------
 # sketch primitive icons (drawn from scratch, Ore UI line style)

@@ -33,7 +33,7 @@ public class TreeView extends Container {
         public Component label = Component.empty();
         public int depth;
         /** 展开动画：0 = 收起，1 = 展开。 */
-        public final Anim open = Anim.of(1.0).speed(15.0);
+        public final Anim open = Anim.of(1.0).speed(22.0);
         /** 选中高亮动画。 */
         public final Anim selectAnim = Anim.of(0.0).speed(20.0);
 

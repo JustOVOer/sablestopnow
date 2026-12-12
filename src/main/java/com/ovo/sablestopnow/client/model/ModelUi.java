@@ -115,6 +115,8 @@ public final class ModelUi {
         Ui.close(LAYER_PICKS);
         LEFT_SLIDE.snap(0.0);
         pendingLeftSignature = null;
+        leftPanelInitialized = false;
+        lastLeftMenuKey = null;
         tree = null;
         leftBody = null;
     }
@@ -1671,13 +1673,15 @@ public final class ModelUi {
 
     /** 左栏菜单切换的渲染偏移：先向右滑出旧内容，再从左侧滑入新内容。 */
     private static final com.ovo.sablestopnow.client.gui.lib.Anim LEFT_SLIDE =
-            com.ovo.sablestopnow.client.gui.lib.Anim.of(0.0).speed(18.0);
+            com.ovo.sablestopnow.client.gui.lib.Anim.of(0.0).speed(30.0);
     private static long leftSlideAt;
     @Nullable
     private static String pendingLeftSignature;
     /** 只有「菜单级别」变化才触发左栏滑出/滑入；普通控件状态变化不滑。 */
     @Nullable
     private static String lastLeftMenuKey;
+    /** 是否完成过至少一次左栏构建；不能用 lastLeftSignature==null 判断，forceRefreshLeft 会主动清空它。 */
+    private static boolean leftPanelInitialized;
 
     /** 把水平滑动量写到左栏内容的每个直接子元素上（面板/标题/底部按钮不跟着动）。 */
     private static void applyLeftSlide(final float offset) {
@@ -5567,6 +5571,9 @@ public final class ModelUi {
         layer.root.clear();
         layer.root.layout = Layouts.dock(4, 4);
         layer.hud = true;
+        // 首次构建不做“菜单切换”滑动；交给 layer 自己的入场动画。
+        leftPanelInitialized = false;
+        lastLeftMenuKey = null;
 
         final com.ovo.sablestopnow.client.gui.lib.CollapsiblePanel panel =
                 new com.ovo.sablestopnow.client.gui.lib.CollapsiblePanel(false);
@@ -5811,7 +5818,7 @@ public final class ModelUi {
         if (signature.equals(lastLeftSignature)) {
             return;
         }
-        final boolean firstBuild = lastLeftSignature == null;
+        final boolean firstBuild = !leftPanelInitialized;
         final String menuKey = leftMenuKey();
         final boolean menuChanged = !menuKey.equals(lastLeftMenuKey);
         lastLeftMenuKey = menuKey;
@@ -5825,11 +5832,12 @@ public final class ModelUi {
                 && leftPanelRef != null && LEFT_SLIDE.settled()) {
             // 旧菜单先向右滑出；到时间后由 tickRefresh 再次调用本方法重建。
             pendingLeftSignature = signature;
-            leftSlideAt = System.currentTimeMillis() + 130L;
+            leftSlideAt = System.currentTimeMillis() + 80L;
             LEFT_SLIDE.snap(0.0).to(Math.max(120.0, leftPanelRef.w));
             return;
         }
         lastLeftSignature = signature;
+        leftPanelInitialized = true;
         if (!firstBuild) {
             // 新菜单从左侧滑入。
             LEFT_SLIDE.snap(-Math.max(120.0, leftPanelRef == null ? 120 : leftPanelRef.w)).to(0.0);

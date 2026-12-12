@@ -1355,6 +1355,9 @@ public final class SketchRenderer {
                 && dragGhostSketch.equals(sketch.id())) {
             lines += drawDragGhost(vc, pose, cameraPos, renderPose, sketch, dragGhost);
         }
+        // ★ 点/圆心十字延后到几何之后画：高倍放大时点与线重叠，先画的点会被后面的线盖住。
+        //   世界渲染顺序不变，只是同一渲染器内部排序；这些 lambda 只在编辑帧少量分配。
+        final java.util.List<Runnable> lateMarkers = new java.util.ArrayList<>();
         for (final Sketch.Entity entity : sketch.entities()) {
             if (sketch.isConstruction(entity)) { continue; } // ★ 辅助线交给屏幕空间**虚线**画 ✓ 否则实线叠虚线看起来还是实线 ✗
             final int[] v = entity.vars();
@@ -1407,8 +1410,10 @@ public final class SketchRenderer {
                             sketch.variable(v[0]), sketch.variable(v[1]));
                     // ★ 画大一点 ✓；屏幕固定：总尺寸 point_size_px，半长 = /2
                     final double t = SketchStyle.pointHalfWorld();
-                    line(vc, pose, c.add(-t, 0, 0), c.add(t, 0, 0), entityColor);
-                    line(vc, pose, c.add(0, -t, 0), c.add(0, t, 0), entityColor);
+                    lateMarkers.add(() -> {
+                        line(vc, pose, c.add(-t, 0, 0), c.add(t, 0, 0), entityColor);
+                        line(vc, pose, c.add(0, -t, 0), c.add(0, t, 0), entityColor);
+                    });
                     lines += 2;
                 }
                 case CIRCLE -> {
@@ -1417,8 +1422,10 @@ public final class SketchRenderer {
                     final Vec3 centerC = world(cameraPos, renderPose, sketch,
                             sketch.variable(v[0]), sketch.variable(v[1]));
                     final double ct = SketchStyle.pointHalfWorld() * 0.85;
-                    line(vc, pose, centerC.add(-ct, 0, 0), centerC.add(ct, 0, 0), CENTER_COLOR);
-                    line(vc, pose, centerC.add(0, -ct, 0), centerC.add(0, ct, 0), CENTER_COLOR);
+                    lateMarkers.add(() -> {
+                        line(vc, pose, centerC.add(-ct, 0, 0), centerC.add(ct, 0, 0), CENTER_COLOR);
+                        line(vc, pose, centerC.add(0, -ct, 0), centerC.add(0, ct, 0), CENTER_COLOR);
+                    });
                     lines += 2;
                     lines += drawCircle(vc, pose, cameraPos, renderPose, sketch, v, entityColor);
                 }
@@ -1427,8 +1434,10 @@ public final class SketchRenderer {
                     final Vec3 centerA = world(cameraPos, renderPose, sketch,
                             sketch.variable(v[0]), sketch.variable(v[1]));
                     final double at = SketchStyle.pointHalfWorld() * 0.85;
-                    line(vc, pose, centerA.add(-at, 0, 0), centerA.add(at, 0, 0), CENTER_COLOR);
-                    line(vc, pose, centerA.add(0, -at, 0), centerA.add(0, at, 0), CENTER_COLOR);
+                    lateMarkers.add(() -> {
+                        line(vc, pose, centerA.add(-at, 0, 0), centerA.add(at, 0, 0), CENTER_COLOR);
+                        line(vc, pose, centerA.add(0, -at, 0), centerA.add(0, at, 0), CENTER_COLOR);
+                    });
                     lines += 2;
                     // 弧用折线近似。段数按扫角缩放：一小段弧给它 48 段纯属浪费。
                     // ⚠ 扫角**现算**（弧存的是圆心 + 起点 + 终点 ✓ 半径/角度不是变量 ✓）
@@ -1479,6 +1488,10 @@ public final class SketchRenderer {
             if (entity.equals(hovered) && !(session != null && session.isSelected(entity))) {
                 lines += drawKeyMarkers(vc, pose, cameraPos, renderPose, sketch, entity);
             }
+        }
+        // 几何画完后再画点/圆心十字（高倍放大时避免被后画的线盖住）
+        for (final Runnable marker : lateMarkers) {
+            marker.run();
         }
         // ★ 需求 ①：辅助线在**世界渲染**里画成虚线 ✓
         //   以前这里是 `continue` 跳过、全靠 HUD 那层屏幕空间虚线 ✗

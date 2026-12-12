@@ -5493,6 +5493,33 @@ public final class SketchModelCheck {
         s.selectEntity(l1);
         s.toggleEntity(l2);
         check(s.constrainSelected(SketchSolver.FIXED), "多选加固定 → 仍然允许（逐变量钉死，语义清晰）");
+
+        // --- 关系候选：两线 ⇒ 垂直；点 + 线 ⇒ 点在线上 ---
+        final Sketch.Entity pOnLine = k.addPoint(1.0, 1.0);
+        boolean hasPerp = false;
+        boolean hasPointOnLine = false;
+        for (final var rel : com.ovo.sablestopnow.sketch.SketchMeasure.impliedRelations(k, 1.0)) {
+            if (rel.solverKind() == SketchSolver.PERPENDICULAR) {
+                hasPerp = true;
+            }
+            if (rel.solverKind() == SketchSolver.POINT_LINE_DISTANCE
+                    && rel.vars().length == 6
+                    && rel.vars()[0] == pOnLine.vars()[0]
+                    && rel.vars()[2] == l1.vars()[0]) {
+                hasPointOnLine = true;
+            }
+        }
+        check(hasPerp, "选两条线 ⇒ 有垂直关系候选");
+        check(hasPointOnLine, "选点 + 线 ⇒ 有点在线上候选");
+
+        // --- 两点智能尺寸 ⇒ 点点距（DISTANCE） ---
+        final Sketch.Entity pA = k.addPoint(6.0, 6.0);
+        final Sketch.Entity pB = k.addPoint(9.0, 10.0);
+        final var pp = com.ovo.sablestopnow.sketch.SketchMeasure.smartDimension(k,
+                java.util.List.of(pA, pB));
+        check(pp != null && pp.expressible(), "两点智能尺寸 → 可落约束");
+        eq(pp.solverKind(), SketchSolver.DISTANCE, "点点距用 DISTANCE");
+        near(pp.value(), 5.0, "点点距 3-4-5 = 5", 1.0e-9);
     }
 
     /**

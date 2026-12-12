@@ -265,6 +265,10 @@ public class SablestopNowConfig {
         try { return INSTANCE.sketchLineWidthPx.get(); } catch (IllegalStateException e) { return 1.5; }
     }
 
+    public static double sketchDimensionLineWidthPx() {
+        try { return INSTANCE.sketchDimensionLineWidthPx.get(); } catch (IllegalStateException e) { return 1.0; }
+    }
+
     public static double sketchGridLineWidthPx() {
         try { return INSTANCE.sketchGridLineWidthPx.get(); } catch (IllegalStateException e) { return 1.0; }
     }
@@ -368,6 +372,7 @@ public class SablestopNowConfig {
         // 全部是**GUI 像素**；渲染时按当前 worldPerPixel 换算成世界格。
         // 只影响显示/拾取，不改草图存储的几何长度。
         public final ModConfigSpec.DoubleValue sketchLineWidthPx;
+        public final ModConfigSpec.DoubleValue sketchDimensionLineWidthPx;
         public final ModConfigSpec.DoubleValue sketchGridLineWidthPx;
         public final ModConfigSpec.DoubleValue sketchPointSizePx;
         public final ModConfigSpec.DoubleValue sketchDimensionArrowPx;
@@ -613,9 +618,13 @@ public class SablestopNowConfig {
                               "草图显示尺寸（GUI 像素）。缩放只改变几何长度；线宽/点标记/箭头/文字屏幕大小不变。")
                       .push("sketch");
               sketchLineWidthPx = builder
-                      .comment("Sketch line width in GUI pixels (entities/dimensions/preview/construction).")
+                      .comment("Sketch line width in GUI pixels (entities/preview/construction).")
                       .translation("config.sablestopnow.sketch.line_width_px")
                       .defineInRange("line_width_px", 1.5, 0.5, 6.0);
+              sketchDimensionLineWidthPx = builder
+                      .comment("Dimension line/extension line width in GUI pixels (slightly thinner than geometry).")
+                      .translation("config.sablestopnow.sketch.dimension_line_width_px")
+                      .defineInRange("dimension_line_width_px", 1.0, 0.5, 3.0);
               sketchGridLineWidthPx = builder
                       .comment("Grid line width in GUI pixels.")
                       .translation("config.sablestopnow.sketch.grid_line_width_px")
@@ -627,7 +636,7 @@ public class SablestopNowConfig {
               sketchDimensionArrowPx = builder
                       .comment("Dimension arrow length in GUI pixels.")
                       .translation("config.sablestopnow.sketch.dimension_arrow_px")
-                      .defineInRange("dimension_arrow_px", 8.0, 2.0, 32.0);
+                      .defineInRange("dimension_arrow_px", 6.0, 1.0, 24.0);
               sketchDimensionOffsetPx = builder
                       .comment("Default distance from geometry to dimension line, in GUI pixels.")
                       .translation("config.sablestopnow.sketch.dimension_offset_px")

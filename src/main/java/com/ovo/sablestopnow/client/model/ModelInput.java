@@ -216,8 +216,13 @@ public final class ModelInput {
         }
     }
 
-    /** WASD/QE 的移动速度系数（格/秒，再乘以当前距离）。 */
-    private static final double KEY_MOVE_SPEED = 1.1;
+    /**
+     * WASD/方向键的移动速度：**屏幕像素/秒**。
+     *
+     * <p>以前是 `1.1 × 相机距离`，在正交草图里距离不随滚轮缩放变 ⇒ 放大后移动快得离谱。
+     * 改成按当帧 {@code worldPerPixel} 换算：放大（wpp 变小）就慢，缩小就快。
+     */
+    private static final double KEY_MOVE_PIXELS_PER_SECOND = 320.0;
 
     /**
      * WASD + 方向键上下 平移相机。
@@ -227,7 +232,7 @@ public final class ModelInput {
      *   <li><b>水平移动用视线的水平分量</b>，不吃俯仰角 —— 俯视时按 W 应该「往前」而不是「往下」；</li>
      *   <li><b>无惯性</b>：目标点与目标值一起改（{@link ModelCamera#offsetTargetImmediate}），
      *       松手即停，不会滑一段；</li>
-     *   <li><b>幅度随缩放变化</b>：速度正比于当前距离，拉近之后自然变慢，拉远之后自然变快。</li>
+     *   <li><b>幅度随缩放变化</b>：按当帧 worldPerPixel 换算，正交缩放/透视距离都覆盖。</li>
      * </ul>
      *
      * <p>⚠ 上下用<b>方向键</b>而不是 Q/E：Q 是原版的「丢弃物品」，按下去会把手里的东西扔了
@@ -279,7 +284,8 @@ public final class ModelInput {
             ahead = new Vec3(0, 0, 1);
         }
         final Vec3 right = new Vec3(-ahead.z, 0.0, ahead.x).normalize();
-        final double step = KEY_MOVE_SPEED * Math.max(2.0, ModelCamera.distance())
+        final double wpp = Math.max(1.0e-6, ModelCamera.worldPerPixel(mc));
+        final double step = KEY_MOVE_PIXELS_PER_SECOND * wpp
                 * Math.min(0.1, com.ovo.sablestopnow.client.gui.lib.Ui.frameDelta());
         ModelCamera.offsetTargetImmediate(new Vec3(
                 ahead.x * forward * step + right.x * strafe * step,

@@ -590,10 +590,9 @@ public final class SketchHud {
                 com.ovo.sablestopnow.client.gui.lib.Ui.mouseXd(),
                 com.ovo.sablestopnow.client.gui.lib.Ui.mouseYd(), 14.0);
         LABEL_HITS.clear(); // 每帧重建 ✓ 相机一动就跟着更新 ⇒ 不会点到旧位置 ✗
-        // 参考尺寸先画（在下面），已有尺寸后画（盖在上面）—— 已有的是"更硬"的信息
+        // 参考尺寸（括号 + 灰字）已按用户要求关闭：只画真正落下的驱动尺寸。
         final java.util.List<com.ovo.sablestopnow.sketch.SketchMeasure.Dimension> all =
                 new java.util.ArrayList<>();
-        all.addAll(com.ovo.sablestopnow.sketch.SketchMeasure.referenceDimensions(working));
         all.addAll(com.ovo.sablestopnow.sketch.SketchMeasure.existingDimensions(working));
         // ★ 诊断 ✓：一次分清"列表为空"✗ / "子结构为空"✗ / "投影失败"✗（三者处置完全不同 ✓）
         final long nowMs = System.currentTimeMillis();

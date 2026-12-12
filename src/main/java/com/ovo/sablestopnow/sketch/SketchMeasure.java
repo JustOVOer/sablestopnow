@@ -480,11 +480,35 @@ public final class SketchMeasure {
             for (int lj = li + 1; lj < parLines.size(); lj++) {
                 final int[] lb = parLines.get(lj).vars();
                 final int[] vars = {la[0], la[1], la[2], la[3], lb[0], lb[1], lb[2], lb[3]};
-                if (hasSameKindAndOperands(constraints, SketchSolver.PARALLEL, vars)) {
+                if (!hasSameKindAndOperands(constraints, SketchSolver.PARALLEL, vars)) {
+                    out.add(new ImpliedRelation(SketchSolver.PARALLEL, vars,
+                            "model.relation.parallel"));
+                }
+                // 用户要求：选中两条线就应能补**垂直**约束（不要求当前已经垂直）。
+                if (!hasSameKindAndOperands(constraints, SketchSolver.PERPENDICULAR, vars)) {
+                    out.add(new ImpliedRelation(SketchSolver.PERPENDICULAR, vars,
+                            "model.relation.perpendicular"));
+                }
+            }
+        }
+        // 用户要求：选中**点 + 线** → 可补“点在线上”（POINT_LINE_DISTANCE = 0）。
+        // 不要求点当前已经在线上；点了按钮由求解器把点拉到线上。
+        for (final Sketch.Entity point : sketch.entities()) {
+            if (point.kind() != Sketch.EntityKind.POINT) {
+                continue;
+            }
+            final int[] pv = point.vars();
+            for (final Sketch.Entity line : sketch.entities()) {
+                if (line.kind() != Sketch.EntityKind.LINE) {
                     continue;
                 }
-                out.add(new ImpliedRelation(SketchSolver.PARALLEL, vars,
-                        "model.relation.parallel"));
+                final int[] lv = line.vars();
+                final int[] vars = {pv[0], pv[1], lv[0], lv[1], lv[2], lv[3]};
+                if (hasSameKindAndOperands(constraints, SketchSolver.POINT_LINE_DISTANCE, vars)) {
+                    continue;
+                }
+                out.add(new ImpliedRelation(SketchSolver.POINT_LINE_DISTANCE, vars,
+                        "model.relation.point_on_line"));
             }
         }
         // 等长：两条线段长度在容差内相等

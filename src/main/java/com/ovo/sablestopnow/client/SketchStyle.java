@@ -22,6 +22,7 @@ public final class SketchStyle {
     private static double worldPerPixel = 0.01;
 
     private static double lineWidthPx = 1.5;
+    private static double dimensionLineWidthPx = 1.0;
     private static double gridLineWidthPx = 1.0;
     private static double pointSizePx = 8.0;
     private static double dimensionArrowPx = 8.0;
@@ -41,6 +42,7 @@ public final class SketchStyle {
     public static void beginFrame(final double value) {
         worldPerPixel = (Double.isFinite(value) && value > 1.0e-9) ? value : 0.01;
         lineWidthPx = positive(SablestopNowConfig.sketchLineWidthPx(), 1.5);
+        dimensionLineWidthPx = positive(SablestopNowConfig.sketchDimensionLineWidthPx(), 1.0);
         gridLineWidthPx = positive(SablestopNowConfig.sketchGridLineWidthPx(), 1.0);
         pointSizePx = positive(SablestopNowConfig.sketchPointSizePx(), 8.0);
         dimensionArrowPx = positive(SablestopNowConfig.sketchDimensionArrowPx(), 8.0);
@@ -73,6 +75,11 @@ public final class SketchStyle {
 
     public static double lineHalfWorld() {
         return lineWidthWorld() * 0.5;
+    }
+
+    /** 尺寸线/界线专用半宽：比草图图元线略细。 */
+    public static double dimensionLineHalfWorld() {
+        return pxToWorld(dimensionLineWidthPx) * 0.5;
     }
 
     public static double gridLineHalfWorld() {

@@ -2783,7 +2783,19 @@ public final class SketchRenderer {
         while (sweep < -Math.PI) {
             sweep += 2 * Math.PI;
         }
-        final double r = 0.8;
+        // ★ 角度尺寸拖动：数字覆盖位置只控制**弧半径**（角度本身不变）。
+        //   这样数字始终落在弧上，拖动时整条角度尺寸跟着走，而不是数字单独飞。
+        final double[] labelOv = SketchHud.labelOverride(ci);
+        final double midAngle = a0 + sweep * 0.5;
+        final double midUx = Math.cos(midAngle);
+        final double midUy = Math.sin(midAngle);
+        double r = 0.8;
+        if (labelOv != null) {
+            final double proj = (labelOv[0] - ip[0]) * midUx
+                    + (labelOv[1] - ip[1]) * midUy;
+            r = Math.max(0.15, Math.min(5.0, Math.abs(proj)));
+        }
+        DIM_TEXT_ANCHORS.put(ci, new double[] {ip[0] + midUx * r, ip[1] + midUy * r});
         final int steps = 16;
         int drawn = 0;
         double pu = ip[0] + Math.cos(a0) * r;
@@ -2857,7 +2869,8 @@ public final class SketchRenderer {
         //     相机一动它就跑偏 ✓（"全是像素线"也是因为画到了远处/极近处）
         final Vec3 a = world(cameraPos, renderPose, sketch, ua, va);
         final Vec3 b = world(cameraPos, renderPose, sketch, ub, vb);
-        quadLine(vcq, pose, a, b, colour);
+        // 尺寸线/界线比图元线更细；不参与 barScale 悬停加粗。
+        quadLine(vcq, pose, a, b, colour, SketchStyle.dimensionLineHalfWorld());
     }
 
     /** 界线：从几何点引到尺寸线端点（两端各留缝/超出）✓。 */
@@ -3493,6 +3506,13 @@ public final class SketchRenderer {
      */
     private static void quadLine(final VertexConsumer vc, final PoseStack.Pose pose,
                                  final Vec3 a, final Vec3 b, final float[] colour) {
+        quadLine(vc, pose, a, b, colour, SketchStyle.lineHalfWorld() * barScale);
+    }
+
+    /** 指定半宽版本：尺寸线用更细的半宽，不参与悬停加粗。 */
+    private static void quadLine(final VertexConsumer vc, final PoseStack.Pose pose,
+                                 final Vec3 a, final Vec3 b, final float[] colour,
+                                 final double halfWidth) {
         // ★★ 3D **立体棒**（有长、宽、厚）✓
         //   宽 W = 0.05 格：方向 = normalize(dir × 平面法线) ⇒ **永远躺在基准面内** ✓
         //     （以前用 quadUp 可能是默认值 ⇒ 宽度落到法线方向 ⇒ 正对基准面看没有宽度 ✗）
@@ -3526,7 +3546,7 @@ public final class SketchRenderer {
         if (side.lengthSqr() < 1.0e-9) {
             side = dir.cross(new Vec3(1, 0, 0));
         }
-        side = side.normalize().scale(SketchStyle.lineHalfWorld() * barScale);
+        side = side.normalize().scale(halfWidth);
         // 只画面向相机的一片；不画厚度侧面，避免侧看时变粗。
         final Vec3 a0 = a.subtract(side);
         final Vec3 a1 = a.add(side);

@@ -69,6 +69,7 @@ public final class SolidTextureCache {
     /** 资源重载时调用 —— 旧的 sprite 已经指向失效的图集位置。 */
     public static void invalidate() {
         CACHE.clear();
+        SolidRenderMeshCache.invalidate();
     }
 
     /**

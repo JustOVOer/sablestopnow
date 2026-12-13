@@ -62,6 +62,8 @@ public final class ModelMode {
     private static volatile boolean graphFailed;
     private static int graphToken;
     private static long graphPrepareStartNanos;
+    /** 正在等客户端后台几何求值（P1.2）；等完再开始建特征图。 */
+    private static boolean graphWaitingEval;
 
     /**
      * 模型模式下「光标是否应当保持自由」。
@@ -188,6 +190,14 @@ public final class ModelMode {
             return;
         }
         if (!on) {
+            // P1.2：几何还在后台算。等 worker 完成后再重新开始“建特征图”流程。
+            if (graphPreparing && graphWaitingEval) {
+                if (!com.ovo.sablestopnow.sketch.SolidClientState.isEvaluating()) {
+                    graphWaitingEval = false;
+                    beginGraphPrepare(mc);
+                }
+                return;
+            }
             // 建图完成 ⇒ 现在才真正进入模型视图（用户要求：建完再进）
             if (graphPreparing && graphPrepared) {
                 graphPreparing = false;
@@ -221,10 +231,23 @@ public final class ModelMode {
         graphPreparing = true;
         graphPrepared = false;
         graphFailed = false;
+        graphWaitingEval = false;
         graphPrepareStartNanos = System.nanoTime();
         final int token = ++graphToken;
+        // P1.2：几何求值在后台。等它完成，不要拿空/旧几何去建特征图。
+        if (com.ovo.sablestopnow.sketch.SolidClientState.isEvaluating()) {
+            graphWaitingEval = true;
+            chat("model.prompt.graph_building");
+            return;
+        }
         final java.util.List<com.ovo.sablestopnow.sketch.Solid.Placed> placed =
                 com.ovo.sablestopnow.sketch.SolidClientState.placed(mc.level);
+        // 这一下可能刚刚把后台求值排上（几何签名变了）。
+        if (com.ovo.sablestopnow.sketch.SolidClientState.isEvaluating()) {
+            graphWaitingEval = true;
+            chat("model.prompt.graph_building");
+            return;
+        }
         System.out.println("[load] model-entry-begin placed=" + placed.size());
         // 缓存都在（第二次进入）⇒ 不提示、不等待，直接进
         if (com.ovo.sablestopnow.sketch.Features.isPrepared(placed)) {
@@ -249,6 +272,7 @@ public final class ModelMode {
         graphPreparing = false;
         graphPrepared = false;
         graphFailed = false;
+        graphWaitingEval = false;
         chat("model.prompt.graph_cancelled");
     }
 

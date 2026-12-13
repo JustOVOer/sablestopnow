@@ -490,8 +490,68 @@ public final class Features {
                 && Math.abs(e[1].z - seg[2]) < 1.0e-6);
     }
 
+    /**
+     * 按**身份**比较的弱键。
+     *
+     * <p>⚠ 不能直接拿 {@link Solid.Placed} 当 {@code WeakHashMap} 的键：
+     * 它的 record {@code hashCode()} 会递归哈希 mesh（遍历全部顶点/索引），
+     * 而 {@code Features.of} 在渲染路径上每帧都会查缓存 —— 大网格会直接把帧率拖死。
+     */
+    private static final class PlacedKey extends java.lang.ref.WeakReference<Solid.Placed> {
+        private final int hash;
+
+        PlacedKey(final Solid.Placed placed) {
+            super(placed);
+            this.hash = System.identityHashCode(placed);
+        }
+
+        @Override
+        public int hashCode() {
+            return hash;
+        }
+
+        @Override
+        public boolean equals(final Object other) {
+            if (this == other) {
+                return true;
+            }
+            if (!(other instanceof final PlacedKey that)) {
+                return false;
+            }
+            final Solid.Placed mine = get();
+            return mine != null && mine == that.get();
+        }
+    }
+
+    /** 网格身份的弱键（同上，避免对 mesh 做深度 hashCode）。 */
+    private static final class MeshKey extends java.lang.ref.WeakReference<SolidMesh.Mesh> {
+        private final int hash;
+
+        MeshKey(final SolidMesh.Mesh mesh) {
+            super(mesh);
+            this.hash = System.identityHashCode(mesh);
+        }
+
+        @Override
+        public int hashCode() {
+            return hash;
+        }
+
+        @Override
+        public boolean equals(final Object other) {
+            if (this == other) {
+                return true;
+            }
+            if (!(other instanceof final MeshKey that)) {
+                return false;
+            }
+            final SolidMesh.Mesh mine = get();
+            return mine != null && mine == that.get();
+        }
+    }
+
     /** 缓存（键是 {@link Solid.Placed} 实例 ⇒ 模型变了键就变了 ✓）。 */
-    private static final Map<Solid.Placed, Graph> CACHE =
+    private static final Map<PlacedKey, Graph> CACHE =
             java.util.Collections.synchronizedMap(new java.util.WeakHashMap<>());
 
     /** 取（或建）一个实体的特征图 ✓。 */
@@ -499,7 +559,7 @@ public final class Features {
         if (placed == null) {
             return EMPTY;
         }
-        final Graph cached = CACHE.get(placed);
+        final Graph cached = CACHE.get(new PlacedKey(placed));
         if (cached != null) {
             return cached;
         }
@@ -538,7 +598,7 @@ public final class Features {
             return true;
         }
         for (final Solid.Placed p : placedList) {
-            if (p != null && CACHE.get(p) == null && !FAILED.contains(p)) {
+            if (p != null && CACHE.get(new PlacedKey(p)) == null && !FAILED.contains(p)) {
                 return false;
             }
         }
@@ -568,11 +628,11 @@ public final class Features {
 
     /** 真正建图：如果登记过"源图 + 变换"，就复用源图；否则从 placed.mesh 重建。 */
     private static void buildInto(final Solid.Placed placed) {
-        if (placed == null || CACHE.get(placed) != null) {
+        if (placed == null || CACHE.get(new PlacedKey(placed)) != null) {
             return;
         }
         final long t0 = System.nanoTime();
-        final TransformSpec spec = TRANSFORMS.remove(placed);
+        final TransformSpec spec = TRANSFORMS.remove(new PlacedKey(placed));
         final Graph graph;
         if (spec != null) {
             final Graph source = ofMeshCached(spec.sourceId(), spec.mesh());
@@ -581,7 +641,7 @@ public final class Features {
         } else {
             graph = build(placed);
         }
-        CACHE.put(placed, graph);
+        CACHE.put(new PlacedKey(placed), graph);
         final SolidMesh.Mesh mesh = placed.mesh();
         System.out.println("[load] featureGraph body=" + placed.solid().body()
                 + " idx=" + placed.solid().index()
@@ -611,7 +671,7 @@ public final class Features {
             final long t0 = System.nanoTime();
             int built = 0;
             for (final Solid.Placed p : snapshot) {
-                if (p == null || CACHE.get(p) != null || FAILED.contains(p)) {
+                if (p == null || CACHE.get(new PlacedKey(p)) != null || FAILED.contains(p)) {
                     continue;
                 }
                 try {
@@ -634,7 +694,7 @@ public final class Features {
                                  double areaScale) {
     }
 
-    private static final Map<Solid.Placed, TransformSpec> TRANSFORMS =
+    private static final Map<PlacedKey, TransformSpec> TRANSFORMS =
             java.util.Collections.synchronizedMap(new java.util.WeakHashMap<>());
 
     /**
@@ -652,7 +712,7 @@ public final class Features {
         if (placed == null) {
             return;
         }
-        TRANSFORMS.put(placed, new TransformSpec(sourceId, sourceMesh, point, direction, areaScale));
+        TRANSFORMS.put(new PlacedKey(placed), new TransformSpec(sourceId, sourceMesh, point, direction, areaScale));
     }
 
     /**
@@ -665,7 +725,7 @@ public final class Features {
      */
     public static void put(final Solid.Placed placed, final Graph graph) {
         if (placed != null && graph != null) {
-            CACHE.put(placed, graph);
+            CACHE.put(new PlacedKey(placed), graph);
         }
     }
 
@@ -673,19 +733,19 @@ public final class Features {
      * 按网格对象缓存特征图（克隆的源几何来自 `evaluateSelected` 的缓存，
      * 同一个网格对象在多次创建/参数调整间复用，没必要反复建图）。
      */
-    private static final Map<SolidMesh.Mesh, Graph> MESH_CACHE =
+    private static final Map<MeshKey, Graph> MESH_CACHE =
             java.util.Collections.synchronizedMap(new java.util.WeakHashMap<>());
 
     public static Graph ofMeshCached(final java.util.UUID solidId, final SolidMesh.Mesh mesh) {
         if (mesh == null || mesh.isEmpty()) {
             return new Graph(solidId, List.of(), List.of(), List.of());
         }
-        final Graph cached = MESH_CACHE.get(mesh);
+        final Graph cached = MESH_CACHE.get(new MeshKey(mesh));
         if (cached != null) {
             return cached;
         }
         final Graph built = buildMesh(solidId, mesh);
-        MESH_CACHE.put(mesh, built);
+        MESH_CACHE.put(new MeshKey(mesh), built);
         return built;
     }
 

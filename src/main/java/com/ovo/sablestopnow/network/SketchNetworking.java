@@ -90,7 +90,9 @@ public final class SketchNetworking {
             broadcast(level);
             // ⚠ 草图改了 → 引用它的实体的几何也变了（盒分解是**现算**的），
             // 所以碰撞必须跟着重建。漏了这一步就会出现"改了草图，碰撞还是旧的"。
-            com.ovo.sablestopnow.server.SolidCollisionService.rebuild(level, sketch.body());
+            // ★ 不立即重建：入队后由服务端 tick 合并处理
+            //   （草图+实体两条保存路径可能同一 tick 到达，立即重建会做两次）
+            com.ovo.sablestopnow.server.SolidCollisionService.markDirty(level, sketch.body());
         }
 
         @Override
@@ -128,7 +130,7 @@ public final class SketchNetworking {
                 }
                 // 实体没了 → 碰撞也要跟着清掉（否则碰撞会留在空气里）
                 if (body != null) {
-                    com.ovo.sablestopnow.server.SolidCollisionService.rebuild(level, body);
+                    com.ovo.sablestopnow.server.SolidCollisionService.markDirty(level, body);
                 }
             }
         }

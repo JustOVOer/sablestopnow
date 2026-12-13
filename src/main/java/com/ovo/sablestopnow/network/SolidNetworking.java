@@ -133,7 +133,7 @@ public final class SolidNetworking {
             //   它们的新建/编辑/删除只需广播渲染数据。以前每建一个克隆都会
             //   把整个结构的碰撞、质量、凸分解全部重跑一遍 ⇒ 实例实测卡好几秒。
             if (needsCollisionRebuild(existing, solid)) {
-                com.ovo.sablestopnow.server.SolidCollisionService.rebuild(level, solid.body());
+                com.ovo.sablestopnow.server.SolidCollisionService.markDirty(level, solid.body());
             }
         }
 
@@ -180,7 +180,7 @@ public final class SolidNetworking {
             if (data.remove(this.solidId)) {
                 broadcast(level);
                 if (body != null && (existing == null || !isDerivedOnly(existing))) {
-                    com.ovo.sablestopnow.server.SolidCollisionService.rebuild(level, body);
+                    com.ovo.sablestopnow.server.SolidCollisionService.markDirty(level, body);
                 }
             }
         }

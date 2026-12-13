@@ -18,12 +18,15 @@ import dev.ryanhcode.sable.sublevel.ServerSubLevel;
 import dev.ryanhcode.sable.sublevel.system.SubLevelPhysicsSystem;
 
 import net.minecraft.resources.ResourceLocation;
+import net.minecraft.server.MinecraftServer;
 import net.minecraft.server.level.ServerLevel;
 import org.joml.Quaterniond;
 import org.joml.Vector3d;
 
 import java.util.ArrayList;
 import java.util.HashMap;
+import java.util.Iterator;
+import java.util.LinkedHashMap;
 import java.util.List;
 import java.util.Map;
 import java.util.UUID;
@@ -73,6 +76,168 @@ public final class SolidCollisionService {
 
     /** 本次服务器运行里**已经补建过碰撞**的 body ✓（成功才记 ✓ 失败留到下次 ✓）。 */
     private static final java.util.Set<UUID> SELF_HEALED = new java.util.HashSet<>();
+
+    /** 上一次成功重建时的内容指纹 + 子结构实例（实例变了说明卸载重载，必须重建）。 */
+    private record Built(ServerSubLevel sub, String stamp, boolean hadCollision) {
+    }
+
+    /** 待重建的 body（网络包/草图保存/蓝图放置只入队，不立刻重建）。 */
+    private record Dirty(ServerLevel level, UUID body, boolean selfHeal) {
+    }
+
+    private static final Map<String, Built> BUILT = new HashMap<>();
+    private static final Map<String, Dirty> DIRTY = new LinkedHashMap<>();
+    /** 每 tick 最多处理几个 body；实际还会受时间预算限制。 */
+    private static final int MAX_BODIES_PER_TICK = 1;
+    /** 处理队列的时间预算（纳秒）。超过且已处理至少一个就停，剩下的下 tick 继续。 */
+    private static final long QUEUE_BUDGET_NS = 5_000_000L;
+
+    private static String key(final ServerLevel level, final UUID body) {
+        return level.dimension().location() + "#" + body;
+    }
+
+    private static void forget(final ServerLevel level, final UUID body) {
+        synchronized (BUILT) {
+            BUILT.remove(key(level, body));
+        }
+    }
+
+    /**
+     * 标记一个 body 需要重建。同一个 body 多次标记只保留一次（自愈标记会合并）。
+     * 必须在服务端线程调用。
+     */
+    public static void markDirty(final ServerLevel level, final UUID body) {
+        markDirty(level, body, false);
+    }
+
+    public static void markDirty(final ServerLevel level, final UUID body, final boolean selfHeal) {
+        if (level == null || body == null) {
+            return;
+        }
+        synchronized (DIRTY) {
+            final String k = key(level, body);
+            final Dirty old = DIRTY.get(k);
+            DIRTY.put(k, new Dirty(level, body, selfHeal || (old != null && old.selfHeal())));
+        }
+    }
+
+    /**
+     * 处理待重建队列。由服务端 tick 调用。
+     *
+     * <p>只做“合并 + 预算”，不改变 {@link #rebuild} 的几何语义：
+     * 真正重建仍然走原来的 {@code clear + 全量构建}。
+     */
+    public static void tick(final MinecraftServer server) {
+        if (server == null) {
+            return;
+        }
+        final long start = System.nanoTime();
+        int done = 0;
+        while (done < MAX_BODIES_PER_TICK) {
+            final Dirty dirty;
+            synchronized (DIRTY) {
+                final Iterator<Map.Entry<String, Dirty>> it = DIRTY.entrySet().iterator();
+                if (!it.hasNext()) {
+                    return;
+                }
+                dirty = it.next().getValue();
+                it.remove();
+            }
+            if (dirty.level().getServer() != server) {
+                continue;
+            }
+            try {
+                final ServerSubLevel sub = find(dirty.level(), dirty.body());
+                if (sub == null) {
+                    // 结构还没加载；ensureCollisions 下一轮会再入队。
+                    clear(dirty.level(), dirty.body());
+                    forget(dirty.level(), dirty.body());
+                    continue;
+                }
+            final List<Solid> solids = SolidData.get(dirty.level()).ofBody(dirty.body());
+            if (solids.isEmpty()) {
+                // 实体被删光：必须清掉旧碰撞，否则空气里会留下挡路的壳。
+                clear(dirty.level(), dirty.body());
+                forget(dirty.level(), dirty.body());
+                SELF_HEALED.add(dirty.body());
+                continue;
+            }
+            final String stamp = bodyStamp(dirty.level(), dirty.body());
+            final Built prev;
+            synchronized (BUILT) {
+                prev = BUILT.get(key(dirty.level(), dirty.body()));
+            }
+            if (prev != null && prev.sub() == sub && prev.stamp().equals(stamp)
+                    && prev.hadCollision()) {
+                if (dirty.selfHeal()) {
+                    SELF_HEALED.add(dirty.body());
+                }
+                continue; // 内容没变，且上次确实建出了碰撞 ⇒ 跳过
+            }
+            final boolean had = rebuildInternal(dirty.level(), dirty.body(), sub);
+            synchronized (BUILT) {
+                BUILT.put(key(dirty.level(), dirty.body()),
+                        new Built(sub, stamp, had));
+            }
+            if (dirty.selfHeal() && had) {
+                SELF_HEALED.add(dirty.body());
+                // 软 CCD（用户建议 ✓）：只在该实体第一次补建时打开一次。
+                com.ovo.sablestopnow.physics.SablePhysicsExt.enableSoftCcd(
+                        dev.ryanhcode.sable.physics.impl.rapier.Rapier3D.getSceneHandle(dirty.level()),
+                        dev.ryanhcode.sable.physics.impl.rapier.Rapier3D.getID(sub), 0.5);
+                com.ovo.sablestopnow.SablestopNow.LOGGER.info(
+                        "[sablestopnow] 碰撞自愈: body={} 的实体碰撞已补建 ✓"
+                                + "（重开存档后凸包不会自己回来 ✗ 见 ensureCollisions 的注释 ✓）",
+                        dirty.body());
+            }
+            } catch (final RuntimeException e) {
+                com.ovo.sablestopnow.SablestopNow.LOGGER.warn(
+                        "[sablestopnow] 碰撞重建失败 body={}: {}", dirty.body(), e.toString());
+            }
+            done++;
+            if (System.nanoTime() - start >= QUEUE_BUDGET_NS) {
+                break;
+            }
+        }
+    }
+
+    /**
+     * 一个 body 的内容指纹。
+     *
+     * <p>用存档序列化器（和网络/落盘同一份）做精确比较；包含碰撞配置。
+     * 不用 {@code hashCode()}：这里要的是“是否完全一样”，碰撞代价远低于误判。
+     */
+    private static String bodyStamp(final ServerLevel level, final UUID bodyId) {
+        final List<Solid> solids = new ArrayList<>(SolidData.get(level).ofBody(bodyId));
+        solids.sort((a, b) -> {
+            final int byIndex = Integer.compare(a.index(), b.index());
+            return byIndex != 0 ? byIndex : a.id().compareTo(b.id());
+        });
+        final StringBuilder sb = new StringBuilder(256);
+        for (final Solid solid : solids) {
+            sb.append(SolidData.writeSolid(solid)).append('\n');
+        }
+        final var allSketches = SketchData.get(level).all();
+        final java.util.Set<UUID> seen = new java.util.HashSet<>();
+        for (final Solid solid : solids) {
+            if (solid.shape() instanceof Solid.Shape.Plane
+                    || solid.shape() instanceof Solid.Shape.TriggerPoint
+                    || solid.shape() instanceof Solid.Shape.Text) {
+                continue;
+            }
+            if (!seen.add(solid.sketchId())) {
+                continue;
+            }
+            final Sketch sketch = allSketches.get(solid.sketchId());
+            if (sketch != null) {
+                sb.append(SketchData.writeSketch(sketch)).append('\n');
+            }
+        }
+        sb.append("cfg=").append(DENSITY)
+                .append(',').append(com.ovo.sablestopnow.SablestopNowConfig.hullInset())
+                .append(',').append(com.ovo.sablestopnow.SablestopNowConfig.hullMaxPieces());
+        return sb.toString();
+    }
 
     /**
      * ⚠⚠ **临时开关：自愈先关掉** ✗（2026-10-03 17:1x 实机事故 ✓）。
@@ -132,21 +297,21 @@ public final class SolidCollisionService {
             if (patchSub == null) {
                 continue; // 结构还没加载 —— 下次再来 ✓（**不要**标记成已处理 ✗）
             }
-            rebuild(level, body);
-            // 软 CCD（用户建议 ✓）：只在该实体第一次补建时打开一次 ✓（只开标志 ✓ 独立变量 ✓）
-            com.ovo.sablestopnow.physics.SablePhysicsExt.enableSoftCcd(
-                    dev.ryanhcode.sable.physics.impl.rapier.Rapier3D.getSceneHandle(level),
-                    dev.ryanhcode.sable.physics.impl.rapier.Rapier3D.getID(patchSub), 0.5);
-            SELF_HEALED.add(body);
-            com.ovo.sablestopnow.SablestopNow.LOGGER.info(
-                    "[sablestopnow] 碰撞自愈: body={} 的实体碰撞已补建 ✓"
-                            + "（重开存档后凸包不会自己回来 ✗ 见 ensureCollisions 的注释 ✓）", body);
+            // ★ 不再在这里直接重建：入队后由 tick 预算处理。
+            //   进世界时多个 body 同时补建会把一整个 tick 卡住（实测 2.2 秒落后）。
+            markDirty(level, body, true);
         }
     }
 
     /** 服务器停了：自愈记录也要清 ✓（否则换存档后新 body 会被误判成"已补过" ✗）。 */
     public static void clearSelfHeal() {
         SELF_HEALED.clear();
+        synchronized (BUILT) {
+            BUILT.clear();
+        }
+        synchronized (DIRTY) {
+            DIRTY.clear();
+        }
     }
 
     /**
@@ -158,21 +323,31 @@ public final class SolidCollisionService {
      *
      * <p>⚠ 只能在**服务端线程**上调用。
      */
-    public static void rebuild(final ServerLevel level, final UUID bodyId) {
-        clear(level, bodyId);
-
+    public static boolean rebuild(final ServerLevel level, final UUID bodyId) {
         final ServerSubLevel sub = find(level, bodyId);
         if (sub == null) {
+            clear(level, bodyId);
+            forget(level, bodyId);
             // 结构没加载 —— 不是错误。等它加载/玩家再改一次时重建。
-            return;
+            return false;
         }
+        final String stamp = bodyStamp(level, bodyId);
+        final boolean had = rebuildInternal(level, bodyId, sub);
+        BUILT.put(key(level, bodyId), new Built(sub, stamp, had));
+        return had;
+    }
+
+    private static boolean rebuildInternal(final ServerLevel level, final UUID bodyId,
+                                           final ServerSubLevel sub) {
+        clear(level, bodyId);
+
         final List<Solid> solids = SolidData.get(level).ofBody(bodyId);
         if (solids.isEmpty()) {
-            return;
+            return false;
         }
         final SubLevelPhysicsSystem system = SubLevelPhysicsSystem.get(level);
         if (system == null) {
-            return;
+            return false;
         }
         final PhysicsPipeline pipeline = system.getPipeline();
         final List<Sketch> sketches = new ArrayList<>(SketchData.get(level).all().values());
@@ -181,6 +356,7 @@ public final class SolidCollisionService {
         final List<Tracked> built = new ArrayList<>();
         final long t0 = System.nanoTime();
         int boxPathCount = 0;
+        boolean any = false;
         // ⚠ 先清掉**已经没有实体对应的**体素装置（实体被删掉了）。
         //   实体被删时它已不在 solids 里，只能按"活着的 id 集合"反查 ——
         //   否则旧装置会留下：既泄漏，又留下**看不见却挡路的残留碰撞**。
@@ -193,7 +369,9 @@ public final class SolidCollisionService {
             //   体素路径是"一个碰撞体喂 N 个盒子"，没有刚体/约束/求解器开销。
             //   **平面实体仍走盒子路**：那更省，而且没有阶梯误差。
             if (VoxelCollisionService.usesVoxelPath(solid, sketch)) {
-                VoxelCollisionService.rebuild(level, bodyId, sub, solid, sketch);
+                if (VoxelCollisionService.rebuild(level, bodyId, sub, solid, sketch) > 0) {
+                    any = true;
+                }
                 continue; // 不再给它建盒子刚体 —— 两套同时存在会互相打架
             }
             // ⚠ 走**实体自己的**碰撞几何（拉伸是轴对齐盒、旋转是分楔 OBB），
@@ -231,7 +409,9 @@ public final class SolidCollisionService {
         if (!built.isEmpty()) {
             BY_DIMENSION.computeIfAbsent(level.dimension().location(), k -> new HashMap<>())
                     .put(bodyId, built);
+            any = true;
         }
+        return any;
     }
 
     /** 建一个盒子刚体并焊到子结构上（支持任意朝向的盒子）。 */
@@ -335,6 +515,13 @@ public final class SolidCollisionService {
 
     /** 维度卸载时清干净，免得静态表里留着已经失效的 handle。 */
     public static void clearDimension(final ServerLevel level) {
+        final String prefix = level.dimension().location() + "#";
+        synchronized (BUILT) {
+            BUILT.keySet().removeIf(k -> k.startsWith(prefix));
+        }
+        synchronized (DIRTY) {
+            DIRTY.keySet().removeIf(k -> k.startsWith(prefix));
+        }
         final Map<UUID, List<Tracked>> perBody =
                 BY_DIMENSION.remove(level.dimension().location());
         if (perBody == null) {

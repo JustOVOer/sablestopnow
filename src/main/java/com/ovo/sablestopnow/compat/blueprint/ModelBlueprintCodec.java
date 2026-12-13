@@ -254,9 +254,10 @@ public final class ModelBlueprintCodec {
                                 placed.body(), e.toString());
                     }
                     restored++;
-                    // 蓝图先放方块、后补模型；模型碰撞必须在这里补建，
+                    // 蓝图先放方块、后补模型；模型碰撞必须在这里标记补建，
                     // 否则物理会停在“只有方块没有模型”的状态。
-                    SolidCollisionService.rebuild(level, placed.body());
+                    // 具体重建由服务端 tick 合并执行，避免一次放置多个 body 时卡 tick。
+                    SolidCollisionService.markDirty(level, placed.body());
                 }
             } catch (final RuntimeException e) {
                 SablestopNow.LOGGER.warn("[blueprint-model] apply body {} failed: {}",

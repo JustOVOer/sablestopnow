@@ -205,18 +205,17 @@ public class ModRenderTypes {
     );
 
     /**
-     * 实体**贴图**：方块图集 + alpha 裁剪。
+     * 实体**贴图**：方块图集 + alpha 裁剪 + **背面剔除**。
      *
-     * <p>用原版的 {@code entityCutoutNoCull} 而不是自己拼 CompositeState：
-     * 方块贴图要的就是"图集 + 镂空"这套状态（树叶/玻璃/栅栏的镂空跟着贴图走），
-     * 而且它走实体光照管线，顶点里带的 light/overlay 才有意义。
-     * 自己拼一套极易漏掉某段状态（比如 alpha 测试），表现为"玻璃画成实心"。
+     * <p>P3.1：我们的实体是求值完成的闭合壳，背面不需要提交；用
+     * {@code entityCutout}（带 cull）而不是 {@code entityCutoutNoCull}。
+     * 孔洞/圆管内壁仍然保留，因为它们的绕序本来就是朝外的。
      *
      * <p>⚠ 顶点格式是 {@code NEW_ENTITY} —— 写顶点时必须带上
      * {@code setColor / setUv / setOverlay / setLight / setNormal}，缺一个都会读出垃圾。
      */
     public static final RenderType SOLID_TEXTURED =
-            RenderType.entityCutoutNoCull(net.minecraft.world.inventory.InventoryMenu.BLOCK_ATLAS);
+            RenderType.entityCutout(net.minecraft.world.inventory.InventoryMenu.BLOCK_ATLAS);
 
     private static RenderType boxType(final String name, final boolean noDepth) {
         return RenderType.create(

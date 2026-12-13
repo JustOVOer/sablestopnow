@@ -10,6 +10,8 @@ import java.util.HashMap;
 import java.util.List;
 import java.util.Map;
 import java.util.UUID;
+import java.util.concurrent.ExecutorService;
+import java.util.concurrent.Executors;
 
 /**
  * 客户端侧的**实体**镜像：服务端权威，这里只做投影。
@@ -37,8 +39,18 @@ public final class SolidClientState {
                 + parsed.all().size() + " ms=" + ((System.nanoTime() - t0) / 1_000_000L));
     }
 
-    public static void clear() {
+    public static synchronized void clear() {
         BY_DIMENSION.clear();
+        placedSig = "";
+        placedCache = List.of();
+        BODY_CACHE.clear();
+        CROSS_LOGGED.clear();
+        lastDimension = null;
+        lastSolids = List.of();
+        lastSketches = List.of();
+        evalGeneration++;
+        evaluating = false;
+        pendingSig = "";
     }
 
     /**
@@ -109,8 +121,14 @@ public final class SolidClientState {
      *
      * <p>⚠ 这里必须用**同一个维度**的草图，而且解析不到的草图要被跳过 ——
      * 草图可能还没同步过来。渲染和碰撞都走这一个入口，免得两处各拼一次还算得不一样。
+     *
+     * <h2>P1.2：求值不在渲染线程做</h2>
+     *
+     * 几何变了的 body 交给单线程 worker；{@link #placed} 立即返回**上一次的完好结果**
+     * （last-good），下一帧/下一 tick 再换成新结果。首次加载时可能短暂为空，
+     * 由调用方显示“构建中”，但渲染线程不会被 CSG 卡住。
      */
-    /** 上次算 placed 时的内容签名 + 结果（**每帧重算会卡死** ⇒ 必须缓存 ✓）。 */
+    /** 上次发布的内容签名 + 结果（**每帧重算会卡死** ⇒ 必须缓存 ✓）。 */
     private static String placedSig = "";
     private static List<Solid.Placed> placedCache = List.of();
 
@@ -122,104 +140,345 @@ public final class SolidClientState {
      * 所有结构的切割/圆角 CSG 全部重跑一遍 —— 实测一个 24 实体的复杂结构会让
      * 创建克隆卡住好几秒（用户反馈"克隆创建出现长时间卡顿"）。
      *
-     * <p>现在先按 body 分组、各自算签名：只有内容真的变了的 body 才重算，
-     * 其它 body 直接复用上一次的 Placed（Placed 实例复用也让 Features 的缓存继续有效）。
+     * <p>现在先按 body 分组、各自算签名：只有**几何**真的变了的 body 才重算；
+     * 只换贴图/外观时直接复用旧几何，只换 {@code Placed} 里的 {@code Solid} 包装。
      */
     private static final Map<String, BodyCache> BODY_CACHE = new HashMap<>();
+    /** 跨 body 引用只打一次日志（否则每帧 plan 都会刷屏）。 */
+    private static final java.util.Set<String> CROSS_LOGGED = new java.util.HashSet<>();
 
-    private record BodyCache(String sig, List<Solid.Placed> placed) {
+    private record BodyCache(String geomSig, String appearanceSig,
+                             List<Solid.Placed> placed) {
+    }
+
+    /** 一个 body 的求值输入（solids 保持原顺序，签名用排序后的副本，互不影响）。 */
+    private record BodyInput(UUID body, List<Solid> solids,
+                             String geomSig, String appearanceSig) {
+    }
+
+    /** 一次求值计划。 */
+    private record Plan(ResourceLocation dimension, String sig, List<BodyInput> bodies,
+                        List<Solid> allSolids, List<Sketch> sketches,
+                        boolean crossBody, List<UUID> dirty) {
+    }
+
+    /** 客户端求值 worker：单线程，顺序执行，避免和渲染/特征图抢 CPU。 */
+    private static final ExecutorService EVAL_WORKER = Executors.newSingleThreadExecutor(r -> {
+        final Thread t = new Thread(r, "sablestopnow-model-eval");
+        t.setDaemon(true);
+        return t;
+    });
+
+    /** 是否还有一次几何求值在后台跑（模型视图需要等它）。 */
+    private static volatile boolean evaluating;
+    private static long evalGeneration;
+    private static String pendingSig = "";
+    /** 上一次 plan 用的镜像列表身份（每帧复用，避免反复拼完整签名）。 */
+    private static ResourceLocation lastDimension;
+    private static List<Solid> lastSolids = List.of();
+    private static List<Sketch> lastSketches = List.of();
+
+    public static boolean isEvaluating() {
+        return evaluating;
     }
 
     public static synchronized List<Solid.Placed> placed(final ResourceLocation dimension) {
         final List<Solid> solids = in(dimension);
         final List<Sketch> sketches = SketchClientState.in(dimension);
-        // 草图签名：变量/约束/图元数量（与旧实现一致）
-        final StringBuilder sketchSig = new StringBuilder();
-        for (final Sketch k : sketches) {
-            sketchSig.append(k.id()).append(':')
-                    .append(java.util.Arrays.hashCode(k.variables())).append(':')
-                    .append(k.constraints().size()).append(':')
-                    .append(k.entities().size()).append(';');
-        }
-        final StringBuilder sb = new StringBuilder(64);
-        for (final Solid s : solids) {
-            // ★ 修实测"点选材质后没有生效"✗：签名必须包含**外观/贴图**（整条 Solid 的哈希）
-            //   只算 shape ⇒ 换贴图时签名不变 ⇒ 缓存命中旧 Placed（旧外观）⇒ 看起来"没加材质"✗
-            sb.append(s.id()).append(':').append(s.index()).append(':')
-                    .append(s.placementHash()).append(';');
-        }
-        final String sig = sb.append('|').append(sketchSig).toString();
-        if (sig.equals(placedSig)) {
+        // 同步包没换过列表 ⇒ 内容不可能变。直接返回，避免每帧拼全量草图文案。
+        if (dimension.equals(lastDimension) && solids == lastSolids && sketches == lastSketches) {
             return placedCache;
         }
-        placedSig = sig;
-
-        // ★ 跨 body 的引用（镜像/阵列/克隆的源、圆角棱、基准面源）会让"按 body 分头求值"
-        // ★ 一次性定位卡顿：每个 body 的求值耗时 + 实体数（缓存命中不打印）。
-        final long tPlaced = System.nanoTime();
-        if (hasCrossBodyRefs(solids)) {
-            BODY_CACHE.clear();
-            placedCache = List.copyOf(Solid.placeAll(solids, sketches));
-            System.out.println("[load] placed-global solids=" + solids.size()
-                    + " ms=" + ((System.nanoTime() - tPlaced) / 1_000_000L));
+        final Plan plan = plan(dimension, solids, sketches);
+        lastDimension = dimension;
+        lastSolids = solids;
+        lastSketches = sketches;
+        if (plan.sig().equals(placedSig)) {
             return placedCache;
         }
 
-        // 按 body 分组（保持首次出现顺序）
+        // 先看哪些 body 的几何真的变了；只变外观的 body 可以直接原地换包装。
+        final Map<String, BodyCache> next = new HashMap<>();
+        final Map<UUID, List<Solid.Placed>> stable = new HashMap<>();
+        final List<UUID> dirty = new ArrayList<>();
+        for (final BodyInput bi : plan.bodies()) {
+            final String key = bodyKey(dimension, bi.body());
+            final BodyCache cached = BODY_CACHE.get(key);
+            if (!plan.crossBody() && cached != null
+                    && cached.geomSig().equals(bi.geomSig())) {
+                final List<Solid.Placed> part = cached.appearanceSig().equals(bi.appearanceSig())
+                        ? cached.placed()
+                        : rewrap(cached.placed(), bi.solids());
+                stable.put(bi.body(), part);
+            } else {
+                dirty.add(bi.body());
+            }
+        }
+
+        if (dirty.isEmpty()) {
+            final List<Solid.Placed> out = new ArrayList<>();
+            for (final BodyInput bi : plan.bodies()) {
+                final List<Solid.Placed> part = stable.getOrDefault(bi.body(), List.of());
+                next.put(bodyKey(dimension, bi.body()),
+                        new BodyCache(bi.geomSig(), bi.appearanceSig(), part));
+                out.addAll(part);
+            }
+            publish(plan.sig(), next, out);
+            return placedCache;
+        }
+
+        schedule(plan, dirty, stable);
+        return placedCache;
+    }
+
+    /** 由当前镜像构造求值计划；签名只在这里算一次。 */
+    private static Plan plan(final ResourceLocation dimension, final List<Solid> solids,
+                             final List<Sketch> sketches) {
         final java.util.LinkedHashMap<UUID, List<Solid>> groups = new java.util.LinkedHashMap<>();
         for (final Solid s : solids) {
             groups.computeIfAbsent(s.body(), k -> new ArrayList<>()).add(s);
         }
-        final Map<String, BodyCache> next = new HashMap<>();
-        final List<Solid.Placed> out = new ArrayList<>(solids.size());
-        for (final Map.Entry<UUID, List<Solid>> e : groups.entrySet()) {
-            final String bodySig = bodySignature(e.getValue(), sketches);
-            final String key = dimension + "#" + e.getKey();
-            final BodyCache cached = BODY_CACHE.get(key);
-            final List<Solid.Placed> part;
-            if (cached != null && cached.sig().equals(bodySig)) {
-                part = cached.placed();
-            } else {
-                final long t0 = System.nanoTime();
-                part = List.copyOf(Solid.placeAll(e.getValue(), sketches));
-                final long ms = (System.nanoTime() - t0) / 1_000_000L;
-                System.out.println("[load] placed-body body=" + e.getKey()
-                        + " solids=" + e.getValue().size() + " out=" + part.size() + " ms=" + ms);
-            }
-            next.put(key, new BodyCache(bodySig, part));
-            out.addAll(part);
+        final Map<UUID, Sketch> sketchById = new HashMap<>();
+        for (final Sketch k : sketches) {
+            sketchById.put(k.id(), k);
         }
+        final boolean crossBody = hasCrossBodyRefs(solids);
+        final List<BodyInput> bodies = new ArrayList<>(groups.size());
+        final StringBuilder sig = new StringBuilder(128);
+        sig.append(dimension).append('|');
+        for (final Map.Entry<UUID, List<Solid>> e : groups.entrySet()) {
+            final List<Solid> bodySolids = new ArrayList<>(e.getValue());
+            bodySolids.sort(java.util.Comparator.comparingInt(Solid::index)
+                    .thenComparing(Solid::id));
+            final String geomSig = geometrySignature(bodySolids, sketchById);
+            final String appearanceSig = appearanceSignature(bodySolids);
+            bodies.add(new BodyInput(e.getKey(), List.copyOf(e.getValue()), geomSig, appearanceSig));
+            sig.append(e.getKey()).append(':').append(geomSig).append(':')
+                    .append(appearanceSig).append(';');
+        }
+        final List<UUID> dirty = new ArrayList<>(bodies.size());
+        if (crossBody) {
+            for (final BodyInput bi : bodies) {
+                dirty.add(bi.body());
+            }
+        }
+        return new Plan(dimension, sig.toString(), List.copyOf(bodies), solids, sketches,
+                crossBody, List.copyOf(dirty));
+    }
+
+    /** 把一份几何结果换到新的 {@code Solid} 包装上（贴图/文字变化时用）。 */
+    private static List<Solid.Placed> rewrap(final List<Solid.Placed> old,
+                                             final List<Solid> solids) {
+        final Map<UUID, Solid> byId = new HashMap<>();
+        for (final Solid s : solids) {
+            byId.put(s.id(), s);
+        }
+        final List<Solid.Placed> out = new ArrayList<>(old.size());
+        for (final Solid.Placed p : old) {
+            final Solid next = byId.get(p.solid().id());
+            if (next == null) {
+                out.add(p);
+                continue;
+            }
+            // 镜像/阵列/克隆的 Placed 用“派生特征 id + 源特征的形状/外观”做视图。
+            // 直接换成派生特征本身会丢掉源外观（贴图会变成默认材质），
+            // 必须回到 sources() 里找那个源，再构造同样的 view。
+            if (next.shape() instanceof Solid.Shape.Mirror
+                    || next.shape() instanceof Solid.Shape.Pattern
+                    || next.shape() instanceof Solid.Shape.Clone) {
+                final Solid source = sourceView(next, byId, p.solid());
+                out.add(source == null ? p
+                        : new Solid.Placed(source, p.boxes(), p.edges(), p.mesh(), p.planeNormal()));
+                continue;
+            }
+            out.add(new Solid.Placed(next, p.boxes(), p.edges(), p.mesh(), p.planeNormal()));
+        }
+        return List.copyOf(out);
+    }
+
+    /**
+     * 为派生特征找“它当前对应的源材料”，并构造与 placeAll 相同的 view Solid。
+     * 找不到时返回 null（保留旧包装，宁可外观晚一帧，也不要换成错误材质）。
+     */
+    private static Solid sourceView(final Solid derived, final Map<UUID, Solid> byId,
+                                    final Solid oldView) {
+        final List<UUID> sources = switch (derived.shape()) {
+            case Solid.Shape.Mirror m -> m.sources();
+            case Solid.Shape.Pattern p -> p.sources();
+            case Solid.Shape.Clone c -> c.sources();
+            default -> List.of();
+        };
+        for (final UUID sid : sources) {
+            final Solid src = byId.get(sid);
+            if (src == null) {
+                continue;
+            }
+            // 源必须和旧 view 是同一个材料（同一个草图 + 同一个成形参数）。
+            if (!src.sketchId().equals(oldView.sketchId())
+                    || !src.shape().equals(oldView.shape())) {
+                continue;
+            }
+            return new Solid(oldView.id(), oldView.body(), src.sketchId(),
+                    oldView.index(), src.shape(), src.appearance());
+        }
+        return null;
+    }
+
+    private static String bodyKey(final ResourceLocation dimension, final UUID body) {
+        return dimension + "#" + body;
+    }
+
+    private static void publish(final String sig, final Map<String, BodyCache> next,
+                                final List<Solid.Placed> out) {
+        placedSig = sig;
         BODY_CACHE.clear();
         BODY_CACHE.putAll(next);
         placedCache = List.copyOf(out);
-        System.out.println("[load] placed-total bodies=" + groups.size()
-                + " solids=" + solids.size() + " out=" + out.size()
-                + " ms=" + ((System.nanoTime() - tPlaced) / 1_000_000L));
-        return placedCache;
     }
 
-    /** 一个 body 的内容签名（实体 + **它自己的**草图）。 */
-    private static String bodySignature(final List<Solid> bodySolids,
-                                        final List<Sketch> allSketches) {
-        final StringBuilder sb = new StringBuilder(64);
-        for (final Solid s : bodySolids) {
-            sb.append(s.id()).append(':').append(s.index()).append(':')
-                    .append(s.placementHash()).append(';');
+    private static void schedule(final Plan plan, final List<UUID> dirty,
+                                 final Map<UUID, List<Solid.Placed>> stable) {
+        if (evaluating && plan.sig().equals(pendingSig)) {
+            return; // 同一份目标已经在跑，不重复排队
         }
-        // ★ 只把**属于这个 body** 的草图算进签名。
-        //   以前这里拼的是全局 sketchSig ⇒ 任何一张草图改动都会让所有 body 缓存失效，
-        //   提交草图后整维度重算（实测 9.7s，其中 7a3d 大 body 9.0s）。
-        final UUID body = bodySolids.get(0).body();
-        for (final Sketch k : allSketches) {
-            if (!body.equals(k.body())) {
+        final long generation = ++evalGeneration;
+        pendingSig = plan.sig();
+        evaluating = true;
+        final java.util.Set<UUID> dirtySet = new java.util.HashSet<>(dirty);
+        final Map<UUID, List<Solid.Placed>> stableSnapshot = new HashMap<>(stable);
+        EVAL_WORKER.execute(() -> evaluate(plan, dirtySet, stableSnapshot, generation));
+    }
+
+    private static void evaluate(final Plan plan, final java.util.Set<UUID> dirty,
+                                 final Map<UUID, List<Solid.Placed>> stable,
+                                 final long generation) {
+        try {
+            final long t0 = System.nanoTime();
+            final Map<UUID, List<Solid.Placed>> byBody = new HashMap<>();
+            if (plan.crossBody()) {
+                // 跨 body 引用必须整体求值，否则镜像/圆角会看不到另一个 body 的几何。
+                final List<Solid.Placed> all = Solid.placeAll(plan.allSolids(), plan.sketches());
+                for (final Solid.Placed p : all) {
+                    byBody.computeIfAbsent(p.solid().body(), k -> new ArrayList<>()).add(p);
+                }
+            } else {
+                for (final BodyInput bi : plan.bodies()) {
+                    if (dirty.contains(bi.body())) {
+                        byBody.put(bi.body(), List.copyOf(
+                                Solid.placeAll(bi.solids(), plan.sketches())));
+                    }
+                }
+            }
+            final List<Solid.Placed> out = new ArrayList<>();
+            final Map<String, BodyCache> next = new HashMap<>();
+            for (final BodyInput bi : plan.bodies()) {
+                final List<Solid.Placed> part = dirty.contains(bi.body())
+                        ? byBody.getOrDefault(bi.body(), List.of())
+                        : stable.getOrDefault(bi.body(), List.of());
+                next.put(bodyKey(plan.dimension(), bi.body()),
+                        new BodyCache(bi.geomSig(), bi.appearanceSig(), part));
+                out.addAll(part);
+            }
+            synchronized (SolidClientState.class) {
+                if (generation != evalGeneration) {
+                    return; // 被更新的数据/请求取代
+                }
+                publish(plan.sig(), next, out);
+                evaluating = false;
+                pendingSig = "";
+            }
+            System.out.println("[load] placed-async bodies=" + plan.bodies().size()
+                    + " dirty=" + dirty.size() + " crossBody=" + plan.crossBody()
+                    + " out=" + out.size()
+                    + " ms=" + ((System.nanoTime() - t0) / 1_000_000L));
+        } catch (final Throwable t) {
+            synchronized (SolidClientState.class) {
+                if (generation == evalGeneration) {
+                    evaluating = false;
+                    pendingSig = "";
+                    // 让下一帧重新走 plan/重试，而不是被“列表身份没变”提前返回挡住。
+                    lastDimension = null;
+                }
+            }
+            System.err.println("[load] placed-async failed: " + t);
+            t.printStackTrace();
+        }
+    }
+
+    /**
+     * 一个 body 的**几何**签名：排序后的实体 + 它引用的草图完整内容。
+     *
+     * <p>不含外观。草图必须包含平面、图元顺序、变量、约束内容 ——
+     * 只哈希数量和变量会漏掉“改约束类型/移动草图平面”的情况。
+     */
+    private static String geometrySignature(final List<Solid> bodySolids,
+                                            final Map<UUID, Sketch> sketchById) {
+        final StringBuilder sb = new StringBuilder(96);
+        for (final Solid s : bodySolids) {
+            // 文字/触发点不产生 Placed，移动它们不需要重跑 CSG。
+            if (s.shape() instanceof Solid.Shape.Text
+                    || s.shape() instanceof Solid.Shape.TriggerPoint) {
                 continue;
             }
-            sb.append("sk:").append(k.id()).append(':')
-                    .append(java.util.Arrays.hashCode(k.variables())).append(':')
-                    .append(k.constraints().size()).append(':')
-                    .append(k.entities().size()).append(';');
+            sb.append(s.id()).append(':').append(s.index()).append(':')
+                    .append(s.geometryHash()).append(';');
+            final Sketch k = sketchById.get(s.sketchId());
+            if (k != null) {
+                appendSketchSignature(sb, k);
+            }
         }
         return sb.toString();
+    }
+
+    /** 一个 body 的**外观**签名：只影响 Placed 的 Solid 包装，不影响几何。 */
+    private static String appearanceSignature(final List<Solid> bodySolids) {
+        final StringBuilder sb = new StringBuilder(64);
+        for (final Solid s : bodySolids) {
+            sb.append(s.id()).append(':')
+                    .append(s.appearance() == null ? 0 : s.appearance().hashCode())
+                    .append(';');
+        }
+        return sb.toString();
+    }
+
+    /** 草图完整内容签名：平面 + 图元 + 变量 + 约束。 */
+    private static void appendSketchSignature(final StringBuilder sb, final Sketch k) {
+        sb.append("sk:").append(k.id()).append(':').append(k.body()).append(':');
+        final SketchPlane p = k.plane();
+        if (p == null) {
+            sb.append("-;");
+        } else {
+            appendVec(sb, p.origin());
+            appendVec(sb, p.axisU());
+            appendVec(sb, p.axisV());
+        }
+        sb.append("v:");
+        for (final double v : k.variables()) {
+            sb.append(Double.doubleToLongBits(v)).append(',');
+        }
+        sb.append(";e:");
+        for (final Sketch.Entity e : k.entities()) {
+            sb.append(e.kind()).append(':');
+            for (final int v : e.vars()) {
+                sb.append(v).append(',');
+            }
+            sb.append(e.cw()).append(';');
+        }
+        sb.append(";c:");
+        for (final Sketch.Constraint c : k.constraints()) {
+            sb.append(c.kind()).append(':');
+            for (final int o : c.operands()) {
+                sb.append(o).append(',');
+            }
+            sb.append(Double.doubleToLongBits(c.value())).append(';');
+        }
+        sb.append(';');
+    }
+
+    private static void appendVec(final StringBuilder sb, final org.joml.Vector3dc v) {
+        sb.append(Double.doubleToLongBits(v.x())).append(',')
+                .append(Double.doubleToLongBits(v.y())).append(',')
+                .append(Double.doubleToLongBits(v.z())).append(';');
     }
 
     /** 有没有跨 body 的特征引用（有就退回整维度求值）。 */
@@ -290,8 +549,11 @@ public final class SolidClientState {
         if (refBody.equals(own)) {
             return false;
         }
-        System.out.println("[load] cross-body-ref body=" + own + " feature="
-                + owner.index() + " kind=" + what + " ref=" + ref + " refBody=" + refBody);
+        final String logKey = own + "|" + owner.id() + "|" + what + "|" + ref;
+        if (CROSS_LOGGED.add(logKey)) {
+            System.out.println("[load] cross-body-ref body=" + own + " feature="
+                    + owner.index() + " kind=" + what + " ref=" + ref + " refBody=" + refBody);
+        }
         return true;
     }
 

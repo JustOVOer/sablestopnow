@@ -648,7 +648,7 @@ public final class SketchDataCheck {
         com.ovo.sablestopnow.sketch.SketchClientState.accept(dim,
                 sketches.save(new CompoundTag(), null));
         final List<com.ovo.sablestopnow.sketch.Solid.Placed> placed =
-                com.ovo.sablestopnow.sketch.SolidClientState.placed(dim);
+                waitPlaced(dim, 1, 5000L);
         eq(placed.size(), 1, "草图到位后 placed 有 1 项");
         check(!placed.get(0).boxes().isEmpty(), "拼出来的盒子非空");
 
@@ -656,7 +656,7 @@ public final class SketchDataCheck {
         final SketchData others = new SketchData();
         com.ovo.sablestopnow.sketch.SketchClientState.accept(dim,
                 others.save(new CompoundTag(), null));
-        eq(com.ovo.sablestopnow.sketch.SolidClientState.placed(dim).size(), 0,
+        eq(waitPlaced(dim, 0, 5000L).size(), 0,
                 "草图镜像没了 → 实体画不出来（不崩）");
 
         // 整份替换
@@ -940,6 +940,31 @@ public final class SketchDataCheck {
                 net.minecraft.nbt.Tag.TAG_DOUBLE);
         near(((net.minecraft.nbt.DoubleTag) anchor.get(2)).getAsDouble(), 301.0,
                 "动画 anchor 平移 z");
+    }
+
+    /**
+     * P1.2 之后 placed 是异步的：测试里等后台 worker 把目标结果发布出来。
+     * 超时返回当前结果，让断言给出实际数量。
+     */
+    private static List<com.ovo.sablestopnow.sketch.Solid.Placed> waitPlaced(
+            final net.minecraft.resources.ResourceLocation dim,
+            final int expected, final long timeoutMs) {
+        final long deadline = System.nanoTime() + timeoutMs * 1_000_000L;
+        List<com.ovo.sablestopnow.sketch.Solid.Placed> out =
+                com.ovo.sablestopnow.sketch.SolidClientState.placed(dim);
+        while (out.size() != expected
+                && com.ovo.sablestopnow.sketch.SolidClientState.isEvaluating()
+                && System.nanoTime() < deadline) {
+            try {
+                Thread.sleep(10L);
+            } catch (final InterruptedException e) {
+                Thread.currentThread().interrupt();
+                break;
+            }
+            out = com.ovo.sablestopnow.sketch.SolidClientState.placed(dim);
+        }
+        // worker 可能刚结束但当前调用还返回了旧值：再取一次。
+        return com.ovo.sablestopnow.sketch.SolidClientState.placed(dim);
     }
 
     private static net.minecraft.nbt.ListTag uuidList(final java.util.UUID id) {

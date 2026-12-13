@@ -3631,6 +3631,18 @@ public final class SketchModelCheck {
                         java.util.List.of(other.working()));
         check(orphan.isEmpty(), "草图不在集合里 → placeAll 跳过（渲染不该被孤儿实体拖崩）");
 
+        // --- P1.3：外观不进几何哈希；几何变化必须改变几何哈希 ---
+        final com.ovo.sablestopnow.sketch.Solid painted = a.withAppearance(
+                new com.ovo.sablestopnow.sketch.SolidAppearance("minecraft:stone", 2.0));
+        check(painted.geometryHash() == a.geometryHash(),
+                "只换贴图 → geometryHash 不变（不该重跑 CSG）");
+        check(painted.placementHash() != a.placementHash(),
+                "只换贴图 → placementHash 变（渲染缓存仍要换包装）");
+        final com.ovo.sablestopnow.sketch.Solid deeperSolid = a.withParams(
+                com.ovo.sablestopnow.sketch.Extrude.Params.oneSided(1.0));
+        check(deeperSolid.geometryHash() != a.geometryHash(),
+                "改深度 → geometryHash 必须变");
+
         // --- 构造校验 ---
         boolean threw = false;
         try {

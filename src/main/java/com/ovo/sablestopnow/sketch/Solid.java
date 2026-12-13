@@ -1226,10 +1226,10 @@ public record Solid(UUID id, UUID body, UUID sketchId, int index, Solid.Shape sh
 
     /**
      * 几何缓存签名：只包含会影响 CSG/盒子的字段，**不含文字内容、颜色、缩放、
-     * 画布 Screen、CC 名称**。屏幕每帧刷新时 {@code Solid.hashCode()} 会变，
+     * 画布 Screen、CC 名称、贴图外观**。屏幕每帧刷新时 {@code Solid.hashCode()} 会变，
      * 但这里不变 ⇒ 客户端不会重算 placed/CTM 边框。
      */
-    public int placementHash() {
+    public int geometryHash() {
         final int shapeHash;
         if (shape instanceof final Shape.Text t) {
             shapeHash = Objects.hash(t.ox(), t.oy(), t.oz(),
@@ -1238,7 +1238,17 @@ public record Solid(UUID id, UUID body, UUID sketchId, int index, Solid.Shape sh
         } else {
             shapeHash = shape.hashCode();
         }
-        return 31 * shapeHash + (appearance == null ? 0 : appearance.hashCode());
+        return shapeHash;
+    }
+
+    /**
+     * 渲染缓存签名：几何 + 外观。
+     *
+     * <p>外观变化只需要重取贴图/重建 UV，**不应该重跑 CSG**；需要“换了贴图后
+     * 重算 placed”的调用方请用 {@link #geometryHash()} 做几何部分，再单独比较外观。
+     */
+    public int placementHash() {
+        return 31 * geometryHash() + (appearance == null ? 0 : appearance.hashCode());
     }
 
     /** 换一种外观（贴图 / 平铺比例）—— 成形方式与身份都不动。 */
@@ -1279,8 +1289,17 @@ public record Solid(UUID id, UUID body, UUID sketchId, int index, Solid.Shape sh
     /** CSG 渲染开关（修好 {@code Csg.Node} 之后再打开 ✓）。 */
     public static final boolean CSG_RENDER_ENABLED = true;
 
+    /**
+     * 求值串行锁。
+     *
+     * <p>{@code placeAll} / {@code evaluateSelected} 里有静态诊断和局部缓存；
+     * 客户端后台求值与渲染线程的克隆预览可能同时进来。几何求值只允许一个线程做，
+     * 避免静态状态互相踩。recursive synchronized 允许同一线程内部重入。
+     */
+    public static final Object EVAL_LOCK = new Object();
+
     /** 上一次切割 CSG 的诊断（客户端打日志用 ✓；本包被离线编译 ⇒ 不能直接用 LOGGER ✓）。 */
-    public static String lastCsgDiag = "none";
+    public static volatile String lastCsgDiag = "none";
 
     /** 全链路追踪（客户端每帧取走并打成日志）✓ sketch 包不能直接用 LOGGER */
     public static final java.util.List<String> TRACE = new java.util.ArrayList<>();
@@ -1423,6 +1442,15 @@ public record Solid(UUID id, UUID body, UUID sketchId, int index, Solid.Shape sh
             final Collection<Solid> solids,
             final Collection<Sketch> sketches,
             final Collection<UUID> selectedIds) {
+        synchronized (EVAL_LOCK) {
+            return evaluateSelectedLocked(solids, sketches, selectedIds);
+        }
+    }
+
+    private static List<SelectedEval> evaluateSelectedLocked(
+            final Collection<Solid> solids,
+            final Collection<Sketch> sketches,
+            final Collection<UUID> selectedIds) {
         if (solids == null || selectedIds == null || selectedIds.isEmpty()) {
             return List.of();
         }
@@ -1497,6 +1525,13 @@ public record Solid(UUID id, UUID body, UUID sketchId, int index, Solid.Shape sh
     /** 把一批实体解析成"实体 + 它的盒子 + 它的渲染线框 + 贴图网格"，供渲染与碰撞共用。 */
     public static List<Placed> placeAll(final Collection<Solid> solids,
                                         final Collection<Sketch> sketches) {
+        synchronized (EVAL_LOCK) {
+            return placeAllLocked(solids, sketches);
+        }
+    }
+
+    private static List<Placed> placeAllLocked(final Collection<Solid> solids,
+                                               final Collection<Sketch> sketches) {
         // ★ 需求 ⑥：先按 body 收集**切割体**的盒子（这些就是要从别的实体上挖掉的洞 ✓）
         //   盒子层布尔：稳、快、与碰撞天然一致（物理只吃盒子 ✓）
         final java.util.Map<UUID, List<CutFeat>> cutters = new java.util.HashMap<>();
@@ -1607,6 +1642,13 @@ public record Solid(UUID id, UUID body, UUID sketchId, int index, Solid.Shape sh
             }
         }
         final java.util.Map<UUID, List<Csg.Polygon>> filletPolyByBody = new java.util.HashMap<>();
+        // ★ P1.4：一次 placeAll 内复用源几何/切割网格。
+        //   镜像/阵列/克隆会多次问同一个源；以前每次都重新 boxes/edges/mesh + 切割网格。
+        final java.util.Map<UUID, Eval> baseEvalMemo = new java.util.HashMap<>();
+        final java.util.Map<CutFeat, SolidMesh.Mesh> cutterMeshMemo =
+                new java.util.IdentityHashMap<>();
+        final java.util.function.Function<CutFeat, SolidMesh.Mesh> cutterMeshOf =
+                cf -> cutterMeshMemo.computeIfAbsent(cf, CutFeat::cutterMesh);
         // ★ 原始棱数据（a,b,n1,n2,r[,curveGroup]）：几何验证式求值用 ✓
         //   **按"被引用的实体 id"归集**（不是 body）：一个 body 可能有多个材料实体，
         //   圆角只能作用在**拥有这条棱的那个实体**上，否则探针看到的盒子/CSG 全在别处
@@ -1624,12 +1666,16 @@ public record Solid(UUID id, UUID body, UUID sketchId, int index, Solid.Shape sh
             if (srcS == null || sk == null) {
                 return null;
             }
+            final Eval memo = baseEvalMemo.get(srcS.id());
+            if (memo != null) {
+                return memo;
+            }
             final List<double[]> raw = srcS.boxes(sk);
             final List<double[]> cutBoxes = new ArrayList<>();
             final List<SolidMesh.Mesh> cutterMeshes = new ArrayList<>();
             for (final CutFeat cf : cutters.getOrDefault(srcS.body(), List.of())) {
                 cutBoxes.addAll(cf.boxes());
-                final SolidMesh.Mesh cm = cf.cutterMesh();
+                final SolidMesh.Mesh cm = cutterMeshOf.apply(cf);
                 if (cm != null && !cm.isEmpty()) {
                     cutterMeshes.add(cm);
                 }
@@ -1643,7 +1689,9 @@ public record Solid(UUID id, UUID body, UUID sketchId, int index, Solid.Shape sh
             if (baseMesh != null && !baseMesh.isEmpty() && !cutterMeshes.isEmpty()) {
                 baseMesh = subtractCutterMeshes(baseMesh, cutterMeshes);
             }
-            return new Eval(baseBoxes, baseEdges, baseMesh);
+            final Eval result = new Eval(baseBoxes, baseEdges, baseMesh);
+            baseEvalMemo.put(srcS.id(), result);
+            return result;
         };
         // ★ 圆角象限探针用的**体级**材料盒子（多个材料实体合并、只扣切割、不扣圆角）✓
         //   按单个实体取会漏：实测弧所在实体的 boxes 不含该区域/为空 ⇒ quads 0/4
@@ -1977,7 +2025,7 @@ public record Solid(UUID id, UUID body, UUID sketchId, int index, Solid.Shape sh
                     if (solid.index() >= f.sourceIndex()) {
                         continue;
                     }
-                    SolidMesh.Mesh cutterMesh = f.cutterMesh();
+                    SolidMesh.Mesh cutterMesh = cutterMeshOf.apply(f);
                     if (cutterMesh == null || cutterMesh.isEmpty()) {
                         cutterMesh = boxesInLocal(f.sketch(), f.boxes());
                     }

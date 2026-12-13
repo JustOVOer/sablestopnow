@@ -60,6 +60,10 @@ import java.util.UUID;
 @EventBusSubscriber(modid = SablestopNow.MOD_ID, value = Dist.CLIENT)
 public final class SketchRenderer {
 
+    /** 一个按贴图合并的普通实体批次（RenderType 必须只建一次，否则 getBuffer 会新建 builder）。 */
+    private record SolidBatch(MultiBufferSource.BufferSource source, VertexConsumer vc) {
+    }
+
     /** 圆/圆弧**圆心**的常驻标记色 ✓（与小点区分开 ✓ 见 C-2 用户要求）。 */
     private static final float[] CENTER_COLOR = {0.50f, 0.70f, 1.00f, 1.00f};
     /**
@@ -387,6 +391,9 @@ public final class SketchRenderer {
                 : null;
         final VertexConsumer vcDebug = dbgBuf == null
                 ? null : dbgBuf.getBuffer(ModRenderTypes.LINES_NO_DEPTH);
+        // ★ P1.5：相同 REPEAT 贴图的普通不透明实体会共用 buffer，最后统一 endBatch。
+        //   带 CTM 边框/半透明 ghost 的实体仍走各自的 buffer（边框必须在它自己的实体之后提交）。
+        final Map<net.minecraft.resources.ResourceLocation, SolidBatch> solidBatches = new HashMap<>();
         // 拉伸实体：从**轮廓**生成的棱柱线框（不是碰撞用的盒分解 —— 那会让圆看起来像一堆方块）。
         for (final Solid.Placed placed : solids) {
             final ClientSubLevel ssub = byId.get(placed.solid().body());
@@ -420,26 +427,42 @@ public final class SketchRenderer {
                 // 阶段一：有 _connected 连接的材质自动用无边框底图填充；
                 // 显式勾选“连接纹理”也走同一条路。边框仍然不画。
                 final SolidTextureCache.Faces renderFaces = faces;
-                // ⚠ **REPEAT 贴图路线**下每个实体可能是**不同的**贴图（不同方块），
-                //   所以各自用自己的 immediate 源与 RenderType ——
-                //   共用同一个 BufferSource 去取不同 RenderType 会**结束掉前一个 builder**
-                //   （此处曾导致客户端崩在 `BufferBuilder.ensureBuilding: Not building!`）。
+                // ⚠ **REPEAT 贴图路线**下每个实体可能是**不同的**贴图（不同方块）。
+                //   普通不透明实体按贴图共用一个 buffer（P1.5）；
+                //   带 CTM 边框/半透明 ghost 的实体仍用各自的 immediate 源，
+                //   因为边框必须在它自己的实体之后提交。
                 final net.minecraft.resources.ResourceLocation repeatTex = ctm != null
                         ? ctm.base()
                         : packCtm != null
                                 ? packCtm.base()
                                 : com.ovo.sablestopnow.client.RepeatTextureCache.of(look.blockId());
                 if (repeatTex != null) {
-                    final MultiBufferSource.BufferSource own =
-                            immediate(1 << 16);
-                    final VertexConsumer vcRepeat = own.getBuffer(
-                            ghostAlpha < 1.0f
-                                    ? net.minecraft.client.renderer.RenderType.entityTranslucent(repeatTex)
-                                    : net.minecraft.client.renderer.RenderType.entityCutoutNoCull(repeatTex));
+                    final boolean needsBorder = CTM_BORDERS_ENABLED
+                            && (ctm != null || packCtm != null || look.connected());
+                    final boolean canBatch = ghostAlpha >= 1.0f && !needsBorder;
+                    final MultiBufferSource.BufferSource own;
+                    final VertexConsumer vcRepeat;
+                    if (canBatch) {
+                        final SolidBatch batch = solidBatches.computeIfAbsent(repeatTex, t -> {
+                            final MultiBufferSource.BufferSource source = immediate(1 << 16);
+                            final net.minecraft.client.renderer.RenderType type =
+                                    net.minecraft.client.renderer.RenderType.entityCutout(t);
+                            return new SolidBatch(source, source.getBuffer(type));
+                        });
+                        own = batch.source();
+                        vcRepeat = batch.vc();
+                    } else {
+                        // 先把已经攒着的普通实体提交掉，保证边框/半透明仍在正确顺序上。
+                        flushSolidBatches(solidBatches);
+                        own = immediate(1 << 16);
+                        vcRepeat = own.getBuffer(
+                                ghostAlpha < 1.0f
+                                        ? net.minecraft.client.renderer.RenderType.entityTranslucent(repeatTex)
+                                        : net.minecraft.client.renderer.RenderType.entityCutout(repeatTex));
+                    }
                     textured += drawTexturedSolid(vcRepeat, pose, cameraPos, sPose, placed, renderFaces,
                             look.blocksPerTile(), repeatTex);
-                    if (CTM_BORDERS_ENABLED
-                            && (ctm != null || packCtm != null || look.connected())) {
+                    if (needsBorder) {
                         if (ctm != null) {
                             // ★ 上/下边与左/右边用**两张不同的边框带贴图**：
                             //   整圈 ring 的转角像素会跟着每条边重复，看起来一段一个拐角。
@@ -470,7 +493,9 @@ public final class SketchRenderer {
                                     faces, null, look.blocksPerTile(), 0.0625f, 0.0625f);
                         }
                     }
-                    own.endBatch();
+                    if (!canBatch) {
+                        own.endBatch();
+                    }
                 } else {
                     textured += drawTexturedSolid(vcTex, pose, cameraPos, sPose, placed, renderFaces,
                             look.blocksPerTile(), null);
@@ -490,6 +515,9 @@ public final class SketchRenderer {
             //   调试用的 F3 碰撞盒是另一条独立管线（LINES_NO_DEPTH），不受影响 ——
             //   需要看形状时按 F3 仍然能看到。
             if (!placed.solid().appearance().hasTexture()) {
+                // 无贴图线框走的是无深度测试的独立管线；先把前面的贴图批次提交，
+                // 保持“后画的线压在模型上”的既有顺序。
+                flushSolidBatches(solidBatches);
                 for (final Vector3d[] seg : placed.edges()) {
                     // 动画：线段用中点所在分量的矩阵（一条线不会跨两个分量）
                     final Matrix4d segAnim = AnimationRender.forPoint(placed,
@@ -510,6 +538,8 @@ public final class SketchRenderer {
         // 文字特征：贴在面上的多行文字（不是材料，单独画）
         // ⚠ 必须在实体批次 `texBuf.endBatch()` **之后**再画：否则文字先提交、
         // 模型后提交，深度上会被模型盖住（用户实测“文字仍被遮挡”）。
+        // ★ P1.5：先把按贴图合批的普通实体全部提交，再提交文字/调试线。
+        flushSolidBatches(solidBatches);
         texBuf.endBatch();
         if (dbgBuf != null) {
             dbgBuf.endBatch();
@@ -887,23 +917,18 @@ public final class SketchRenderer {
                                          final double blocksPerTile,
                                          @org.jetbrains.annotations.Nullable
                                          final net.minecraft.resources.ResourceLocation repeatTex) {
-        final com.ovo.sablestopnow.sketch.SolidMesh.Mesh mesh;
         // ⚠ **两条路线二选一**：
         //   ① **REPEAT 贴图路线**（正解，repeatTex != null）：贴图是拷出来的独立纹理、
         //      GL 环绕 = REPEAT，UV 可以自由超过 1 —— **不做 frac、不折子矩形、不切几何**。
         //      回绕由 GL 在采样时完成 → 插值始终在连续 UV 空间 →
         //      不会出现"角点各自回绕、插值出垃圾（大面积单色/三角块）"。
         //   ② 图集路线（回退）：拿不到 REPEAT 贴图时（动画贴图 / 拷贝失败）走老路。
-        if (repeatTex != null) {
-            mesh = com.ovo.sablestopnow.sketch.SolidUv.applyTiled(placed.mesh(), blocksPerTile,
-                    placed.solid().isRevolution() || placed.solid().extrusion() != null);
-        } else {
-            mesh = com.ovo.sablestopnow.sketch.SolidUv.applyForRender(placed.mesh(),
-                    placed.planeNormal(), blocksPerTile, faces.capUp(), faces.capDown(),
-                    faces.side(),
-                    placed.solid().isRevolution() || placed.solid().extrusion() != null);
-        }
-        if (mesh.isEmpty()) {
+        // ★ P1.5：结果按“网格 + 材质参数”缓存，不要每帧重建整份顶点表。
+        final boolean meshUv = placed.solid().isRevolution() || placed.solid().extrusion() != null;
+        final com.ovo.sablestopnow.sketch.SolidMesh.Mesh mesh =
+                com.ovo.sablestopnow.client.SolidRenderMeshCache.meshFor(
+                        placed, placed.mesh(), faces, blocksPerTile, meshUv, repeatTex);
+        if (mesh == null || mesh.isEmpty()) {
             return 0;
         }
         final java.util.List<com.ovo.sablestopnow.sketch.SolidMesh.Vertex> verts = mesh.vertices();
@@ -3380,6 +3405,15 @@ public final class SketchRenderer {
         final var bb = new com.mojang.blaze3d.vertex.ByteBufferBuilder(size);
         FRAME_BUFFERS.add(bb);
         return MultiBufferSource.immediate(bb);
+    }
+
+    /** 提交并清空按贴图合批的普通实体（清空后下一批会重新 getBuffer）。 */
+    private static void flushSolidBatches(
+            final Map<net.minecraft.resources.ResourceLocation, SolidBatch> batches) {
+        for (final SolidBatch b : batches.values()) {
+            b.source().endBatch();
+        }
+        batches.clear();
     }
 
     /** 帧末释放本帧所有即时缓冲 ✓（漏关会耗尽本地内存） */

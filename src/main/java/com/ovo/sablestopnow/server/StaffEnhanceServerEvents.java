@@ -25,6 +25,9 @@ public final class StaffEnhanceServerEvents {
         com.ovo.sablestopnow.server.PhysicsDiag.tick(event.getServer(),
                 event.getServer().getAverageTickTimeNanos());
         StaffEnhanceServer.serverTick();
+        // ★ P1.1：网络/草图/蓝图只标脏，这里按预算合并重建。
+        //   不能放到 ensureCollisions 那个每秒分支里 —— 编辑后的碰撞最多只能晚 1 tick。
+        SolidCollisionService.tick(event.getServer());
         // Strategy-A watch: log both bodies' Y (see VoxelCollisionService.logABodies)
         if (event.getServer().getTickCount() % 20 == 0) {
             com.ovo.sablestopnow.server.VoxelCollisionService.logABodies(event.getServer().overworld());

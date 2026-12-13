@@ -1,9 +1,11 @@
 package com.ovo.sablestopnow.compat.blueprint;
 
 import com.ovo.sablestopnow.SablestopNow;
+import com.ovo.sablestopnow.anim.AnimGroupRef;
 import com.ovo.sablestopnow.anim.Animation;
 import com.ovo.sablestopnow.anim.AnimationData;
 import com.ovo.sablestopnow.anim.AnimationNetworking;
+import com.ovo.sablestopnow.anim.ModelGroups;
 import com.ovo.sablestopnow.network.SketchNetworking;
 import com.ovo.sablestopnow.network.SolidNetworking;
 import com.ovo.sablestopnow.server.SolidCollisionService;
@@ -210,7 +212,18 @@ public final class ModelBlueprintCodec {
                 continue;
             }
             try {
-                final BlockPos sourceOrigin = readOrigin(bodyTag);
+                BlockPos sourceOrigin = readOrigin(bodyTag);
+                if (sourceOrigin == null && bodyTag.hasUUID(ModelBlueprintNbt.SOURCE_TAG)) {
+                    // 兼容 3a33d7c 之前保存的旧蓝图：它们还没有 origin 字段。
+                    // 源结构若仍在当前维度，直接按它的 plot 原点补出来。
+                    sourceOrigin = plotOrigin(findSubLevel(level,
+                            bodyTag.getUUID(ModelBlueprintNbt.SOURCE_TAG)));
+                    if (sourceOrigin != null) {
+                        SablestopNow.LOGGER.info(
+                                "[blueprint-model] legacy sidecar: recovered source origin {} for body {}",
+                                sourceOrigin, placed.body());
+                    }
+                }
                 final BlockPos placedOrigin = placed.origin();
                 double dx = 0.0;
                 double dy = 0.0;
@@ -230,6 +243,16 @@ public final class ModelBlueprintCodec {
                 final CompoundTag remapped = ModelBlueprintNbt.remap(
                         translated, placed.body(), UUID::randomUUID);
                 if (apply(level, remapped)) {
+                    // 动画组引用存的是**几何指纹**（含 bbox/三角质心）。
+                    // 模型整体平移后指纹必然变化；不重算的话客户端会判定
+                    // “动画已失效”。这里按新几何重建并回写组引用。
+                    try {
+                        refreshAnimationGroups(level, placed.body());
+                    } catch (final RuntimeException e) {
+                        SablestopNow.LOGGER.warn(
+                                "[blueprint-model] refresh animations for body {} failed: {}",
+                                placed.body(), e.toString());
+                    }
                     restored++;
                     // 蓝图先放方块、后补模型；模型碰撞必须在这里补建，
                     // 否则物理会停在“只有方块没有模型”的状态。
@@ -349,6 +372,101 @@ public final class ModelBlueprintCodec {
         } catch (final RuntimeException e) {
             return null;
         }
+    }
+
+    /**
+     * 模型整体平移后，动画组引用的指纹/bbox/anchor 必须按新几何重算。
+     *
+     * <p>{@link AnimGroupRef#fingerprint()} 由「三角形数 + bbox + 三角质心」
+     * 哈希得到；平移会让它变化，匹配不到就是 UI 上的“动画已失效”。
+     * 这里用平移后的 bbox/tris/featureIds 把旧组重新对到新
+     * {@link ModelGroups.Component}，再把指纹写回动画。
+     */
+    private static void refreshAnimationGroups(final ServerLevel level, final UUID body) {
+        final List<Animation> animations = AnimationData.get(level).ofBody(body);
+        if (animations.isEmpty()) {
+            return;
+        }
+        final List<Solid> solids = SolidData.get(level).ofBody(body);
+        if (solids.isEmpty()) {
+            return;
+        }
+        final List<Sketch> sketches = new ArrayList<>(SketchData.get(level).all().values());
+        final List<Solid.Placed> placed = Solid.placeAll(solids, sketches);
+        if (placed.isEmpty()) {
+            return;
+        }
+        final ModelGroups.Body groups = ModelGroups.build(placed);
+        int changed = 0;
+        for (final Animation animation : animations) {
+            final List<AnimGroupRef> oldRefs = animation.groups();
+            if (oldRefs.isEmpty()) {
+                continue;
+            }
+            final List<AnimGroupRef> newRefs = new ArrayList<>(oldRefs.size());
+            boolean dirty = false;
+            for (final AnimGroupRef ref : oldRefs) {
+                final ModelGroups.Component match = matchGroup(groups, ref);
+                if (match == null) {
+                    newRefs.add(ref);
+                    continue;
+                }
+                newRefs.add(new AnimGroupRef(match.fingerprint(), match.tris(),
+                        match.bbox(), match.featureIds(), match.centroid()));
+                if (match.fingerprint() != ref.fingerprint()) {
+                    dirty = true;
+                }
+            }
+            if (dirty) {
+                AnimationData.get(level).put(animation.withGroups(newRefs));
+                changed++;
+            }
+        }
+        if (changed > 0) {
+            SablestopNow.LOGGER.info(
+                    "[blueprint-model] refreshed {} animation(s) after translating body {}",
+                    changed, body);
+        }
+    }
+
+    @Nullable
+    private static ModelGroups.Component matchGroup(final ModelGroups.Body groups,
+                                                    final AnimGroupRef ref) {
+        ModelGroups.Component fallback = null;
+        double best = Double.MAX_VALUE;
+        for (final ModelGroups.Component component : groups.components()) {
+            if (component.tris() != ref.tris()) {
+                continue;
+            }
+            final double distance = bboxDistance(component.bbox(), ref.bbox());
+            if (distance <= 0.02) {
+                return component; // 平移后的 bbox 应当精确重合
+            }
+            // 同形组件可能有多个；用贡献特征 id 再确认一次。
+            boolean sharesFeature = false;
+            for (final UUID feature : ref.featureIds()) {
+                if (component.featureIds().contains(feature)) {
+                    sharesFeature = true;
+                    break;
+                }
+            }
+            if (sharesFeature && distance < best) {
+                best = distance;
+                fallback = component;
+            }
+        }
+        return best <= 1.0 ? fallback : null;
+    }
+
+    private static double bboxDistance(final double[] a, final double[] b) {
+        if (a == null || b == null || a.length < 6 || b.length < 6) {
+            return Double.MAX_VALUE;
+        }
+        double d = 0.0;
+        for (int i = 0; i < 6; i++) {
+            d = Math.max(d, Math.abs(a[i] - b[i]));
+        }
+        return d;
     }
 
     private static CompoundTag writeTopoRef(final TopoRef ref) {        final CompoundTag tag = new CompoundTag();

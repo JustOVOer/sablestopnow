@@ -78,6 +78,8 @@ public final class SketchSession {
 
     private Stage stage = Stage.IDLE;
     private UUID body;
+    /** 渲染/拾取用的物理结构 id；零件空间或跨结构编辑时可能不同于 owner。 */
+    private UUID renderBody;
     private Sketch working;
     private Tool tool = Tool.SELECT;
     /** 当前工具已经点下的点，每项是 {@code {u, v}}。 */
@@ -409,6 +411,15 @@ public final class SketchSession {
 
     public UUID body() {
         return body;
+    }
+
+    /** 渲染/拾取应使用的物理结构 id；与 owner 分离后零件定义可挂在任意实例上编辑。 */
+    public UUID renderBody() {
+        return renderBody == null ? body : renderBody;
+    }
+
+    public void setRenderBody(final UUID value) {
+        this.renderBody = value;
     }
 
     /** 正在编辑的草图（{@link Stage#EDITING} 时非空）。 */
@@ -1021,8 +1032,14 @@ public final class SketchSession {
 
     /** 选定结构，开始挑基准面。会清掉上一次的编辑状态。 */
     public void beginPlaneChoice(final UUID body) {
+        beginPlaneChoice(body, body);
+    }
+
+    /** @param owner 草图归属（定义 id）；@param renderBody 局部坐标系对应的物理结构 */
+    public void beginPlaneChoice(final UUID owner, final UUID renderBody) {
         cancelDrag();
-        this.body = body;
+        this.body = owner;
+        this.renderBody = renderBody;
         this.working = null;
         this.tool = Tool.SELECT;
         this.clearVariantLock();
@@ -1076,9 +1093,15 @@ public final class SketchSession {
 
     /** 编辑一张已有的草图。 */
     public void edit(final Sketch sketch) {
+        edit(sketch, null);
+    }
+
+    /** @param keepRenderBody 为 null 时退回 owner（旧单实例路径） */
+    public void edit(final Sketch sketch, final UUID keepRenderBody) {
         cancelDrag();
         resetArcCaches();
         this.body = sketch.body();
+        this.renderBody = keepRenderBody == null ? sketch.body() : keepRenderBody;
         this.working = sketch;
         this.tool = Tool.SELECT;
         this.clearVariantLock();
@@ -2322,6 +2345,7 @@ public final class SketchSession {
         final Sketch out = working;
         working = null;
         body = null;
+        renderBody = null;
         tool = Tool.SELECT;
         pending.clear();
         pendingSnap = null;
@@ -2339,6 +2363,7 @@ public final class SketchSession {
         cancelDrag();
         working = null;
         body = null;
+        renderBody = null;
         tool = Tool.SELECT;
         pending.clear();
         pendingSnap = null;

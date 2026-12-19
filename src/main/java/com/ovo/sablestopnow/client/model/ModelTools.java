@@ -64,6 +64,8 @@ public final class ModelTools {
     public static final String CLONE = "clone";
 
     /** 上边栏的标签页分组。 */
+    public static final String TAB_PART = "part";
+    public static final String TAB_ASSEMBLY = "assembly";
     public static final String TAB_MATE = "mate";
     public static final String TAB_MODEL = "model";
     public static final String TAB_VIEW = "view";

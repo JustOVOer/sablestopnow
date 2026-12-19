@@ -297,11 +297,19 @@ public final class SketchRenderer {
         if (level == null) {
             return;
         }
-        final List<Sketch> sketches = SketchClientState.current(level);
+        final boolean partSpace = com.ovo.sablestopnow.client.part.ClientPartEditContext.isPartSpace();
+        final UUID partSpaceDef = com.ovo.sablestopnow.client.part.ClientPartEditContext.activeDefinition();
+        final UUID editingDef = partSpaceDef;
+        final List<Sketch> sketches = partSpace
+                ? (partSpaceDef == null ? List.of() : SketchClientState.ofPart(partSpaceDef))
+                : SketchClientState.current(level);
         // 实体也在这里画：它和草图共用同一套「plot 局部 → 相机相对世界」变换和同一个
         // RenderType/批次。另起一个渲染器就要把变换再写一份（一定会漂移），
         // 还要各自 endBatch（同一个 buffer 被两队各自 flush 会互相截断）。
-        final List<Solid.Placed> solids = SolidClientState.placed(level);
+        final List<Solid.Placed> solids = partSpace
+                ? (partSpaceDef == null ? List.<Solid.Placed>of()
+                        : SolidClientState.placedOfPart(level, partSpaceDef))
+                : SolidClientState.placed(level);
         // ★ 只有**真的在编辑草图**才虚化模型、关掉模型面拾取 ✓（选基准面阶段不虚化 ✓）
         final boolean sketching = SketchClient.editing();
         // ★ 正交兼容：进出草图的那一帧切正交（SolidWorks 式），退出时恢复玩家原设置 ✓
@@ -321,7 +329,7 @@ public final class SketchRenderer {
         //   以前普通游戏里也每帧构建所有实体的 Features 特征图（大模型/40k 多边形
         //   镜像体在进世界时就会被完整分桶合并 ⇒ 加载明显变慢、平时也占 CPU）。
         //   模型模式的按钮/树/草图都在 ModelMode 内，普通游戏不需要这份数据。
-        if (!sketching && com.ovo.sablestopnow.client.model.ModelMode.isOn()) {
+        if (!sketching && !partSpace && com.ovo.sablestopnow.client.model.ModelMode.isOn()) {
             com.ovo.sablestopnow.client.model.FeatureHover.update(mc);
             com.ovo.sablestopnow.client.model.PlanePick.update(mc);
         } else {
@@ -339,32 +347,47 @@ public final class SketchRenderer {
         }
         // 不能因为「没有草图」就提前返回：选面阶段恰恰是一张草图都还没有的时候，
         // 那三块基准板必须画出来，否则玩家看不到该点哪里。
-        if (sketches.isEmpty() && !sketching && solids.isEmpty()) {
+        if (sketches.isEmpty() && !SketchClient.active() && solids.isEmpty()) {
             return;
         }
-        if (!(SubLevelContainer.getContainer(level) instanceof final ClientSubLevelContainer container)) {
-            return;
-        }
-
-        // 一个结构可能挂多张草图，先把 id -> 子结构 建一次表，避免每张草图都线性找一遍
         final Map<UUID, ClientSubLevel> byId = new HashMap<>();
-        for (final ClientSubLevel sub : container.getAllSubLevels()) {
-            byId.put(sub.getUniqueId(), sub);
+        if (!partSpace) {
+            if (!(SubLevelContainer.getContainer(level) instanceof final ClientSubLevelContainer container)) {
+                return;
+            }
+            for (final ClientSubLevel sub : container.getAllSubLevels()) {
+                byId.put(sub.getUniqueId(), sub);
+            }
         }
         // P2：按“物理结构 → 零件实例 → 定义几何”渲染；实例变换只进入合成位姿，不重跑 CSG。
+        // P3 零件空间：不用真实结构，定义几何直接以恒等位姿渲染。
         final List<RenderInstance> renderInstances = new ArrayList<>();
-        for (final ClientSubLevel sub : container.getAllSubLevels()) {
-            if (sub.isRemoved() || sub.renderPose() == null) {
-                continue;
+        if (partSpace) {
+            if (partSpaceDef != null) {
+                final PartInstance virtual = new PartInstance(partSpaceDef, partSpaceDef,
+                        partSpaceDef, 1, "part-space", com.ovo.sablestopnow.part.InstanceTransform.IDENTITY,
+                        true, false, false, false, null, 0);
+                final Pose3dc ipose = SketchClient.poseForRenderBody(null);
+                if (ipose != null) {
+                    renderInstances.add(new RenderInstance(ipose, virtual, solids));
+                }
             }
-            for (final PartInstance instance
-                    : ClientPartInstances.renderableOfBody(level, sub.getUniqueId())) {
-                final Pose3dc ipose = ClientPartInstances.pose(sub, instance);
-                if (ipose == null) {
+        } else {
+            final ClientSubLevelContainer container =
+                    (ClientSubLevelContainer) SubLevelContainer.getContainer(level);
+            for (final ClientSubLevel sub : container.getAllSubLevels()) {
+                if (sub.isRemoved() || sub.renderPose() == null) {
                     continue;
                 }
-                renderInstances.add(new RenderInstance(ipose, instance,
-                        SolidClientState.placedOfPart(level, instance.partId())));
+                for (final PartInstance instance
+                        : ClientPartInstances.renderableOfBody(level, sub.getUniqueId())) {
+                    final Pose3dc ipose = ClientPartInstances.pose(sub, instance);
+                    if (ipose == null) {
+                        continue;
+                    }
+                    renderInstances.add(new RenderInstance(ipose, instance,
+                            SolidClientState.placedOfPart(level, instance.partId())));
+                }
             }
         }
 
@@ -423,8 +446,14 @@ public final class SketchRenderer {
         for (final RenderInstance ri : renderInstances) {
             final Pose3dc sPose = ri.pose();
             // 实例半透明/显隐只影响渲染（可见实例已由 renderableOfBody 过滤）。
-            ghostAlpha = ri.instance().translucent()
-                    ? Math.min(baseGhostAlpha, 0.5f) : baseGhostAlpha;
+            // P3 世界内编辑：非当前编辑定义的实例按半透明鬼影处理（仅渲染）。
+            final boolean ghostOther = com.ovo.sablestopnow.client.part.ClientPartEditContext.isWorldInPlace()
+                    && editingDef != null
+                    && !ri.instance().partId().equals(editingDef);
+            ghostAlpha = ghostOther
+                    ? Math.min(baseGhostAlpha, 0.35f)
+                    : ri.instance().translucent()
+                            ? Math.min(baseGhostAlpha, 0.5f) : baseGhostAlpha;
             for (final Solid.Placed placed : ri.placed()) {
             // ★ 用户要求：编辑草图时，**这张草图对应的拉伸要隐藏** ✓
             //   （其它模型半透明 10% ✓；自己那个体挡住视线就没法画了 ✗）
@@ -588,13 +617,17 @@ public final class SketchRenderer {
         final Sketch working = sketching ? SketchClient.mode().working() : null;
         // ★ roll：编辑草图且**正视于草图平面**时，让结构 v 轴在屏幕上朝上（网格横竖平）；
         //   一旦转开视角立刻归零 ⇒ 旋转手感保持正常（用户要求）。
+        final UUID workingRenderBody = SketchClient.mode().session() == null
+                ? (working == null ? null : working.body())
+                : SketchClient.mode().session().renderBody();
+        final Pose3dc workingPose = working == null ? null
+                : SketchClient.poseForRenderBody(workingRenderBody);
         if (sketching && working != null && working.plane() != null
-                && byId.get(working.body()) != null) {
-            final ClientSubLevel rollSub = byId.get(working.body());
-            final org.joml.Vector3d rn = com.ovo.sablestopnow.geom.ModelPick
-                    .worldAxis(rollSub, working.plane().normal());
-            final org.joml.Vector3d rv = com.ovo.sablestopnow.geom.ModelPick
-                    .worldAxis(rollSub, working.plane().axisV());
+                && workingPose != null) {
+            final org.joml.Vector3d rn = worldAxisFromPose(workingPose,
+                    new org.joml.Vector3d(working.plane().normal()));
+            final org.joml.Vector3d rv = worldAxisFromPose(workingPose,
+                    new org.joml.Vector3d(working.plane().axisV()));
             // ★ 门限用**目标**视线：缓动中也不该把 roll 关掉（否则要等相机转到位才生效）✓
             final Vec3 look = com.ovo.sablestopnow.client.model.ModelCamera.goalLook();
             final double faceOn = -(look.x * rn.x + look.y * rn.y + look.z * rn.z);
@@ -621,8 +654,8 @@ public final class SketchRenderer {
             com.ovo.sablestopnow.client.model.ModelCamera.alignRoll(0.0f);
         }
         if (working != null) {
-            final ClientSubLevel wsub = byId.get(working.body());
-            if (wsub != null) {
+            final Pose3dc wpose = workingPose;
+            if (wpose != null) {
                 // ★ 草图线宽只在**画草图内容**时生效；画完恢复，避免污染基准面/其它图元 ✓
                 final long perfT0 = System.nanoTime();
                 final double prevBar = barScale;
@@ -632,36 +665,41 @@ public final class SketchRenderer {
                 final MultiBufferSource.BufferSource gridBuf =
                         immediate(1 << 16);
                 final VertexConsumer vcGrid = gridBuf.getBuffer(ModRenderTypes.SKETCH_GRID);
-                drawSketchGrid(vcGrid, pose, cameraPos, wsub.renderPose(), working);
+                drawSketchGrid(vcGrid, pose, cameraPos, wpose, working);
                 gridBuf.endBatch();
                 final long tGrid = System.nanoTime() - perfT0;
                 final long e0 = System.nanoTime();
-                drawn += drawSketch(vcq, pose, cameraPos, wsub.renderPose(), working, EDITING_COLOR);
+                drawn += drawSketch(vcq, pose, cameraPos, wpose, working, EDITING_COLOR);
                 final long tEnt = System.nanoTime() - e0;
                 // ★ 智能尺寸的**3D 预览**（和草图线同一套 quadLine，不再用 HUD 像素）✓
                 final long p0 = System.nanoTime();
-                drawn += drawSmartPreview3D(vcq, pose, cameraPos, wsub.renderPose(), working);
+                drawn += drawSmartPreview3D(vcq, pose, cameraPos, wpose, working);
                 final long tPrev = System.nanoTime() - p0;
                 // ★ bug ⑤：文字改到**最后**画（见方法尾部 pendingTexts），避免被后画的内容盖住
-                pendingTexts.add(new Object[] {working, wsub.renderPose(), pose, cameraPos});
+                pendingTexts.add(new Object[] {working, wpose, pose, cameraPos});
                 final long d0 = System.nanoTime();
-                drawn += drawDimensions3D(vcq, pose, cameraPos, wsub.renderPose(), working);
+                drawn += drawDimensions3D(vcq, pose, cameraPos, wpose, working);
                 final long tDim = System.nanoTime() - d0;
                 // 旋转轴的高亮画在草图之后：它是"参考"，被图元压住就白画了
-                drawn += drawRevolveAxis(vcq, pose, cameraPos, wsub.renderPose(), working);
+                drawn += drawRevolveAxis(vcq, pose, cameraPos, wpose, working);
                 // 吸附生效时在**吸附到的那个关键点**上打标记。
                 // 只高亮被指的图元是不够的：玩家把光标放在离端点 0.1 格的地方，
                 // 预览会跳到端点上，但他看不出"为什么线头跑到那儿去了"。
                 final SketchSession.KeyPoint snap = SketchClient.mode().snapAt();
                 if (snap != null) {
-                    drawn += marker(vcq, pose, cameraPos, wsub.renderPose(), working, snap.u(), snap.v());
+                    drawn += marker(vcq, pose, cameraPos, wpose, working, snap.u(), snap.v());
                 }
                 if (previewPoint != null) {
-                    drawPreview(vcq, pose, cameraPos, wsub.renderPose(), working);
+                    drawPreview(vcq, pose, cameraPos, wpose, working);
                 }
                 barScale = prevBar;
                 perfSketchFrame(System.nanoTime() - perfT0, tGrid, tEnt, tDim, tPrev);
             }
+        }
+        // 零件编辑空间没有世界/模型面可点：选基准面阶段必须显示三块基准板。
+        if (partSpace && SketchClient.mode().stage()
+                == com.ovo.sablestopnow.sketch.SketchSession.Stage.CHOOSING_PLANE) {
+            drawn += drawDatumPlanes(vcq, pose, cameraPos, byId);
         }
         // ★★ bug 15（真正的问题）：被特征**吸收**掉的草图，退出编辑后**不该再画曲线**。
         //   草图线（无论什么颜色）永远叠在实体上就是“常驻显示”（用户实测）。
@@ -687,8 +725,15 @@ public final class SketchRenderer {
             if (working != null && sketch.id().equals(working.id())) {
                 continue;
             }
-            final ClientSubLevel sub = byId.get(sketch.body());
-            if (sub == null) {
+            final Pose3dc subPose;
+            if (partSpace) {
+                subPose = SketchClient.poseForRenderBody(null);
+            } else {
+                final UUID renderBody = SketchClient.renderBodyForPart(sketch.body());
+                final ClientSubLevel sub = renderBody == null ? null : byId.get(renderBody);
+                subPose = sub == null ? null : sub.renderPose();
+            }
+            if (subPose == null) {
                 // 结构还没同步过来（或已经没了）——跳过，不要在这里把它当作"结构已删除"
                 continue;
             }
@@ -701,17 +746,17 @@ public final class SketchRenderer {
                     && sketch.id().equals(com.ovo.sablestopnow.client.model.ModelUi.extrudeSourceId());
             if (extrudeSource && !sketchUsed.contains(sketch.id())) {
                 final float[] sourceColor = {1.00f, 0.72f, 0.20f};
-                drawn += drawSketch(vcq, pose, cameraPos, sub.renderPose(), sketch, sourceColor);
-                drawn += drawRevolveAxis(vcq, pose, cameraPos, sub.renderPose(), sketch);
+                drawn += drawSketch(vcq, pose, cameraPos, subPose, sketch, sourceColor);
+                drawn += drawRevolveAxis(vcq, pose, cameraPos, subPose, sketch);
             }
             // ★★ 用户要求（2026-10）：**草图只在编辑时显示** —— 退出编辑后不画曲线，
             //   否则不论什么颜色，草图线都会一直叠在实体上（"常驻显示"）。
             //   文字/尺寸标注仍然常驻（早前明确要求"退出草图后文字也要常驻"）。
             //   （此前按"是否被特征吸收"区分的规则已作废：自由草图也一样隐藏。）
               // item 3: 退出草图后文字也要常驻（之前只在 working 副本上画）
-              drawn += drawSketchTexts(pose, cameraPos, sub.renderPose(), sketch);
+              drawn += drawSketchTexts(pose, cameraPos, subPose, sketch);
             if (editing && previewPoint != null) {
-                drawPreview(vcq, pose, cameraPos, sub.renderPose(), sketch);
+                drawPreview(vcq, pose, cameraPos, subPose, sketch);
             }
         }
         // 连接纹理边框现在直接贴在有纹理的实体边缘上（drawTextureBorder），
@@ -779,9 +824,14 @@ public final class SketchRenderer {
         }
         // ★ item 5：**模型操作的黄色线框预览** ✓（拉伸/切割/旋转/…）
         if (com.ovo.sablestopnow.client.model.FeaturePreview.active()) {
-            final var fbp = byId.get(com.ovo.sablestopnow.client.model.FeaturePreview.body());
+            final UUID fpb = com.ovo.sablestopnow.client.model.FeaturePreview.body();
+            final ClientSubLevel fbp = partSpace ? null : byId.get(fpb);
             if (fbp != null) {
                 drawn += drawFeaturePreview(vcq, pose, cameraPos, fbp);
+            } else if (partSpace && partSpaceDef != null
+                    && fpb != null && fpb.equals(partSpaceDef)) {
+                drawn += drawFeaturePreviewPose(vcq, pose, cameraPos,
+                        SketchClient.poseForRenderBody(null));
             }
         }
         // ★ 需求：模型视图下 **面 / 棱 / 点** 的悬停预览 ✓
@@ -826,15 +876,14 @@ public final class SketchRenderer {
                                        final Vec3 cameraPos,
                                        final Map<UUID, ClientSubLevel> byId) {
         final var mode = SketchClient.mode();
-        final UUID body = mode.session().body();
-        final ClientSubLevel sub = body == null ? null : byId.get(body);
-        if (sub == null) {
+        final UUID body = mode.session().renderBody();
+        final Pose3dc renderPose = SketchClient.poseForRenderBody(body);
+        if (renderPose == null) {
             // 给"看不到板"排查用：它区分「渲染根本没跑」与「跑了但找不到结构」，
             // 光看屏幕这两种情况一模一样。
             diagPlanes(body, false, 0, 0);
             return 0;
         }
-        final Pose3dc renderPose = sub.renderPose();
         final var hovered = mode.hoveredPlane();
         int lines = 0;
         for (final var datum : mode.planes()) {
@@ -909,6 +958,14 @@ public final class SketchRenderer {
         lastPlaneDiagMs = now;
         SablestopNow.LOGGER.info("[sketch-diag] render planes: body={} found={} plates={} lines={}",
                 body == null ? "null" : body.toString().substring(0, 8), found, plates, lines);
+    }
+
+    /** 局部方向按位姿转世界方向（忽略平移；反射/缩放按点差处理）。 */
+    private static Vector3d worldAxisFromPose(final Pose3dc pose, final Vector3d local) {
+        final Vector3d o = pose.transformPosition(new Vector3d(), new Vector3d());
+        final Vector3d p = pose.transformPosition(local, new Vector3d());
+        final Vector3d d = p.sub(o);
+        return d.lengthSquared() < 1.0e-12 ? new Vector3d(0, 1, 0) : d.normalize();
     }
 
     /** plot 局部点 -> 相机相对的世界坐标。 */
@@ -2309,6 +2366,11 @@ public final class SketchRenderer {
      */
     private static int drawFeaturePreview(final VertexConsumer vcq, final PoseStack.Pose pose,
                                           final Vec3 cameraPos, final ClientSubLevel sub) {
+        return drawFeaturePreviewPose(vcq, pose, cameraPos, sub.renderPose());
+    }
+
+    private static int drawFeaturePreviewPose(final VertexConsumer vcq, final PoseStack.Pose pose,
+                                              final Vec3 cameraPos, final Pose3dc rp) {
         final java.util.List<com.ovo.sablestopnow.client.model.FeaturePreview.Seg> segs =
                 com.ovo.sablestopnow.client.model.FeaturePreview.segments();
         final java.util.List<com.ovo.sablestopnow.client.model.FeaturePreview.Seg> refs =
@@ -2316,7 +2378,6 @@ public final class SketchRenderer {
         if (segs.isEmpty() && refs.isEmpty()) {
             return 0;
         }
-        final Pose3dc rp = sub.renderPose();
         // 厚度方向：优先用基准面法线 ✓（没有就退回世界 +Y，仍比"屏幕线"好）
         final org.joml.Vector3d nrm = com.ovo.sablestopnow.client.model.FeaturePreview.normal();
         final org.joml.Vector3d wn = nrm == null ? new org.joml.Vector3d(0, 1, 0)

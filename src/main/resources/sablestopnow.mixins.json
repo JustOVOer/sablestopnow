@@ -29,7 +29,8 @@
     "client.VanillaChunkedSubLevelRenderScaleMixin",
     "client.VanillaSingleSubLevelRenderScaleMixin",
     "client.FancySubLevelRenderScaleMixin",
-    "client.LevelRendererOutlineScaleMixin"
+    "client.LevelRendererOutlineScaleMixin",
+    "client.LevelRendererPartSpaceMixin"
   ],
   "server": [],
   "injectors": {

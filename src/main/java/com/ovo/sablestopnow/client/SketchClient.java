@@ -349,45 +349,190 @@ public final class SketchClient {
     }
 
     public static boolean begin(final UUID bodyId) {
+        if (bodyId == null) {
+            return false;
+        }
+        if (com.ovo.sablestopnow.client.part.ClientPartEditContext.isPartSpace()) {
+            return beginPartSpace(bodyId);
+        }
         final ClientSubLevel sub = find(bodyId);
         if (sub == null) {
             return false;
         }
+        final UUID owner = ownerForBody(bodyId);
+        return beginForOwner(bodyId, owner);
+    }
+
+    /** 普通/世界内编辑：bodyId 是局部坐标系所在物理结构，owner 是草图归属定义。 */
+    public static boolean beginForOwner(final UUID bodyId, final UUID owner) {
+        final ClientSubLevel sub = find(bodyId);
+        if (sub == null) {
+            return false;
+        }
+        ensureSolverLoaded();
         final BoundingBox3dc bb = sub.boundingBox();
         final Pose3dc pose = sub.renderPose();
-        // 求解器是原生库（EZPZ），第一次用到时加载；加载失败也要能进草图环境
-        // （只是"画了不求解"），不能因为一个 DLL 问题把整个功能堵死。
-        try {
-            MODE.setSolver(com.ovo.sablestopnow.sketch.SketchSolver.bundled());
-        } catch (final Throwable t) {
-            com.ovo.sablestopnow.SablestopNow.LOGGER.warn(
-                    "[sablestopnow] 草图求解器加载失败，草图将只画不求解", t);
-        }
-        // ⚠⚠ `boundingBox()` 是**世界系**，而草图平面与射线都在 **plot 局部系**。
-        //
-        // 判据：Sable 自己在 `ServerSubLevel.tick()` 里拿 `boundingBox().minY()` 去比
-        // `SableConfig.SUB_LEVEL_REMOVE_MIN/MAX`（那是世界的 Y 上下限，-64/320 量级），
-        // 而且实测打印结构位置得到 worldY≈-58.9 —— 正好贴着下限。所以它是世界系。
-        //
-        // 之前直接把世界系的 min/max 当成局部系喂给 SketchDatumPlanes，
-        // 结果是：① 基准板被 transformPosition 又按位姿搬了一次，画到结构外很远的地方
-        // （表现为"什么都看不到"）；② 射线换算到局部（≈2e7 量级）永远打不到那些板
-        // （表现为"点了没反应"）。两个症状是一回事。
         final Vector3d localMin = pose.transformPositionInverse(
                 new Vector3d(bb.minX(), bb.minY(), bb.minZ()), new Vector3d());
         final Vector3d localMax = pose.transformPositionInverse(
                 new Vector3d(bb.maxX(), bb.maxY(), bb.maxZ()), new Vector3d());
-        // 结构被旋转/缩放时，世界 AABB 的两个角逆变换后不再是局部的 min/max；
-        // 这里按逐轴取小/取大兜一下（等比缩放且无旋转时与原值完全一致）。
         final Vector3d lo = localMin.min(localMax, new Vector3d());
         final Vector3d hi = localMin.max(localMax, new Vector3d());
-        MODE.begin(bodyId, lo, hi);
+        MODE.begin(owner == null ? bodyId : owner, bodyId, lo, hi);
         resetHotkeyEdges();
         resetDragState();
         SketchRenderer.setEditing(null);
         diag(bodyId, sub, bb, pose, lo, hi);
         return true;
     }
+
+    /** 零件编辑空间：没有真实结构，定义局部系直接用原点附近占位包围盒。 */
+    public static boolean beginPartSpace(final UUID definitionId) {
+        if (definitionId == null) {
+            return false;
+        }
+        ensureSolverLoaded();
+        final double[] box = definitionBounds(definitionId);
+        final Vector3d lo = new Vector3d(box[0], box[1], box[2]);
+        final Vector3d hi = new Vector3d(box[3], box[4], box[5]);
+        MODE.begin(definitionId, definitionId, lo, hi);
+        resetHotkeyEdges();
+        resetDragState();
+        SketchRenderer.setEditing(null);
+        return true;
+    }
+
+    private static void ensureSolverLoaded() {
+        try {
+            MODE.setSolver(com.ovo.sablestopnow.sketch.SketchSolver.bundled());
+        } catch (final Throwable t) {
+            com.ovo.sablestopnow.SablestopNow.LOGGER.warn(
+                    "[sablestopnow] 草图求解器加载失败，草图将只画不求解", t);
+        }
+    }
+
+    /** 当前上下文下 bodyId 的草图归属：激活实例 / 唯一实例 / 旧数据回退。 */
+    public static UUID ownerForBody(final UUID bodyId) {
+        final var ctx = com.ovo.sablestopnow.client.part.ClientPartEditContext.current();
+        if (ctx.activeBody() != null && ctx.activeBody().equals(bodyId)
+                && ctx.activeDefinition() != null) {
+            return ctx.activeDefinition();
+        }
+        final Minecraft mc = Minecraft.getInstance();
+        if (mc != null && mc.level != null) {
+            final java.util.List<com.ovo.sablestopnow.part.PartInstance> list =
+                    com.ovo.sablestopnow.part.PartClientState
+                            .instancesOfBody(mc.level.dimension().location(), bodyId);
+            if (list.size() == 1) {
+                return list.get(0).partId();
+            }
+        }
+        return bodyId;
+    }
+
+    /** 该定义当前可用的物理结构 id（优先激活实例；否则第一个引用实例；否则旧回退）。 */
+    @Nullable
+    public static UUID renderBodyForPart(final UUID partId) {
+        if (partId == null) {
+            return null;
+        }
+        final var ctx = com.ovo.sablestopnow.client.part.ClientPartEditContext.current();
+        if (ctx.kind() == com.ovo.sablestopnow.part.EditContext.Kind.PART_SPACE) {
+            return null;
+        }
+        if (ctx.activeDefinition() != null && ctx.activeDefinition().equals(partId)
+                && ctx.activeBody() != null) {
+            return ctx.activeBody();
+        }
+        final Minecraft mc = Minecraft.getInstance();
+        if (mc != null && mc.level != null) {
+            for (final com.ovo.sablestopnow.part.PartInstance instance
+                    : com.ovo.sablestopnow.part.PartClientState
+                            .instancesOfPart(mc.level.dimension().location(), partId)) {
+                if (instance.visible()) {
+                    return instance.bodyId();
+                }
+            }
+        }
+        return partId;
+    }
+
+    /** 位姿解析：零件空间恒等；否则查找物理结构 renderPose。 */
+    @Nullable
+    public static Pose3dc poseForRenderBody(@Nullable final UUID renderBody) {
+        if (com.ovo.sablestopnow.client.part.ClientPartEditContext.isPartSpace()) {
+            return IDENTITY_POSE;
+        }
+        if (renderBody == null) {
+            return null;
+        }
+        final ClientSubLevel sub = find(renderBody);
+        if (sub == null || sub.renderPose() == null) {
+            return null;
+        }
+        final Pose3dc base = sub.renderPose();
+        final Minecraft mc = Minecraft.getInstance();
+        if (mc == null || mc.level == null) {
+            return base;
+        }
+        final var dim = mc.level.dimension().location();
+        final var ctx = com.ovo.sablestopnow.client.part.ClientPartEditContext.current();
+        com.ovo.sablestopnow.part.PartInstance chosen = null;
+        if (ctx.activeInstance() != null && renderBody.equals(ctx.activeBody())) {
+            chosen = com.ovo.sablestopnow.part.PartClientState.instance(dim, ctx.activeInstance());
+        }
+        if (chosen == null) {
+            final java.util.List<com.ovo.sablestopnow.part.PartInstance> list =
+                    com.ovo.sablestopnow.part.PartClientState.instancesOfBody(dim, renderBody);
+            if (list.size() == 1) {
+                chosen = list.get(0);
+            } else if (ctx.activeDefinition() != null) {
+                for (final com.ovo.sablestopnow.part.PartInstance instance : list) {
+                    if (instance.partId().equals(ctx.activeDefinition())) {
+                        chosen = instance;
+                        break;
+                    }
+                }
+            }
+        }
+        return chosen == null ? base : com.ovo.sablestopnow.client.part.ClientPartInstances.pose(base, chosen);
+    }
+
+    /** 定义几何包围盒（无几何用 1×1×1 占位，§5.3）。 */
+    public static double[] definitionBounds(final UUID definitionId) {
+        final Minecraft mc = Minecraft.getInstance();
+        double minX = Double.POSITIVE_INFINITY;
+        double minY = Double.POSITIVE_INFINITY;
+        double minZ = Double.POSITIVE_INFINITY;
+        double maxX = Double.NEGATIVE_INFINITY;
+        double maxY = Double.NEGATIVE_INFINITY;
+        double maxZ = Double.NEGATIVE_INFINITY;
+        if (mc != null && mc.level != null && definitionId != null) {
+            for (final com.ovo.sablestopnow.sketch.Solid.Placed placed
+                    : com.ovo.sablestopnow.sketch.SolidClientState.placedOfPart(mc.level, definitionId)) {
+                for (final double[] b : placed.boxes()) {
+                    if (b == null || b.length < 6) {
+                        continue;
+                    }
+                    minX = Math.min(minX, Math.min(b[0], b[3]));
+                    minY = Math.min(minY, Math.min(b[1], b[4]));
+                    minZ = Math.min(minZ, Math.min(b[2], b[5]));
+                    maxX = Math.max(maxX, Math.max(b[0], b[3]));
+                    maxY = Math.max(maxY, Math.max(b[1], b[4]));
+                    maxZ = Math.max(maxZ, Math.max(b[2], b[5]));
+                }
+            }
+        }
+        if (!Double.isFinite(minX) || !Double.isFinite(maxX)
+                || maxX - minX < 1.0e-6 || maxY - minY < 1.0e-6 || maxZ - minZ < 1.0e-6) {
+            return new double[] {-0.5, -0.5, -0.5, 0.5, 0.5, 0.5};
+        }
+        return new double[] {minX, minY, minZ, maxX, maxY, maxZ};
+    }
+
+    private static final Pose3dc IDENTITY_POSE = new dev.ryanhcode.sable.companion.math.Pose3d(
+            new Vector3d(), new org.joml.Quaterniond(), new Vector3d(),
+            new Vector3d(1, 1, 1));
 
     /**
      * 一次性诊断：把「包围盒中心（局部）」与「世界→局部的往返」并排打出来。
@@ -432,14 +577,13 @@ public final class SketchClient {
         if (!MODE.active()) {
             return;
         }
-        final UUID body = MODE.session().body();
-        final ClientSubLevel sub = body == null ? null : find(body);
-        if (sub == null) {
+        final UUID body = MODE.session().renderBody();
+        final Pose3dc pose = poseForRenderBody(body);
+        if (pose == null) {
             return;
         }
         final Vec3 from = ModelCamera.rayOrigin(mc);
         final Vec3 dir = ModelCamera.rayDirection(mc);
-        final Pose3dc pose = sub.renderPose();
         final Vector3d localFrom = toLocalPoint(pose, from);
         final Vector3d localDir = toLocalDir(pose, dir);
         // 指针在草图平面上的位置（先算它：拾取容差要用它做**像素差分**）✓
@@ -812,14 +956,13 @@ public final class SketchClient {
         lastClickMs = msNow;
         lastClickX = mxNow;
         lastClickY = myNow;
-        final UUID body = MODE.session().body();
-        final ClientSubLevel sub = body == null ? null : find(body);
-        if (sub == null) {
+        final UUID body = MODE.session().renderBody();
+        final Pose3dc pose = poseForRenderBody(body);
+        if (pose == null) {
             return false;
         }
         final Vec3 from = ModelCamera.rayOrigin(mc);
         final Vec3 dir = ModelCamera.rayDirection(mc);
-        final Pose3dc pose = sub.renderPose();
         final Vector3d localFrom = toLocalPoint(pose, from);
         final Vector3d localDir = toLocalDir(pose, dir);
         // ⚠ 诊断必须**无条件**打，而且要记下点击**之前**的阶段。
@@ -846,6 +989,9 @@ public final class SketchClient {
                                 mc.level.dimension().location())) {
                     if (!(sd.shape() instanceof final com.ovo.sablestopnow.sketch.Solid.Shape.Plane pl)) {
                         continue;
+                    }
+                    if (MODE.session() == null || !sd.body().equals(MODE.session().body())) {
+                        continue; // 只接受当前编辑定义自己的基准面
                     }
                     final double[] o = pl.offsetOrigin();
                     final org.joml.Vector3d n = new org.joml.Vector3d(pl.nx(), pl.ny(), pl.nz());
@@ -1149,7 +1295,13 @@ public final class SketchClient {
                 com.ovo.sablestopnow.network.SketchNetworking.sendSave(sketch);
             }
         }
-        MODE.edit(sketch);
+        final UUID renderBody;
+        if (com.ovo.sablestopnow.client.part.ClientPartEditContext.isPartSpace()) {
+            renderBody = sketch == null ? null : sketch.body();
+        } else {
+            renderBody = sketch == null ? null : renderBodyForPart(sketch.body());
+        }
+        MODE.edit(sketch, renderBody);
         resetHotkeyEdges();
         resetDragState();
         if (sketch != null) {
@@ -1157,10 +1309,8 @@ public final class SketchClient {
         }
         SketchRenderer.setEditing(sketch.id());
         // ★ 用户要求：**从右侧栏进入草图时也要自动正视** ✓
-        //   （以前只有"点模型面建草图"那条路会正视 ⇒ 从树里进去是斜着看 ✗）
         if (sketch != null && sketch.plane() != null) {
-            // ★ 平面法线是**局部**的 ⇒ 必须按该体的渲染姿态转世界（结构移动/旋转后否则不正）
-        alignCameraTo(toWorldNormal(sketch.body(), sketch.plane().normal()));
+            alignCameraTo(toWorldNormal(renderBody, sketch.plane().normal()));
             centerCameraOnSketch(sketch);
         }
     }
@@ -1173,11 +1323,11 @@ public final class SketchClient {
         final net.minecraft.client.Minecraft mc = net.minecraft.client.Minecraft.getInstance();
         final org.joml.Vector3d local = sketch.plane().origin();
         org.joml.Vector3d world = new org.joml.Vector3d(local);
-        if (mc != null && mc.level != null && sketch.body() != null) {
-            final var sub = com.ovo.sablestopnow.client.model.BoxPick.sub(mc.level, sketch.body());
-            if (sub != null && sub.renderPose() != null) {
-                world = sub.renderPose().transformPosition(local, new org.joml.Vector3d());
-            }
+        final UUID renderBody = com.ovo.sablestopnow.client.part.ClientPartEditContext.isPartSpace()
+                ? null : MODE.session() == null ? sketch.body() : MODE.session().renderBody();
+        final Pose3dc pose = poseForRenderBody(renderBody);
+        if (pose != null) {
+            world = pose.transformPosition(local, new org.joml.Vector3d());
         }
         com.ovo.sablestopnow.client.model.ModelCamera.followTarget(world);
     }
@@ -1231,9 +1381,7 @@ public final class SketchClient {
         //     对**未对齐 MC 网格**的结构（被物理旋转过），视线沿的是局部法线而不是真实面的
         //     世界法线 ⇒ 进草图不正视。另外两条入口（基准面/模型面）都做了姿态变换，
         //     只有这条漏了。用 MateTargeting.worldAxis 只做旋转（不掺平移）✓
-        final org.joml.Vector3d worldNormal = hit.body() == null
-                ? new org.joml.Vector3d(normal)
-                : com.ovo.sablestopnow.geom.ModelPick.worldAxis(hit.body(), normal);
+        final org.joml.Vector3d worldNormal = toWorldNormalForSession(normal);
         // ★★ 网格必须与**物理结构上的方块网格**平行（用户要求）：
         //   草图 u/v 由 plot 局部系推导（up = 局部 (0,1,0)）⇒ 与原版一致。
         //   ⚠ 不能用“世界上方”当参考：结构被旋转过时那样会让网格跟着世界转，
@@ -1266,6 +1414,19 @@ public final class SketchClient {
      * 把**局部**法线转成**世界**法线 ✓（子结构被旋转/移动过时必须转，否则"自动正视"不正 ✓
      * —— 用户实测："物理结构移动时进入草图自动正视并没有完全正视"）
      */
+    /** 当前草图会话渲染位姿下的局部方向→世界方向（含激活实例变换）。 */
+    public static org.joml.Vector3d toWorldNormalForSession(final org.joml.Vector3dc local) {
+        final org.joml.Vector3d fallback = new org.joml.Vector3d(local).normalize();
+        final UUID renderBody = MODE.session() == null ? null : MODE.session().renderBody();
+        final Pose3dc pose = poseForRenderBody(renderBody);
+        if (pose == null) {
+            return fallback;
+        }
+        final Vector3d o = pose.transformPosition(new Vector3d(), new Vector3d());
+        final Vector3d d = pose.transformPosition(new org.joml.Vector3d(local), new Vector3d()).sub(o);
+        return d.lengthSquared() < 1.0e-12 ? fallback : d.normalize();
+    }
+
     public static org.joml.Vector3d toWorldNormal(final java.util.UUID body,
                                                   final org.joml.Vector3dc local) {
         final net.minecraft.client.Minecraft mc = net.minecraft.client.Minecraft.getInstance();
@@ -1273,11 +1434,21 @@ public final class SketchClient {
         if (mc == null || mc.level == null || body == null) {
             return fallback;
         }
-        final var sub = com.ovo.sablestopnow.client.model.BoxPick.sub(mc.level, body);
+        if (com.ovo.sablestopnow.client.part.ClientPartEditContext.isPartSpace()) {
+            return fallback;
+        }
+        UUID renderBody = body;
+        var sub = com.ovo.sablestopnow.client.model.BoxPick.sub(mc.level, renderBody);
+        if (sub == null) {
+            renderBody = renderBodyForPart(body);
+            if (renderBody != null && !renderBody.equals(body)) {
+                sub = com.ovo.sablestopnow.client.model.BoxPick.sub(mc.level, renderBody);
+            }
+        }
         if (sub == null || sub.renderPose() == null) {
             return fallback;
         }
-        final var pose = sub.renderPose();
+        final Pose3dc pose = sub.renderPose();
         final org.joml.Vector3d o0 = pose.transformPosition(new org.joml.Vector3d(0, 0, 0),
                 new org.joml.Vector3d());
         return pose.transformPosition(new org.joml.Vector3d(local), new org.joml.Vector3d())
@@ -1342,7 +1513,7 @@ public final class SketchClient {
             return false;
         }
         SketchRenderer.setEditing(MODE.editingId());
-        alignCameraTo(toWorldNormal(body, normal));
+        alignCameraTo(toWorldNormalForSession(normal));
         return true;
     }
 
@@ -1386,14 +1557,14 @@ public final class SketchClient {
             if (n.lengthSquared() > 1.0e-12) {
                 worldNormal = n.normalize();
                 // 与"局部法线转世界"的结果对一下符号（保证朝外）
-                final org.joml.Vector3d ref = toWorldNormal(hit.body(), hit.localNormal());
+                final org.joml.Vector3d ref = toWorldNormalForSession(hit.localNormal());
                 if (worldNormal.dot(ref) < 0) {
                     worldNormal.negate();
                 }
             }
         }
         alignCameraTo(worldNormal != null ? worldNormal
-                : toWorldNormal(hit.body(), hit.localNormal()));
+                : toWorldNormalForSession(hit.localNormal()));
         centerCameraOnSketch(MODE.working());
         // ★ 该面的直线 ⇒ 参考几何（常驻、不可移动、可被约束）✓
         final int refs = MODE.session() == null ? 0 : MODE.session().addReferenceLines(

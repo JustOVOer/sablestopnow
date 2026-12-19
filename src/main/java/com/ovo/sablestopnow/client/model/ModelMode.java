@@ -127,6 +127,7 @@ public final class ModelMode {
             hovered = null;
             hoveredRef = null;
             tool = ModelTools.NONE;
+            com.ovo.sablestopnow.client.part.ClientPartEditContext.reset();
             ModelUi.closePanels();
             prompt("model.prompt.exit");
         }
@@ -400,6 +401,12 @@ public final class ModelMode {
         // 于是"贴着面建草图"永远选不中任何东西。
         if (com.ovo.sablestopnow.client.SketchClient.active()) {
             com.ovo.sablestopnow.client.SketchClient.hover(mc);
+        }
+        if (com.ovo.sablestopnow.client.part.ClientPartEditContext.isPartSpace()) {
+            // 零件空间不渲染世界：不要留下指向世界结构的悬停候选/标记。
+            hovered = null;
+            hoveredRef = null;
+            return;
         }
         if (ModelUi.pointerOverPanel()) {
             hovered = null;

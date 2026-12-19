@@ -135,12 +135,18 @@ public final class SketchMode {
 
     /** 进入草图模式（选定结构之后）。 */
     public void begin(final UUID body, final Vector3dc bboxMin, final Vector3dc bboxMax) {
+        begin(body, body, bboxMin, bboxMax);
+    }
+
+    /** @param owner 草图归属定义 id；@param renderBody 局部坐标对应的物理结构 id */
+    public void begin(final UUID owner, final UUID renderBody,
+                      final Vector3dc bboxMin, final Vector3dc bboxMax) {
         this.planes = SketchDatumPlanes.of(bboxMin, bboxMax);
         this.hovered = null;
         this.hoveredEntity = null;
         this.previewUv = null;
         this.snapAt = null;
-        this.session.beginPlaneChoice(body);
+        this.session.beginPlaneChoice(owner, renderBody);
     }
 
     public boolean active() {
@@ -436,7 +442,12 @@ public final class SketchMode {
 
     /** 编辑一张已有的草图（从设计树点进来）。 */
     public void edit(final Sketch sketch) {
-        session.edit(sketch);
+        edit(sketch, null);
+    }
+
+    /** @param renderBody 渲染/拾取用物理结构；null = owner 旧路径 */
+    public void edit(final Sketch sketch, final UUID renderBody) {
+        session.edit(sketch, renderBody);
         planes = List.of();
         hovered = null;
         hoveredEntity = null;

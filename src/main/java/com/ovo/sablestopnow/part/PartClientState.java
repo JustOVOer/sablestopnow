@@ -97,4 +97,34 @@ public final class PartClientState {
         }
         return out;
     }
+
+    /** 一个实例引用（维度 + 实例）；用于零件库“引用实例/跨维度共享”展示。 */
+    public record InstanceRef(ResourceLocation dimension, PartInstance instance) {
+    }
+
+    /** 已同步到的所有维度里的实例引用（用于查看定义被谁引用）。 */
+    public static List<InstanceRef> instanceRefsOfPart(final UUID partId) {
+        final List<InstanceRef> out = new ArrayList<>();
+        if (partId == null) {
+            return out;
+        }
+        for (final Map.Entry<ResourceLocation, PartInstanceData> entry : INSTANCES.entrySet()) {
+            for (final PartInstance instance : entry.getValue().all().values()) {
+                if (instance.partId().equals(partId)) {
+                    out.add(new InstanceRef(entry.getKey(), instance));
+                }
+            }
+        }
+        return out;
+    }
+
+    /** 某定义在当前已同步各维度里的引用总数（不依赖当前维度）。 */
+    public static int referenceCount(final UUID partId) {
+        return instanceRefsOfPart(partId).size();
+    }
+
+    /** 只读快照：已同步实例表的维度。 */
+    public static List<ResourceLocation> knownDimensions() {
+        return new ArrayList<>(KNOWN_DIMENSIONS);
+    }
 }

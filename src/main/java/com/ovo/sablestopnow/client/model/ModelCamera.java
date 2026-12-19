@@ -124,6 +124,22 @@ public final class ModelCamera {
         distanceGoal = Mth.clamp(radius * 3.0, 6.0, 64.0);
     }
 
+    /** 零件编辑空间：把相机对准定义包围盒中心（没有真实 SubLevel）。 */
+    public static void focusPart(@Nullable final UUID definitionId) {
+        if (definitionId == null) {
+            return;
+        }
+        final double[] box = com.ovo.sablestopnow.client.SketchClient.definitionBounds(definitionId);
+        final Vector3d center = new Vector3d(
+                (box[0] + box[3]) * 0.5, (box[1] + box[4]) * 0.5, (box[2] + box[5]) * 0.5);
+        target.set(center);
+        targetGoal.set(center);
+        final double radius = Math.max(2.0, 0.5 * Math.max(
+                Math.max(box[3] - box[0], box[4] - box[1]), box[5] - box[2]));
+        distance = Mth.clamp(radius * 3.0, 6.0, 64.0);
+        distanceGoal = distance;
+    }
+
     /**
      * 把某个模型摆到视野正中，<b>不动距离</b>（「移到视觉中心」用）。
      *

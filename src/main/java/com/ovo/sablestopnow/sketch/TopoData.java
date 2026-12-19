@@ -102,6 +102,41 @@ public class TopoData extends SavedData {
         this.setDirty(true);
     }
 
+    /** 删除定义时移除该定义的圆角绑定。 */
+    public boolean removeFillet(final UUID filletId) {
+        if (filletId == null) {
+            return false;
+        }
+        final boolean removed = this.filletEdges.remove(filletId) != null;
+        if (removed) {
+            this.setDirty(true);
+        }
+        return removed;
+    }
+
+    /** 删除定义时移除 bodyId 属于该定义的全部拓扑引用。 */
+    public int removeBodyRefs(final UUID ownerId) {
+        if (ownerId == null) {
+            return 0;
+        }
+        int removed = 0;
+        final List<UUID> dead = new ArrayList<>();
+        for (final Map.Entry<UUID, TopoRef> en : this.refs.entrySet()) {
+            if (ownerId.equals(en.getValue().bodyId())) {
+                dead.add(en.getKey());
+            }
+        }
+        for (final UUID id : dead) {
+            this.refs.remove(id);
+            this.filletEdges.remove(id);
+            removed++;
+        }
+        if (removed > 0) {
+            this.setDirty(true);
+        }
+        return removed;
+    }
+
     /** 删除某特征时，把所有 contributors 里含它的引用清掉（引用失效）✓ */
     public int purgeContributor(final UUID featureId) {
         if (featureId == null) {

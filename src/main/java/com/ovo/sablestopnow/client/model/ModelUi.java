@@ -170,6 +170,7 @@ public final class ModelUi {
             openPanels();
             return;
         }
+        com.ovo.sablestopnow.client.part.ClientPartEditContext.resolvePending();
         // 先处理到期的重建，再推进/应用偏移：否则新内容会先以 offset=0 画一帧，
         // 下一帧才跳到左侧开始滑入，看起来就是“抽搐一下再滑入”。
         if (pendingLeftSignature != null && System.currentTimeMillis() >= leftSlideAt) {
@@ -226,7 +227,11 @@ public final class ModelUi {
         final Tabs tabs = new Tabs(TAB);
         tabs.prefH = 15;
         tabs.dock = Layouts.Dock.BOTTOM;
-        // P1：旧“配合”tab 已停用；P3 会替换为“装配体”tab。
+        // P3：新增“零件”tab；旧“配合”tab 替换为“装配体”（配合系统在 P5 实现）。
+        tabs.add(new Tabs.Tab(ModelTools.TAB_PART, Component.translatable("part.tab.part"))
+                .compact("part.tab.part.short"));
+        tabs.add(new Tabs.Tab(ModelTools.TAB_ASSEMBLY, Component.translatable("part.tab.assembly"))
+                .compact("part.tab.assembly.short"));
         tabs.add(new Tabs.Tab(ModelTools.TAB_MODEL, Component.translatable("model.tab.model"))
                 .compact("model.tab.model.short"));
         tabs.add(new Tabs.Tab(ModelTools.TAB_VIEW, Component.translatable("model.tab.view"))
@@ -258,6 +263,11 @@ public final class ModelUi {
         row.prefW = Widget.FILL;
         row.prefH = 15;
         switch (TAB.get()) {
+            case ModelTools.TAB_PART -> com.ovo.sablestopnow.client.part.PartUi.buildTop(row);
+            case ModelTools.TAB_ASSEMBLY -> {
+                row.add(new Label(Component.translatable("part.assembly.hint"))
+                        .color(0xFFFFCC55));
+            }
             case ModelTools.TAB_MATE -> {
                 row.add(toolButton("model.tool.mate", "model.tool.mate.short",
                         ModelTools.MATE, "model.tool.mate.hint"));
@@ -1335,6 +1345,44 @@ public final class ModelUi {
             // ⚠ 树上的四种选择是**互斥**的。以前只有「耦合」之间互清，施力点的选择会一直留着，
             // 于是左栏被钉死在施力点编辑器上：点模型、点配合都不换内容
             //（用户实测反馈「左侧栏未跟随树状图的选择而变化」）。
+            if (item.data instanceof InstanceTreeData inst) {
+                ModelMode.selectModel(inst.bodyId());
+                com.ovo.sablestopnow.client.part.ClientPartEditContext
+                        .setActiveInstance(inst.instance());
+                com.ovo.sablestopnow.client.part.PartUi.selectDefinition(inst.instance().partId());
+                refreshTreeNow();
+                refreshLeftPanel();
+                return;
+            }
+            if (item.data instanceof DefinitionTreeData defn) {
+                if (defn.bodyId() != null) {
+                    ModelMode.selectModel(defn.bodyId());
+                }
+                final Minecraft mc0 = Minecraft.getInstance();
+                if (mc0.level != null) {
+                    final com.ovo.sablestopnow.part.PartInstance instance =
+                            com.ovo.sablestopnow.part.PartClientState.instance(
+                                    mc0.level.dimension().location(), defn.instanceId());
+                    if (instance != null) {
+                        com.ovo.sablestopnow.client.part.ClientPartEditContext
+                                .setActiveInstance(instance);
+                    }
+                }
+                if (defn.definition() != null) {
+                    com.ovo.sablestopnow.client.part.PartUi.selectDefinition(defn.definition().id());
+                }
+                refreshTreeNow();
+                refreshLeftPanel();
+                return;
+            }
+            if (item.data instanceof com.ovo.sablestopnow.part.PartFavorite favorite) {
+                com.ovo.sablestopnow.client.part.PartUi.selectDefinition(
+                        com.ovo.sablestopnow.client.part.ClientPartEditContext.activeDefinition());
+                refreshLeftPanel();
+                return;
+            }
+            // P3：从树里编辑某实例下的定义/特征时，把编辑上下文切到该实例对应的定义。
+            activateScopeFromKey(item.key);
             // ★ 用户要求：树里点**草图** ⇒ 图形区**高亮该草图** ✓（与"点模型/配合"同一套互斥选择 ✓）
             //   复用渲染器现成的"正在编辑的草图 ⇒ 高亮"通道 ✓（SketchClient 进入编辑时用的也是它 ✓）
             if (item.data instanceof com.ovo.sablestopnow.sketch.Sketch pickedSketch) {
@@ -1533,6 +1581,12 @@ public final class ModelUi {
         refreshTree(true);
     }
 
+    /** 外部上下文切换时强制重建树。 */
+    public static void forceRefreshTree() {
+        lastTreeSignature = null;
+        refreshTree(true);
+    }
+
     /** 立刻重建树（外部数据变化时用，例如刚建好一条配合）。 */
     public static void refreshTreeNow() {
         // ★ 修实测"新拉伸在游戏里看得见、树里却没有"✗
@@ -1565,6 +1619,49 @@ public final class ModelUi {
             final int lw = leftPanelRef == null ? 0 : leftPanelRef.w;
             final int rw = treePanelRef == null || !treeVisible ? 0 : treePanelRef.w;
             hud.root.padding(lw + 8, TOP_H + 6, rw + 8, 0);
+        }
+    }
+
+    /**
+     * 从树节点 key 解析 body/instance 并激活对应实例（P3 层级树）。
+     * 新 key 格式：{@code sketch:<body>:<instance>:<id>}、{@code feat:edit:<body>:<instance>:<id>}。
+     */
+    private static void activateScopeFromKey(final String key) {
+        if (key == null) {
+            return;
+        }
+        final String[] parts = key.split(":");
+        final int base;
+        if (key.startsWith("feat:")) {
+            base = 3;
+        } else if (key.startsWith("texture:") || key.startsWith("sketch:")
+                || key.startsWith("solid:") || key.startsWith("anim:")
+                || key.startsWith("consumed:")) {
+            base = 2;
+        } else {
+            return;
+        }
+        if (parts.length < base) {
+            return;
+        }
+        try {
+            final UUID bodyId = UUID.fromString(parts[base - 1]);
+            final UUID instanceId = UUID.fromString(parts[base]);
+            final Minecraft mc = Minecraft.getInstance();
+            if (mc == null || mc.level == null) {
+                return;
+            }
+            final com.ovo.sablestopnow.part.PartInstance instance =
+                    com.ovo.sablestopnow.part.PartClientState.instance(
+                            mc.level.dimension().location(), instanceId);
+            if (instance != null && instance.bodyId().equals(bodyId)) {
+                ModelMode.selectModel(bodyId);
+                com.ovo.sablestopnow.client.part.ClientPartEditContext
+                        .setActiveInstance(instance);
+                com.ovo.sablestopnow.client.part.PartUi.selectDefinition(instance.partId());
+            }
+        } catch (final IllegalArgumentException ignored) {
+            // 旧格式 key（没有 instance 段）：保持旧行为
         }
     }
 
@@ -1613,12 +1710,41 @@ public final class ModelUi {
                     // 默认展开（玩家手动收起过才会被 applyRememberedExpansion 覆盖）
                     // ★ 用户要求：树默认**全部折叠** ✓（要点开才展开）
                     root.expanded = false;
-                    // P1：旧配合/耦合分支已停用（P5 新配合上线后换成装配体顶层列表）。
-                    root.child(sketchBranch(id));
-                    root.child(solidsBranch(id));
-                    root.child(animationBranch(id));
+                    // P3：body → 实例 → 定义 → 收藏夹/草图/特征/动画。
+                    // 同一定义被多个实例引用时分别显示；key 带 body+instance+part，避免冲突。
+                    final java.util.List<com.ovo.sablestopnow.part.PartInstance> bodyInstances =
+                            com.ovo.sablestopnow.client.part.ClientPartInstances.ofBody(mc.level, id);
+                    for (final com.ovo.sablestopnow.part.PartInstance instance : bodyInstances) {
+                        root.child(instanceBranch(id, instance));
+                    }
+                    if (bodyInstances.isEmpty()) {
+                        root.child(sketchBranch(id));
+                        root.child(solidsBranch(id));
+                        root.child(animationBranch(id));
+                    }
                     root.child(propertyBranch(id));
                     root.child(forceBranch(id));
+                    roots.add(root);
+                }
+            }
+            // P3 零件编辑空间：当前定义可能还没有任何实例（新建零件空间），
+            // 在树顶部单独挂一个只读根，保证草图/特征/动画/收藏夹仍然可点可编辑。
+            if (com.ovo.sablestopnow.client.part.ClientPartEditContext.isPartSpace()) {
+                final UUID defId =
+                        com.ovo.sablestopnow.client.part.ClientPartEditContext.activeDefinition();
+                final com.ovo.sablestopnow.part.PartDefinition definition =
+                        defId == null ? null : com.ovo.sablestopnow.part.PartClientState.definition(defId);
+                if (definition != null) {
+                    final String scope = "partspace:" + defId;
+                    final TreeView.TreeItem root = new TreeView.TreeItem("partspace:" + defId)
+                            .label(Component.translatable("part.context.space", definition.name()));
+                    root.data = new DefinitionTreeData(null, null, definition);
+                    root.highlight = true;
+                    root.expanded = true;
+                    root.child(favoritesBranch(defId, scope, definition.name()));
+                    root.child(sketchBranch(defId, scope));
+                    root.child(solidsBranch(defId, scope));
+                    root.child(animationBranch(defId, scope));
                     roots.add(root);
                 }
             }
@@ -3685,6 +3811,19 @@ public final class ModelUi {
     private static long lastPlanePreviewLog;
 
     /** 当前在树里选中的特征 id ✓（渲染侧用于"选中也高亮"） */
+    /** 当前编辑上下文对应的零件定义 id（没有则退回选中结构 id 的旧兼容行为）。 */
+    @Nullable
+    public static java.util.UUID activePartId() {
+        final java.util.UUID def =
+                com.ovo.sablestopnow.client.part.ClientPartEditContext.activeDefinition();
+        final java.util.UUID body = ModelMode.selectedModel();
+        if (def != null && (body == null || body.equals(
+                com.ovo.sablestopnow.client.part.ClientPartEditContext.activeBody()))) {
+            return def;
+        }
+        return body;
+    }
+
     public static java.util.UUID selectedSolid() {
         return selectedSolidId;
     }
@@ -4860,7 +4999,9 @@ public final class ModelUi {
     /** 左栏内容的输入：功能、已选元素、已选类型、当前模型、选中的施力点/耦合。 */
     /** 左栏“菜单”的粗粒度身份：只有它变化才做整栏滑出/滑入。 */
     private static String leftMenuKey() {
-        return ModelMode.tool()
+        return TAB.get()
+                + "|" + com.ovo.sablestopnow.client.part.ClientPartEditContext.current()
+                + "|" + ModelMode.tool()
                 + "|" + com.ovo.sablestopnow.client.anim.AnimUi.isEditing()
                 + "|" + com.ovo.sablestopnow.client.SketchClient.active()
                 + "|" + com.ovo.sablestopnow.client.SketchClient.mode().stage()
@@ -4954,6 +5095,9 @@ public final class ModelUi {
         sb.append('#').append(workingSketch == null ? -1 : workingSketch.entities().size());
         // 动画编辑器：编辑/新建、失效、模式/输入、选面状态、展开的组 —— 会改变左栏结构
         sb.append('#').append(com.ovo.sablestopnow.client.anim.AnimUi.signature());
+        // P3：零件 tab 左栏内容
+        sb.append("#part:").append(TAB.get())
+                .append(':').append(com.ovo.sablestopnow.client.part.PartUi.signature());
         return sb.toString();
     }
     /** 上次建树时的内容签名：内容没变就不重建（重建会重置展开动画，表现为反复抽动）。 */
@@ -4970,6 +5114,8 @@ public final class ModelUi {
     private static String signatureOf(final List<TreeView.TreeItem> roots) {
         final StringBuilder sb = new StringBuilder();
         sb.append(ModelMode.selectedModel());
+        sb.append('#').append(com.ovo.sablestopnow.client.part.ClientPartEditContext.current());
+        sb.append('#').append(com.ovo.sablestopnow.client.part.PartUi.selectedDefinition());
         for (final TreeView.TreeItem item : roots) {
             appendKeys(sb, item);
         }
@@ -4977,7 +5123,13 @@ public final class ModelUi {
     }
 
     private static void appendKeys(final StringBuilder sb, final TreeView.TreeItem item) {
-        sb.append('|').append(item.key);
+        sb.append('|').append(item.key).append('=').append(item.label.getString())
+                .append(item.highlight ? "*" : "");
+        if (item.data instanceof InstanceTreeData inst) {
+            sb.append('#').append(inst.instance().name())
+                    .append(inst.instance().transform().save())
+                    .append(inst.instance().visible()).append(inst.instance().translucent());
+        }
         for (final TreeView.TreeItem child : item.children) {
             appendKeys(sb, child);
         }
@@ -5141,7 +5293,11 @@ public final class ModelUi {
      * 客户端手上就是完整的一份，点进去直接编辑即可。
      */
     private static TreeView.TreeItem sketchBranch(final UUID bodyId) {
-        final TreeView.TreeItem node = new TreeView.TreeItem("sketches:" + bodyId)
+        return sketchBranch(bodyId, bodyId.toString());
+    }
+
+    private static TreeView.TreeItem sketchBranch(final UUID bodyId, final String scope) {
+        final TreeView.TreeItem node = new TreeView.TreeItem("sketches:" + scope)
                 .label(Component.translatable("model.node.sketches"));
         final java.util.List<com.ovo.sablestopnow.sketch.Sketch> sketches =
                 currentSketchesOf(bodyId);
@@ -5164,14 +5320,14 @@ public final class ModelUi {
             // ⚠ key 里必须带所属结构：TreeView 的行是**按 key 复用**的，
             // 同一个 key 在两个结构下出现会撞车（配合那边踩过：第二个位置拿到第一个的控件）。
             final TreeView.TreeItem row = new TreeView.TreeItem(
-                    "sketch:" + bodyId + ":" + sketch.id())
+                    "sketch:" + scope + ":" + sketch.id())
                     .label(Component.literal(sketchDisplayName(bodyId, sketch)));
             row.data = sketch;
             node.child(row);
         }
         // 全都被用掉了 → 顶层是空的。给一行说明，免得看起来像"草图丢了"
         if (sketches.isEmpty() || grouping.freeSketches().isEmpty()) {
-            final TreeView.TreeItem hint = new TreeView.TreeItem("sketches_hint:" + bodyId)
+            final TreeView.TreeItem hint = new TreeView.TreeItem("sketches_hint:" + scope)
                     .label(Component.translatable("model.sketch.all_consumed"));
             node.child(hint);
         }
@@ -5351,6 +5507,10 @@ public final class ModelUi {
      * 分组规则在 {@code Solid.groupSketches}（纯逻辑，有离线断言）。
      */
     private static TreeView.TreeItem solidsBranch(final UUID bodyId) {
+        return solidsBranch(bodyId, bodyId.toString());
+    }
+
+    private static TreeView.TreeItem solidsBranch(final UUID bodyId, final String scope) {
         // ★ 诊断（实测"创建后草图消失、新拉伸不出现"✓）：把两侧数量记下来
         //   solids=0 & sketches 少一张 ⇒ 是**数据没同步回来**（服务端没接受/广播丢）
         //   solids>0 ⇒ 数据在，问题在树/渲染
@@ -5361,7 +5521,7 @@ public final class ModelUi {
             lastTreeDiag = treeDiag;
             com.ovo.sablestopnow.SablestopNow.LOGGER.info("[tree] {}", treeDiag);
         }
-        final TreeView.TreeItem node = new TreeView.TreeItem("solids:" + bodyId)
+        final TreeView.TreeItem node = new TreeView.TreeItem("solids:" + scope)
                 .label(Component.translatable("model.node.solids"));
         // 按序号排序再建行：数据源是 map 顺序，交换序号后行位置不变，看起来像"没反应"
         final java.util.List<com.ovo.sablestopnow.sketch.Solid> solids =
@@ -5413,7 +5573,7 @@ public final class ModelUi {
             final Component label = Component.literal(
                     com.ovo.sablestopnow.client.model.FeatureNames.of(solid, true));
             final TreeView.TreeItem row = new TreeView.TreeItem(
-                    "solid:" + bodyId + ":" + solid.id()).label(label);
+                    "solid:" + scope + ":" + solid.id()).label(label);
             row.data = solid;
             // **贴图入口做在树上**（用户 2026-10 的要求）。
             // 以前它只藏在"拉伸工具"面板里，所以用户根本找不到 ——
@@ -5422,27 +5582,27 @@ public final class ModelUi {
             // ★ 用户要求：**每个特征都要有自己的“编辑”入口**，点了在左栏编辑参数 ✓
             //   （以前只有“拉伸/旋转”点行会半途预填，而且没有记住编辑目标 ⇒ 会新建重复特征）
             final TreeView.TreeItem editRow = new TreeView.TreeItem(
-                    "feat:edit:" + bodyId + ":" + solid.id())
+                    "feat:edit:" + scope + ":" + solid.id())
                     .label(Component.translatable("model.feature.edit"));
             editRow.data = solid;
             row.child(editRow);
             final TreeView.TreeItem upRow = new TreeView.TreeItem(
-                    "feat:up:" + bodyId + ":" + solid.id())
+                    "feat:up:" + scope + ":" + solid.id())
                     .label(Component.translatable("model.order.up"));
             upRow.data = solid;
             row.child(upRow);
             final TreeView.TreeItem downRow = new TreeView.TreeItem(
-                    "feat:down:" + bodyId + ":" + solid.id())
+                    "feat:down:" + scope + ":" + solid.id())
                     .label(Component.translatable("model.order.down"));
             downRow.data = solid;
             row.child(downRow);
             final TreeView.TreeItem delRow = new TreeView.TreeItem(
-                    "feat:del:" + bodyId + ":" + solid.id())
+                    "feat:del:" + scope + ":" + solid.id())
                     .label(Component.translatable("model.order.delete"));
             delRow.data = solid;
             row.child(delRow);
             final TreeView.TreeItem texRow = new TreeView.TreeItem(
-                    "texture:" + bodyId + ":" + solid.id())
+                    "texture:" + scope + ":" + solid.id())
                     .label(Component.translatable("model.texture.open"));
             texRow.data = solid;
             row.child(texRow);
@@ -5458,7 +5618,7 @@ public final class ModelUi {
                 // ⚠ key 用「特征 id + 草图 id」：一张草图可能挂在**多个**特征下，
                 // 只按草图 id 做 key 的话两处会同时展开/折叠（TreeView 按 key 复用）。
                 final TreeView.TreeItem child = new TreeView.TreeItem(
-                        "consumed:" + bodyId + ":" + solid.id() + ":" + sketchId);
+                        "consumed:" + scope + ":" + solid.id() + ":" + sketchId);
                 // 被多个特征使用时把数量写进标签：改这张草图会**连带改变所有引用它的特征**
                 //（几何是现算的）。不说清的话玩家改完发现别处也变了，会以为是 bug。
                 final int consumers = grouping.consumerCount(sketchId);
@@ -5478,8 +5638,100 @@ public final class ModelUi {
      * 右树的「动画」分支：动画不是特征，单独挂一类；行上带编辑/上移/下移/删除。
      * 失效的动画整行标红并追加“需重选”（Q1）。
      */
+    private record InstanceTreeData(UUID bodyId,
+                                    com.ovo.sablestopnow.part.PartInstance instance) {
+    }
+
+    private record DefinitionTreeData(UUID bodyId, UUID instanceId,
+                                      com.ovo.sablestopnow.part.PartDefinition definition) {
+    }
+
+    private static TreeView.TreeItem instanceBranch(final UUID bodyId,
+                                                    final com.ovo.sablestopnow.part.PartInstance instance) {
+        final UUID partId = instance.partId();
+        final com.ovo.sablestopnow.part.PartDefinition definition =
+                com.ovo.sablestopnow.part.PartClientState.definition(partId);
+        final String defName = definition == null ? shortId(partId)
+                : definition.name();
+        final String scope = bodyId + ":" + instance.id();
+        final boolean active = instance.id().equals(
+                com.ovo.sablestopnow.client.part.ClientPartEditContext.activeInstance());
+        Component instanceLabel = Component.literal(instance.name() + " #" + instance.instanceNo());
+        if (!instance.visible()) {
+            instanceLabel = instanceLabel.copy().append(Component.translatable("model.tree.hidden_tag"));
+        }
+        if (instance.translucent()) {
+            instanceLabel = instanceLabel.copy().append(Component.literal(" ◐"));
+        }
+        final TreeView.TreeItem instNode = new TreeView.TreeItem("inst:" + scope)
+                .label(instanceLabel);
+        instNode.data = new InstanceTreeData(bodyId, instance);
+        instNode.highlight = active;
+        instNode.expanded = true;
+        final TreeView.TreeItem defNode = new TreeView.TreeItem(
+                "defn:" + scope + ":" + partId)
+                .label(Component.literal(defName + " ")
+                        .append(Component.translatable("part.tree.instance_count",
+                                com.ovo.sablestopnow.part.PartClientState.referenceCount(partId))));
+        defNode.data = new DefinitionTreeData(bodyId, instance.id(), definition);
+        defNode.highlight = active;
+        defNode.child(favoritesBranch(partId, scope, defName));
+        defNode.child(sketchBranch(partId, scope));
+        defNode.child(solidsBranch(partId, scope));
+        defNode.child(animationBranch(partId, scope));
+        instNode.child(defNode);
+        // 实例属性摘要（完整属性编辑在 P4）
+        final TreeView.TreeItem summary = new TreeView.TreeItem("instsum:" + scope)
+                .label(Component.translatable("part.tree.instance_props",
+                        instance.visible() ? "✓" : "✗",
+                        instance.translucent() ? "✓" : "✗",
+                        instance.draggable() ? "✓" : "✗",
+                        instance.mateEnabled() ? "✓" : "✗"));
+        summary.selectable = false;
+        instNode.child(summary);
+        return instNode;
+    }
+
+    private static TreeView.TreeItem favoritesBranch(final UUID partId, final String scope,
+                                                     final String defName) {
+        final TreeView.TreeItem node = new TreeView.TreeItem("favs:" + scope)
+                .label(Component.translatable("part.tree.favorites"));
+        final com.ovo.sablestopnow.part.PartDefinition definition =
+                com.ovo.sablestopnow.part.PartClientState.definition(partId);
+        if (definition == null || definition.favorites().isEmpty()) {
+            final TreeView.TreeItem hint = new TreeView.TreeItem("favs_hint:" + scope)
+                    .label(Component.translatable("part.tree.no_favorites"));
+            hint.selectable = false;
+            node.child(hint);
+            return node;
+        }
+        for (final com.ovo.sablestopnow.part.PartFavorite favorite : definition.favorites()) {
+            final TreeView.TreeItem fav = new TreeView.TreeItem(
+                    "fav:" + scope + ":" + favorite.id())
+                    .label(Component.literal(favorite.name()));
+            fav.data = favorite;
+            for (final UUID featureId : favorite.featureIds()) {
+                final com.ovo.sablestopnow.sketch.Solid solid =
+                        com.ovo.sablestopnow.sketch.SolidClientState.ofPart(partId).stream()
+                                .filter(s -> s.id().equals(featureId)).findFirst().orElse(null);
+                final TreeView.TreeItem child = new TreeView.TreeItem(
+                        "favf:" + scope + ":" + favorite.id() + ":" + featureId)
+                        .label(Component.literal(solid == null ? shortId(featureId)
+                                : com.ovo.sablestopnow.client.model.FeatureNames.of(solid, true)));
+                child.selectable = false;
+                fav.child(child);
+            }
+            node.child(fav);
+        }
+        return node;
+    }
+
     private static TreeView.TreeItem animationBranch(final UUID bodyId) {
-        final TreeView.TreeItem node = new TreeView.TreeItem("anims:" + bodyId)
+        return animationBranch(bodyId, bodyId.toString());
+    }
+
+    private static TreeView.TreeItem animationBranch(final UUID bodyId, final String scope) {
+        final TreeView.TreeItem node = new TreeView.TreeItem("anims:" + scope)
                 .label(Component.translatable("model.node.animations"));
         final java.util.List<com.ovo.sablestopnow.anim.Animation> list =
                 com.ovo.sablestopnow.anim.AnimationClientState.ofBody(bodyId);
@@ -5493,25 +5745,25 @@ public final class ModelUi {
                         .append(Component.translatable("model.anim.mode." + animation.mode().id()));
             }
             final TreeView.TreeItem row = new TreeView.TreeItem(
-                    "anim:" + bodyId + ":" + animation.id()).label(label);
+                    "anim:" + scope + ":" + animation.id()).label(label);
             row.data = animation;
             final TreeView.TreeItem edit = new TreeView.TreeItem(
-                    "anim:edit:" + bodyId + ":" + animation.id())
+                    "anim:edit:" + scope + ":" + animation.id())
                     .label(Component.translatable("model.feature.edit"));
             edit.data = animation;
             row.child(edit);
             final TreeView.TreeItem up = new TreeView.TreeItem(
-                    "anim:up:" + bodyId + ":" + animation.id())
+                    "anim:up:" + scope + ":" + animation.id())
                     .label(Component.translatable("model.order.up"));
             up.data = animation;
             row.child(up);
             final TreeView.TreeItem down = new TreeView.TreeItem(
-                    "anim:down:" + bodyId + ":" + animation.id())
+                    "anim:down:" + scope + ":" + animation.id())
                     .label(Component.translatable("model.order.down"));
             down.data = animation;
             row.child(down);
             final TreeView.TreeItem del = new TreeView.TreeItem(
-                    "anim:del:" + bodyId + ":" + animation.id())
+                    "anim:del:" + scope + ":" + animation.id())
                     .label(Component.translatable("model.order.delete"));
             del.data = animation;
             row.child(del);
@@ -5617,7 +5869,59 @@ public final class ModelUi {
      * 三个基准面由该结构的包围盒现算（{@code SketchClient.begin}），
      * 然后进入「选面」状态等玩家点其中一块板。
      */
+    /**
+     * P3 草图归属守卫：普通世界/世界内编辑必须能解析到激活实例；
+     * 只有唯一实例时自动激活（兼容旧单实例流程），多实例时明确提示选择实例。
+     */
+    private static boolean ensureSketchOwner(final java.util.UUID bodyId) {
+        if (com.ovo.sablestopnow.client.part.ClientPartEditContext.isPartSpace()) {
+            return true;
+        }
+        if (bodyId == null) {
+            return false;
+        }
+        final var ctx = com.ovo.sablestopnow.client.part.ClientPartEditContext.current();
+        if (ctx.activeBody() != null && ctx.activeBody().equals(bodyId)
+                && ctx.activeDefinition() != null) {
+            return true;
+        }
+        final Minecraft mc = Minecraft.getInstance();
+        if (mc == null || mc.level == null) {
+            return false;
+        }
+        final var dim = mc.level.dimension().location();
+        final java.util.List<com.ovo.sablestopnow.part.PartInstance> instances =
+                com.ovo.sablestopnow.part.PartClientState.instancesOfBody(dim, bodyId);
+        if (instances.size() == 1) {
+            com.ovo.sablestopnow.client.part.ClientPartEditContext
+                    .setActiveInstance(instances.get(0));
+            return true;
+        }
+        if (instances.isEmpty() && !com.ovo.sablestopnow.part.PartClientState.hasInstances(dim)) {
+            return true; // 实例表尚未同步：保留旧单实例兼容路径
+        }
+        ModelMode.prompt("part.prompt.need_instance");
+        return false;
+    }
+
     public static void startSketch() {
+        if (com.ovo.sablestopnow.client.part.ClientPartEditContext.isPartSpace()) {
+            final java.util.UUID def =
+                    com.ovo.sablestopnow.client.part.ClientPartEditContext.activeDefinition();
+            if (def == null) {
+                ModelMode.prompt("part.prompt.need_instance");
+                return;
+            }
+            if (!com.ovo.sablestopnow.client.SketchClient.beginPartSpace(def)) {
+                ModelMode.prompt("model.prompt.sketch_no_body");
+                return;
+            }
+            ModelMode.setTool(ModelTools.SKETCH);
+            ModelMode.prompt("model.prompt.sketch_pick_plane");
+            buildTop();
+            refreshLeftPanel();
+            return;
+        }
         final java.util.UUID body = ModelMode.selectedModel();
         if (body == null) {
             // ★ 用户要求：草图不必先选物理结构，直接点基准面/模型面即可开。
@@ -5630,6 +5934,9 @@ public final class ModelUi {
             return;
         }
         sketchAwaitingStart = false;
+        if (!ensureSketchOwner(body)) {
+            return;
+        }
         if (!com.ovo.sablestopnow.client.SketchClient.begin(body)) {
             // 结构还没同步到客户端（刚放置/刚进世界）—— 不要静默失败，不然玩家会以为按钮坏了
             ModelMode.prompt("model.prompt.sketch_no_body");
@@ -5659,8 +5966,11 @@ public final class ModelUi {
         final com.ovo.sablestopnow.client.model.PlanePick.Hit ph =
                 com.ovo.sablestopnow.client.model.PlanePick.pickNow(mc);
         if (ph != null) {
-            if (!com.ovo.sablestopnow.client.SketchClient.begin(ph.body())) {
-                ModelMode.prompt("model.prompt.sketch_no_body");
+            if (!ensureSketchOwner(ph.body())
+                    || !com.ovo.sablestopnow.client.SketchClient.begin(ph.body())) {
+                if (com.ovo.sablestopnow.client.part.ClientPartEditContext.current().canSketch()) {
+                    ModelMode.prompt("model.prompt.sketch_no_body");
+                }
                 return true;
             }
             ModelMode.selectModel(ph.body());
@@ -5682,8 +5992,11 @@ public final class ModelUi {
                 com.ovo.sablestopnow.client.model.FeatureHover.get();
         if (fh != null && fh.kind() == com.ovo.sablestopnow.client.model.FeatureHover.Kind.FACE
                 && fh.face() != null && fh.face().planar()) {
-            if (!com.ovo.sablestopnow.client.SketchClient.begin(fh.body())) {
-                ModelMode.prompt("model.prompt.sketch_no_body");
+            if (!ensureSketchOwner(fh.body())
+                    || !com.ovo.sablestopnow.client.SketchClient.begin(fh.body())) {
+                if (com.ovo.sablestopnow.client.part.ClientPartEditContext.current().canSketch()) {
+                    ModelMode.prompt("model.prompt.sketch_no_body");
+                }
                 return true;
             }
             ModelMode.selectModel(fh.body());
@@ -5700,8 +6013,12 @@ public final class ModelUi {
         final com.ovo.sablestopnow.geom.ModelPick.BoxHit bh = ModelMode.hovered();
         if (bh != null) {
             final java.util.UUID bx = bh.body() == null ? null : bh.body().getUniqueId();
-            if (bx == null || !com.ovo.sablestopnow.client.SketchClient.begin(bx)) {
-                ModelMode.prompt("model.prompt.sketch_no_body");
+            if (bx == null || !ensureSketchOwner(bx)
+                    || !com.ovo.sablestopnow.client.SketchClient.begin(bx)) {
+                if (bx != null && com.ovo.sablestopnow.client.part.ClientPartEditContext
+                        .current().canSketch()) {
+                    ModelMode.prompt("model.prompt.sketch_no_body");
+                }
                 return true;
             }
             ModelMode.selectModel(bx);
@@ -5854,6 +6171,12 @@ public final class ModelUi {
             body.add(new Label(() -> Component.translatable("model.left.need", need)).color(0xFF8FA0D8));
         }
         body.add(new com.ovo.sablestopnow.client.gui.lib.Separator());
+
+        // P3：零件 tab 有独立左栏（新建 / 零件库 / 编辑上下文）。
+        if (ModelTools.TAB_PART.equals(TAB.get())) {
+            com.ovo.sablestopnow.client.part.PartUi.buildLeft(body);
+            return;
+        }
 
         // ★ 动画编辑器优先：它不是特征，有自己的整套左栏
         if (com.ovo.sablestopnow.client.anim.AnimUi.isEditing()) {
@@ -6588,7 +6911,7 @@ public final class ModelUi {
         } else if (ModelTools.EXTRUDE.equals(tool)) {
             body.add(new Label(Component.translatable("model.tool.extrude.hint")).color(0xFF8FA0D8));
             body.add(new com.ovo.sablestopnow.client.gui.lib.Separator());
-            final UUID extrudeBody = ModelMode.selectedModel();
+            final UUID extrudeBody = activePartId();
             final com.ovo.sablestopnow.sketch.Sketch source = currentExtrudeSource();
             if (source == null) {
                 body.add(new Label(Component.translatable("model.prompt.extrude_pick_sketch"))
@@ -7112,7 +7435,7 @@ public final class ModelUi {
             return;
         }
         final java.util.List<com.ovo.sablestopnow.sketch.Solid> solids =
-                com.ovo.sablestopnow.sketch.SolidClientState.ofBody(level, body);
+                com.ovo.sablestopnow.sketch.SolidClientState.ofBody(level, activePartId());
         final String tool = ModelMode.tool();
         if (ModelTools.MIRROR.equals(tool)) {
             mirrorBody = body;

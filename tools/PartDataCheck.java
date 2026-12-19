@@ -12,6 +12,7 @@ import com.ovo.sablestopnow.anim.AnimationMode;
 import com.ovo.sablestopnow.anim.AnimationNames;
 import com.ovo.sablestopnow.geom.BodyFaceRef;
 import com.ovo.sablestopnow.part.CollisionKey;
+import com.ovo.sablestopnow.part.EditContext;
 import com.ovo.sablestopnow.part.InstanceTransform;
 import com.ovo.sablestopnow.part.PartDefinition;
 import com.ovo.sablestopnow.part.PartDefinitionData;
@@ -19,6 +20,7 @@ import com.ovo.sablestopnow.part.PartFavorite;
 import com.ovo.sablestopnow.part.PartInstance;
 import com.ovo.sablestopnow.part.PartInstanceData;
 import com.ovo.sablestopnow.part.PartMigration;
+import com.ovo.sablestopnow.part.PartNbtCopy;
 import com.ovo.sablestopnow.part.PartOperation;
 import com.ovo.sablestopnow.part.PartValidation;
 import com.ovo.sablestopnow.sketch.Extrude;
@@ -77,6 +79,8 @@ public final class PartDataCheck {
         testValidation();
         testMigrationMerge();
         testInstanceKeysAndCommunicationNames();
+        testEditContext();
+        testDefinitionCopyRemap();
 
         System.out.println("=== " + checks + " checks, " + failures + " failures ===");
         System.out.println("PART_DATA_CHECK=" + (failures == 0 ? "OK" : "FAIL")
@@ -435,6 +439,104 @@ public final class PartDataCheck {
         final com.ovo.sablestopnow.anim.AnimationKey a2 =
                 new com.ovo.sablestopnow.anim.AnimationKey(instance2.id(), animation.id());
         check(!a1.equals(a2), "animation runtime key distinguishes instances");
+    }
+
+    private static void testEditContext() {
+        final UUID def = UUID.randomUUID();
+        final UUID inst = UUID.randomUUID();
+        final UUID body = UUID.randomUUID();
+
+        final EditContext normal = EditContext.normal();
+        check(normal.kind() == EditContext.Kind.NORMAL_WORLD, "edit context normal kind");
+        check(!normal.canSketch(), "normal world without instance cannot sketch");
+        check(normal.sketchOwner() == null, "normal world without instance has no sketch owner");
+        check(normal.renderBody() == null, "normal world without instance has no render body");
+
+        final EditContext normalActive = EditContext.normalInstance(def, inst, body);
+        check(normalActive.canSketch(), "normal world with active instance can sketch");
+        check(def.equals(normalActive.sketchOwner()), "normal owner = active instance partId");
+        check(body.equals(normalActive.renderBody()), "normal render body = active instance body");
+
+        final EditContext inPlace = EditContext.worldInPlace(def, inst, body);
+        check(inPlace.kind() == EditContext.Kind.WORLD_INPLACE, "world in-place kind");
+        check(inPlace.canSketch(), "world in-place with instance can sketch");
+        check(def.equals(inPlace.sketchOwner()), "world in-place owner = active definition");
+        check(body.equals(inPlace.renderBody()), "world in-place render body = instance body");
+
+        final EditContext space = EditContext.partSpace(def);
+        check(space.kind() == EditContext.Kind.PART_SPACE, "part space kind");
+        check(space.canSketch(), "part space can sketch without instance");
+        check(def.equals(space.sketchOwner()), "part space owner = current definition");
+        check(space.renderBody() == null, "part space has no real render body");
+        check(!EditContext.partSpace(null).canSketch(), "part space without definition cannot sketch");
+
+        boolean rejected = false;
+        try {
+            new EditContext(EditContext.Kind.WORLD_INPLACE, null, inst, body);
+        } catch (final IllegalArgumentException expected) {
+            rejected = true;
+        }
+        check(rejected, "world in-place rejects instance without definition");
+    }
+
+    private static void testDefinitionCopyRemap() {
+        final UUID oldPart = UUID.randomUUID();
+        final UUID newPart = UUID.randomUUID();
+        final Sketch sk = sketch(oldPart, "CopySketch");
+        final UUID oldSketch = sk.id();
+        final UUID newSketch = UUID.randomUUID();
+        final Solid solid = Solid.create(oldPart, oldSketch, 1, Extrude.Params.oneSided(2.0));
+        final UUID oldSolid = solid.id();
+        final UUID newSolid = UUID.randomUUID();
+        final Animation anim = sampleAnimation(oldPart, "door", "ctrl", 1);
+        final UUID oldAnimation = anim.id();
+        final UUID newAnimation = UUID.randomUUID();
+        final java.util.Map<UUID, UUID> map = new java.util.LinkedHashMap<>();
+        map.put(oldPart, newPart);
+        map.put(oldSketch, newSketch);
+        map.put(oldSolid, newSolid);
+        map.put(oldAnimation, newAnimation);
+
+        final CompoundTag sketchTag = SketchData.writeSketch(sk);
+        PartNbtCopy.remapUuids(sketchTag, map);
+        final Sketch copiedSketch = SketchData.readSketch(sketchTag);
+        check(copiedSketch != null, "copied sketch decodes");
+        check(copiedSketch != null && copiedSketch.id().equals(newSketch),
+                "copied sketch has fresh id");
+        check(copiedSketch != null && copiedSketch.body().equals(newPart),
+                "copied sketch owner remapped to new definition");
+
+        final CompoundTag solidTag = SolidData.writeSolid(solid);
+        PartNbtCopy.remapUuids(solidTag, map);
+        final Solid copiedSolid = SolidData.readSolid(solidTag);
+        check(copiedSolid != null, "copied solid decodes");
+        check(copiedSolid != null && copiedSolid.id().equals(newSolid),
+                "copied solid has fresh id");
+        check(copiedSolid != null && copiedSolid.body().equals(newPart),
+                "copied solid owner remapped");
+        check(copiedSolid != null && copiedSolid.sketchId().equals(newSketch),
+                "copied solid sketch reference remapped");
+
+        final CompoundTag animTag = AnimationData.writeAnimation(anim);
+        PartNbtCopy.remapUuids(animTag, map);
+        final Animation copiedAnim = AnimationData.readAnimation(animTag);
+        check(copiedAnim != null, "copied animation decodes");
+        check(copiedAnim != null && copiedAnim.id().equals(newAnimation),
+                "copied animation has fresh id");
+        check(copiedAnim != null && copiedAnim.body().equals(newPart),
+                "copied animation owner remapped");
+        check(copiedAnim != null && copiedAnim.ccName().equals("door"),
+                "copied animation keeps cc base name");
+        check(copiedAnim != null && copiedAnim.channelName().equals("ctrl"),
+                "copied animation keeps channel base name");
+
+        // 未映射 UUID 的标签不能被动到（材质/数值/其他定义 id）
+        final UUID untouched = UUID.randomUUID();
+        final CompoundTag other = new CompoundTag();
+        other.put("id", net.minecraft.nbt.NbtUtils.createUUID(untouched));
+        PartNbtCopy.remapUuids(other, map);
+        check(net.minecraft.nbt.NbtUtils.loadUUID(other.get("id")).equals(untouched),
+                "unmapped uuid unchanged by copy remap");
     }
 
     private static boolean defaultNameMatches(final String name, final UUID id) {

@@ -59,21 +59,35 @@ public final class ModelRenderer {
             return;
         }
         try {
-            // ⚠ 相机平滑<b>不在这里</b>推进：它必须在 Camera.setup 之前（见 ModelCamera.tickOnce /
-            // ModelCameraMixin）。在这里推进会让「画面用的相机」比「投影用的相机」慢一帧，
-            // 一转视角标记就整体偏出去。
-            ModelInput.tick(mc);
-            // 记下**本帧真正用过的**投影/视图矩阵：屏幕空间的标记与拾取射线都按它们算，
-            // 于是「画在哪」和「点在哪」永远是同一套变换（见 ModelCamera.projectToScreen）。
-            ModelCamera.captureFrame(event.getProjectionMatrix(), event.getCamera());
-            ModelDiag.tick(mc); //  每秒一行完整诊断（用户要求日志抓全）
-            // 每帧刷新：鼠标下的参考 + 界面的周期刷新
-            ModelMode.refreshHover(mc);
-            ModelUi.tickRefresh();
-            draw(mc, event.getPoseStack());
+            frameUpdate(mc, event.getProjectionMatrix(), event.getCamera());
+            if (!com.ovo.sablestopnow.client.part.ClientPartEditContext.isPartSpace()) {
+                draw(mc, event.getPoseStack());
+            }
         } catch (final Throwable t) {
             SablestopNow.LOGGER.error("model renderer failed", t);
         }
+    }
+
+    /**
+     * 模型模式每帧输入/相机/UI 刷新（P3 抽出来给零件编辑空间复用）。
+     * 世界渲染在零件空间会被 mixin 取消，但这条刷新链必须照常跑。
+     */
+    public static void frameUpdate(final Minecraft mc, final org.joml.Matrix4f projection,
+                                   final Camera camera) {
+        if (!ModelMode.isOn() || mc.level == null || mc.player == null) {
+            return;
+        }
+        // ⚠ 相机平滑<b>不在这里</b>推进：它必须在 Camera.setup 之前（见 ModelCamera.tickOnce /
+        // ModelCameraMixin）。在这里推进会让「画面用的相机」比「投影用的相机」慢一帧，
+        // 一转视角标记就整体偏出去。
+        ModelInput.tick(mc);
+        // 记下**本帧真正用过的**投影/视图矩阵：屏幕空间的标记与拾取射线都按它们算，
+        // 于是「画在哪」和「点在哪」永远是同一套变换（见 ModelCamera.projectToScreen）。
+        ModelCamera.captureFrame(projection, camera);
+        ModelDiag.tick(mc); //  每秒一行完整诊断（用户要求日志抓全）
+        // 每帧刷新：鼠标下的参考 + 界面的周期刷新
+        ModelMode.refreshHover(mc);
+        ModelUi.tickRefresh();
     }
 
     private static void draw(final Minecraft mc, final PoseStack poseStack) {

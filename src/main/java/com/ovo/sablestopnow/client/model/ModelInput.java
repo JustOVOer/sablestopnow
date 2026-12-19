@@ -85,6 +85,7 @@ public final class ModelInput {
         }
         final long window = mc.getWindow().getWindow();
         tickSketchHotkeys(window);
+        com.ovo.sablestopnow.client.part.PartPlacement.tick(mc);
         com.ovo.sablestopnow.client.model.ModelUi.tickFeaturePreview(); // item 5 线框预览
         com.ovo.sablestopnow.client.model.ModelUi.syncFeatureHover();     // item 6 树行悬停高亮
         final double x = mc.mouseHandler.xpos();
@@ -455,6 +456,17 @@ public final class ModelInput {
         if (button == BUTTON_LEFT && ModelUi.pointerOverPanel()) {
             return true;
         }
+        // P4 放置预览：左键确认、右键取消；中键仍可转相机。
+        if (com.ovo.sablestopnow.client.part.PartPlacement.active()) {
+            if (button == BUTTON_LEFT) {
+                com.ovo.sablestopnow.client.part.PartPlacement.confirm();
+                return true;
+            }
+            if (button == BUTTON_RIGHT) {
+                com.ovo.sablestopnow.client.part.PartPlacement.cancel();
+                return true;
+            }
+        }
 
         final boolean shift = (modifiers & GLFW.GLFW_MOD_SHIFT) != 0;
         switch (button) {
@@ -641,6 +653,25 @@ public final class ModelInput {
         if (mc.screen != null || ModelUi.focusedTextField()) {
             return false;
         }
+        if (com.ovo.sablestopnow.client.part.PartPlacement.active()) {
+            final boolean shift = (modifiers & GLFW.GLFW_MOD_SHIFT) != 0;
+            switch (keyCode) {
+                case GLFW.GLFW_KEY_Q -> {
+                    com.ovo.sablestopnow.client.part.PartPlacement.rotateSpin(-1);
+                    return true;
+                }
+                case GLFW.GLFW_KEY_E -> {
+                    com.ovo.sablestopnow.client.part.PartPlacement.rotateSpin(1);
+                    return true;
+                }
+                case GLFW.GLFW_KEY_R -> {
+                    com.ovo.sablestopnow.client.part.PartPlacement.rotateTilt(shift ? 1 : 0, 1);
+                    return true;
+                }
+                default -> {
+                }
+            }
+        }
         // ★ 草图撤销/重做的**事件路径**：轮询仍然保留（两条路互为主备），
         //   但两条路都必须经过 SketchClient.undoOnce/redoOnce 的 100ms 去重，
         //   否则一次按键会撤两步。输入框聚焦时上面已经 return，不会抢文本框的 Ctrl+Z。
@@ -760,6 +791,10 @@ public final class ModelInput {
     }
 
     private static void onLeftPress(final Minecraft mc) {
+        if (com.ovo.sablestopnow.client.part.PartPlacement.active()) {
+            com.ovo.sablestopnow.client.part.PartPlacement.confirm();
+            return;
+        }
         com.ovo.sablestopnow.SablestopNow.LOGGER.info(
                 "[mouse] leftPress tool={} hover={} sketchActive={} editing={}",
                 ModelMode.tool(),

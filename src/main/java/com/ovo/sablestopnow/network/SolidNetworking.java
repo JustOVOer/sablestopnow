@@ -181,6 +181,11 @@ public final class SolidNetworking {
             final java.util.UUID body = existing == null ? null : existing.body();
             if (data.remove(this.solidId)) {
                 broadcast(level);
+                if (body != null) {
+                    // 收藏夹只含仍然有效的特征：特征删除后从定义级收藏夹中剔除并同步。
+                    com.ovo.sablestopnow.server.PartAssemblyService.pruneFavoriteFeature(
+                            level, body, this.solidId);
+                }
                 if (body != null && (existing == null || !isDerivedOnly(existing))) {
                     com.ovo.sablestopnow.part.PartInvalidation.markDirtyBodiesOfPart(
                             level.getServer(), body);

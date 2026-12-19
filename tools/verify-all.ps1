@@ -522,6 +522,8 @@ if (Want 'part') {
             ($partDir + '\PartDefinitionData.java'),
             ($partDir + '\PartInstance.java'),
             ($partDir + '\PartOperation.java'),
+            ($partDir + '\PartOperationMath.java'),
+            ($partDir + '\PartPlacementMath.java'),
             ($partDir + '\PartNbtCopy.java'),
             ($partDir + '\PartInstanceData.java'),
             ($partDir + '\PartValidation.java'),

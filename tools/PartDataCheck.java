@@ -22,6 +22,8 @@ import com.ovo.sablestopnow.part.PartInstanceData;
 import com.ovo.sablestopnow.part.PartMigration;
 import com.ovo.sablestopnow.part.PartNbtCopy;
 import com.ovo.sablestopnow.part.PartOperation;
+import com.ovo.sablestopnow.part.PartOperationMath;
+import com.ovo.sablestopnow.part.PartPlacementMath;
 import com.ovo.sablestopnow.part.PartValidation;
 import com.ovo.sablestopnow.sketch.Extrude;
 import com.ovo.sablestopnow.sketch.Sketch;
@@ -81,6 +83,9 @@ public final class PartDataCheck {
         testInstanceKeysAndCommunicationNames();
         testEditContext();
         testDefinitionCopyRemap();
+        testPlacementMath();
+        testOperationMath();
+        testOperationsData();
 
         System.out.println("=== " + checks + " checks, " + failures + " failures ===");
         System.out.println("PART_DATA_CHECK=" + (failures == 0 ? "OK" : "FAIL")
@@ -537,6 +542,254 @@ public final class PartDataCheck {
         PartNbtCopy.remapUuids(other, map);
         check(net.minecraft.nbt.NbtUtils.loadUUID(other.get("id")).equals(untouched),
                 "unmapped uuid unchanged by copy remap");
+    }
+
+    private static void testPlacementMath() {
+        final Quaterniond z = PartPlacementMath.baseOrientation(new Vector3d(0, 0, 1));
+        final Vector3d mappedZ = z.transform(new Vector3d(0, 0, 1));
+        near(mappedZ.z, 1.0, 1e-9, "base orientation keeps +Z on +Z normal");
+        final Vector3d normal = new Vector3d(1, 2, 3).normalize();
+        final Quaterniond base = PartPlacementMath.baseOrientation(normal);
+        final Vector3d mapped = base.transform(new Vector3d(0, 0, 1));
+        near(mapped.dot(normal), 1.0, 1e-9, "base orientation maps local +Z to hit normal");
+
+        final Quaterniond spun = PartPlacementMath.composeOrientation(normal,
+                PartPlacementMath.spin(new Quaterniond(), 1));
+        final Vector3d spunZ = spun.transform(new Vector3d(0, 0, 1));
+        near(spunZ.dot(normal), 1.0, 1e-9, "Q/E spin keeps local +Z aligned with hit normal");
+        final Quaterniond tilted = PartPlacementMath.composeOrientation(normal,
+                PartPlacementMath.tilt(new Quaterniond(), 0, 1));
+        final Vector3d tiltedZ = tilted.transform(new Vector3d(0, 0, 1));
+        near(tiltedZ.dot(normal), 0.0, 1e-9, "R tilt moves local +Z into the hit plane");
+
+        final double[] cube = {-0.5, -0.5, -0.5, 0.5, 0.5, 0.5};
+        final Vector3d fit = PartPlacementMath.fitTranslation(new Vector3d(0, 0, 0),
+                new Vector3d(0, 1, 0), cube, null);
+        near(fit.y, 0.5, 1e-9, "fit translation puts bottom face on hit plane (cube)");
+        final double[] aabb = PartPlacementMath.transformedBounds(cube,
+                PartPlacementMath.composeOrientation(new Vector3d(0, 1, 0), new Quaterniond()),
+                fit);
+        near(aabb[1], 0.0, 1e-9, "fitted cube min Y touches hit plane");
+        final Vector3d empty = PartPlacementMath.fitTranslation(new Vector3d(1, 2, 3),
+                new Vector3d(0, 1, 0), null, null);
+        near(empty.x, 1.0, 1e-12, "empty definition origin x = hit x");
+        near(empty.y, 2.0, 1e-12, "empty definition origin y = hit y");
+        near(empty.z, 3.0, 1e-12, "empty definition origin z = hit z");
+
+        final List<double[]> colliders = List.of(new double[] {-1, 0, -1, 1, 0.5, 1});
+        final PartPlacementMath.FitResult moved = PartPlacementMath.solve(
+                new Vector3d(0, 0, 0), new Vector3d(0, 1, 0), cube,
+                new Quaterniond(), colliders, 0.25, 4.0);
+        check(moved.valid(), "placement solve moves out of collision");
+        near(moved.shift(), 0.5, 1e-9, "placement shift reaches non-overlapping offset");
+        near(moved.transform().y(), 1.0, 1e-9, "shifted instance translation along normal");
+
+        final List<double[]> wall = List.of(new double[] {-1, -10, -1, 1, 10, 1});
+        final PartPlacementMath.FitResult blocked = PartPlacementMath.solve(
+                new Vector3d(0, 0, 0), new Vector3d(0, 1, 0), cube,
+                new Quaterniond(), wall, 0.25, 2.0);
+        check(blocked.blocked(), "placement solve reports blocked past max shift");
+        check(blocked.transform() == null, "blocked placement has no transform");
+
+        final PartPlacementMath.FitResult emptyHit = PartPlacementMath.solve(
+                new Vector3d(4, 5, 6), new Vector3d(0, 1, 0), null,
+                new Quaterniond(), colliders, 0.25, 4.0);
+        check(emptyHit.valid(), "empty definition solve is valid");
+        near(emptyHit.transform().x(), 4.0, 1e-12, "empty definition placement x");
+        near(emptyHit.transform().y(), 5.0, 1e-12, "empty definition placement y");
+        near(emptyHit.transform().z(), 6.0, 1e-12, "empty definition placement z");
+    }
+
+    private static void testOperationMath() {
+        final InstanceTransform identity = InstanceTransform.IDENTITY;
+        final CompoundTag cloneParams = PartOperationMath.defaultParams(PartOperation.Kind.CLONE);
+        final InstanceTransform cloned = PartOperationMath.cloneTransform(identity, cloneParams, null);
+        near(cloned.x(), 2.0, 1e-9, "clone default tx = 2");
+        final InstanceTransform mirroredSource = new InstanceTransform(1, 0, 0,
+                0, 0, 0, 1, true);
+        final InstanceTransform clonedMirror = PartOperationMath.cloneTransform(
+                mirroredSource, cloneParams, null);
+        check(clonedMirror.mirrored(), "clone preserves mirrored linear part");
+        near(clonedMirror.x(), 3.0, 1e-9, "clone translation adds to source position");
+
+        final CompoundTag rotParams = PartOperationMath.defaultParams(PartOperation.Kind.CLONE);
+        rotParams.putDouble("tx", 0.0);
+        rotParams.putDouble("rz", 90.0);
+        final InstanceTransform rotated = PartOperationMath.cloneTransform(identity, rotParams,
+                new Vector3d(1, 0, 0));
+        near(rotated.x(), 1.0, 1e-9, "clone rotation around centroid x");
+        near(rotated.y(), -1.0, 1e-9, "clone rotation around centroid y");
+        check(!rotated.mirrored(), "clone rotation keeps handedness");
+
+        final CompoundTag pat = PartOperationMath.defaultParams(PartOperation.Kind.PATTERN);
+        pat.putInt("n1", 2);
+        pat.putInt("n2", 2);
+        check(PartOperationMath.slotCount(PartOperation.Kind.PATTERN, pat) == 3,
+                "pattern 2x2 has 3 non-base slots");
+        final Vector3d off1 = new Vector3d();
+        check(PartOperationMath.patternOffset(pat, 1, off1), "pattern slot 1 valid");
+        near(off1.z, 2.0, 1e-9, "pattern slot 1 uses second direction");
+        check(PartOperationMath.patternOffset(pat, 2, off1), "pattern slot 2 valid");
+        near(off1.x, 2.0, 1e-9, "pattern slot 2 uses first direction");
+        check(PartOperationMath.patternOffset(pat, 3, off1), "pattern slot 3 valid");
+        near(off1.x, 2.0, 1e-9, "pattern slot 3 x = d1*s1 + d2*s2");
+        near(off1.z, 2.0, 1e-9, "pattern slot 3 z = d1*s1 + d2*s2");
+        check(!PartOperationMath.patternOffset(pat, 0, off1), "pattern base slot 0 is not generated");
+        check(PartOperationMath.patternTransform(identity, pat, 0) == null,
+                "pattern slot 0 transform rejected");
+        final InstanceTransform patResult = PartOperationMath.patternTransform(
+                InstanceTransform.translation(5, 0, 0), pat, 2);
+        near(patResult.x(), 7.0, 1e-9, "pattern transform adds offset to source translation");
+
+        final CompoundTag mirrorParams = PartOperationMath.defaultParams(PartOperation.Kind.MIRROR);
+        mirrorParams.putDouble("ox", 2.0);
+        final InstanceTransform reflected = PartOperationMath.mirrorTransform(identity, mirrorParams);
+        check(reflected.mirrored(), "mirror of root instance flips mirrored flag");
+        near(reflected.x(), 4.0, 1e-9, "mirror across x=2 maps origin to x=4");
+        final InstanceTransform backAgain = PartOperationMath.mirrorTransform(reflected, mirrorParams);
+        check(backAgain != null && backAgain.approxEquals(identity, 1e-9),
+                "mirroring twice restores original transform");
+
+        final CompoundTag withBindings = cloneParams.copy();
+        final UUID bi = UUID.randomUUID();
+        final UUID bs = UUID.randomUUID();
+        PartOperationMath.setBindings(withBindings,
+                List.of(new PartOperationMath.Binding(bi, bs, 0)));
+        final CompoundTag loadedBindings = withBindings.copy();
+        final List<PartOperationMath.Binding> read = PartOperationMath.bindings(loadedBindings);
+        check(read.size() == 1 && bi.equals(read.get(0).instanceId())
+                && bs.equals(read.get(0).sourceId()) && read.get(0).slot() == 0,
+                "operation bindings NBT roundtrip");
+        final CompoundTag incoming = new CompoundTag();
+        incoming.putDouble("tx", 9.0);
+        final CompoundTag merged = PartOperationMath.mergeParams(withBindings, incoming);
+        near(merged.getDouble("tx"), 9.0, 1e-12, "operation param merge updates tx");
+        check(PartOperationMath.bindings(merged).size() == 1,
+                "operation param merge preserves bindings");
+    }
+
+    private static void testOperationsData() {
+        final PartInstanceData data = new PartInstanceData();
+        final UUID body = UUID.randomUUID();
+        final UUID part = UUID.randomUUID();
+        final PartInstance src = data.createRoot(body, part, "Src",
+                InstanceTransform.translation(1, 0, 0));
+        final UUID cloneOpId = UUID.randomUUID();
+        final CompoundTag cloneParams = PartOperationMath.defaultParams(PartOperation.Kind.CLONE);
+        final PartOperation cloneOp = new PartOperation(cloneOpId, body,
+                PartOperation.Kind.CLONE, List.of(src.id()), List.of(), cloneParams);
+        data.putOperation(cloneOp);
+        check(data.reconcileOperation(cloneOpId), "reconcile creates clone result");
+        final PartOperation created = data.operations().get(cloneOpId);
+        check(created != null && created.resultInstanceIds().size() == 1,
+                "clone op has one result");
+        final UUID cloneResultId = created.resultInstanceIds().get(0);
+        PartInstance cloneResult = data.byId(cloneResultId);
+        check(cloneResult != null && cloneOpId.equals(cloneResult.driver()),
+                "clone result driver points to op");
+        check(cloneResult != null && !cloneResult.draggable() && !cloneResult.mateEnabled(),
+                "linked result defaults: not draggable, no mates");
+        near(cloneResult.transform().x(), 3.0, 1e-9, "clone result transform derived from source");
+
+        data.put(src.withTransform(InstanceTransform.translation(5, 0, 0)));
+        data.recomputeDrivenTransforms();
+        cloneResult = data.byId(cloneResultId);
+        near(cloneResult.transform().x(), 7.0, 1e-9, "source move propagates to linked result");
+
+        final PartInstance independent = data.makeIndependent(cloneResultId);
+        check(independent != null && independent.driver() == null,
+                "make independent clears driver");
+        check(independent != null && independent.draggable() && independent.mateEnabled(),
+                "make independent restores draggable/mate flags");
+        near(data.byId(cloneResultId).transform().x(), 7.0, 1e-9,
+                "make independent keeps current transform");
+        check(!data.operations().containsKey(cloneOpId),
+                "operation removed when its last binding is made independent");
+        data.put(src.withTransform(InstanceTransform.translation(9, 0, 0)));
+        data.recomputeDrivenTransforms();
+        near(data.byId(cloneResultId).transform().x(), 7.0, 1e-9,
+                "independent result no longer follows source");
+
+        // 阵列：参数变化时增减结果，源移动只跟已绑定结果。
+        final PartInstance src2 = data.createRoot(body, part, "PatternSrc",
+                InstanceTransform.translation(0, 0, 0));
+        final UUID patOpId = UUID.randomUUID();
+        final CompoundTag patParams = PartOperationMath.defaultParams(PartOperation.Kind.PATTERN);
+        patParams.putInt("n1", 2);
+        patParams.putInt("n2", 1);
+        data.putOperation(new PartOperation(patOpId, body, PartOperation.Kind.PATTERN,
+                List.of(src2.id()), List.of(), patParams));
+        check(data.reconcileOperation(patOpId), "reconcile pattern creates result");
+        check(data.operations().get(patOpId).resultInstanceIds().size() == 1,
+                "pattern 2x1 has one result");
+        final UUID patResult1 = data.operations().get(patOpId).resultInstanceIds().get(0);
+        final CompoundTag patParams2 = data.operations().get(patOpId).paramsCopy();
+        patParams2.putInt("n1", 3);
+        data.putOperation(new PartOperation(patOpId, body, PartOperation.Kind.PATTERN,
+                List.of(src2.id()), data.operations().get(patOpId).resultInstanceIds(), patParams2));
+        check(data.reconcileOperation(patOpId), "reconcile pattern grows results");
+        check(data.operations().get(patOpId).resultInstanceIds().size() == 2,
+                "pattern 3x1 has two results");
+        final UUID patResult2 = data.operations().get(patOpId).resultInstanceIds().get(1);
+        near(data.byId(patResult1).transform().x(), 2.0, 1e-9, "pattern result 1 at spacing 2");
+        near(data.byId(patResult2).transform().x(), 4.0, 1e-9, "pattern result 2 at spacing 4");
+        data.makeIndependent(patResult1);
+        data.put(src2.withTransform(InstanceTransform.translation(1, 0, 0)));
+        data.recomputeDrivenTransforms();
+        near(data.byId(patResult1).transform().x(), 2.0, 1e-9,
+                "detached pattern result stays put");
+        near(data.byId(patResult2).transform().x(), 5.0, 1e-9,
+                "remaining pattern result follows source");
+        data.removeInstanceCascade(src2.id());
+        check(!data.operations().containsKey(patOpId),
+                "deleting operation source cascade-deletes operation");
+        check(data.byId(patResult1) != null && data.byId(patResult1).driver() == null,
+                "cascade keeps already-independent result");
+        check(data.byId(patResult2) == null,
+                "cascade deletes still-linked result");
+
+        // 镜像：结果保留 mirrored；使独立后仍保留 mirrored。
+        final UUID mirrorOpId = UUID.randomUUID();
+        final CompoundTag mirrorParams = PartOperationMath.defaultParams(PartOperation.Kind.MIRROR);
+        mirrorParams.putDouble("nx", 1.0);
+        data.putOperation(new PartOperation(mirrorOpId, body, PartOperation.Kind.MIRROR,
+                List.of(src.id()), List.of(), mirrorParams));
+        check(data.reconcileOperation(mirrorOpId), "reconcile mirror creates result");
+        final UUID mirrorResultId = data.operations().get(mirrorOpId).resultInstanceIds().get(0);
+        check(data.byId(mirrorResultId).transform().mirrored(),
+                "mirror result instance has mirrored transform");
+        final PartInstance mirrorIndependent = data.makeIndependent(mirrorResultId);
+        check(mirrorIndependent != null && mirrorIndependent.transform().mirrored(),
+                "making mirrored result independent preserves mirrored flag");
+
+        // 删除操作级联（源保留）。
+        final UUID cloneOp2 = UUID.randomUUID();
+        data.putOperation(new PartOperation(cloneOp2, body, PartOperation.Kind.CLONE,
+                List.of(src.id()), List.of(),
+                PartOperationMath.defaultParams(PartOperation.Kind.CLONE)));
+        data.reconcileOperation(cloneOp2);
+        final UUID clone2Result = data.operations().get(cloneOp2).resultInstanceIds().get(0);
+        check(data.removeOperationCascade(cloneOp2), "remove operation cascade");
+        check(data.byId(clone2Result) == null, "operation cascade removes result instance");
+        check(data.byId(src.id()) != null, "operation cascade keeps source instance");
+
+        // NBT 往返：操作/绑定/驱动实例/缓存变换全部保留。
+        final UUID roundOp = UUID.randomUUID();
+        data.putOperation(new PartOperation(roundOp, body, PartOperation.Kind.PATTERN,
+                List.of(src.id()), List.of(),
+                PartOperationMath.defaultParams(PartOperation.Kind.PATTERN)));
+        data.reconcileOperation(roundOp);
+        final UUID roundResult = data.operations().get(roundOp).resultInstanceIds().get(0);
+        final CompoundTag saved = data.save(new CompoundTag(), null);
+        final PartInstanceData loaded = PartInstanceData.load(saved, null);
+        check(loaded.operations().containsKey(roundOp), "operation NBT roundtrip");
+        check(loaded.byId(roundResult) != null
+                        && roundOp.equals(loaded.byId(roundResult).driver()),
+                "driven instance NBT roundtrip keeps driver");
+        check(loaded.operations().get(roundOp).resultInstanceIds().contains(roundResult),
+                "operation binding/result NBT roundtrip");
+        near(loaded.byId(roundResult).transform().x(), 11.0, 1e-9,
+                "driven transform roundtrip follows current source transform");
     }
 
     private static boolean defaultNameMatches(final String name, final UUID id) {

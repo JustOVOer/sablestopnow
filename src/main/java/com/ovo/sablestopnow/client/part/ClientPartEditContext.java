@@ -101,6 +101,7 @@ public final class ClientPartEditContext {
         if (definitionId == null) {
             return;
         }
+        PartPlacement.resetSilent();
         if (!ModelMode.isOn()) {
             ModelMode.setOn(true);
         }
@@ -121,6 +122,7 @@ public final class ClientPartEditContext {
         if (definitionId == null || instanceId == null || bodyId == null) {
             return;
         }
+        PartPlacement.resetSilent();
         if (!ModelMode.isOn()) {
             ModelMode.setOn(true);
         }

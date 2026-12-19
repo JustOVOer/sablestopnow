@@ -127,6 +127,7 @@ public final class ModelMode {
             hovered = null;
             hoveredRef = null;
             tool = ModelTools.NONE;
+            com.ovo.sablestopnow.client.part.PartPlacement.resetSilent();
             com.ovo.sablestopnow.client.part.ClientPartEditContext.reset();
             ModelUi.closePanels();
             prompt("model.prompt.exit");
@@ -512,6 +513,7 @@ public final class ModelMode {
         hoveredRef = null;
         picked.clear();
         tool = ModelTools.NONE;
+        com.ovo.sablestopnow.client.part.PartPlacement.resetSilent();
         freeCursor = true;
         graphToken++;
         graphPreparing = false;

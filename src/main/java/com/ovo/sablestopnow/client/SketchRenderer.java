@@ -6,6 +6,8 @@ import com.ovo.sablestopnow.SablestopNow;
 import com.ovo.sablestopnow.anim.AnimationMath;
 import com.ovo.sablestopnow.client.anim.AnimationRender;
 import com.ovo.sablestopnow.client.part.ClientPartInstances;
+import com.ovo.sablestopnow.client.part.PartPlacement;
+import com.ovo.sablestopnow.part.InstanceTransform;
 import com.ovo.sablestopnow.part.PartInstance;
 import com.ovo.sablestopnow.sketch.Sketch;
 import com.ovo.sablestopnow.sketch.SketchClientState;
@@ -347,7 +349,8 @@ public final class SketchRenderer {
         }
         // 不能因为「没有草图」就提前返回：选面阶段恰恰是一张草图都还没有的时候，
         // 那三块基准板必须画出来，否则玩家看不到该点哪里。
-        if (sketches.isEmpty() && !SketchClient.active() && solids.isEmpty()) {
+        if (sketches.isEmpty() && !SketchClient.active() && solids.isEmpty()
+                && !PartPlacement.active()) {
             return;
         }
         final Map<UUID, ClientSubLevel> byId = new HashMap<>();
@@ -387,6 +390,19 @@ public final class SketchRenderer {
                     }
                     renderInstances.add(new RenderInstance(ipose, instance,
                             SolidClientState.placedOfPart(level, instance.partId())));
+                }
+            }
+            // P4：快捷放置预览实例（不写存档；按暂定实例变换与定义几何渲染）。
+            if (PartPlacement.active()) {
+                final PartInstance preview = PartPlacement.previewInstance();
+                final UUID pbody = PartPlacement.hoverBodyId();
+                final ClientSubLevel psub = pbody == null ? null : byId.get(pbody);
+                if (preview != null && psub != null && psub.renderPose() != null) {
+                    final Pose3dc ppose = ClientPartInstances.pose(psub, preview);
+                    if (ppose != null) {
+                        renderInstances.add(new RenderInstance(ppose, preview,
+                                SolidClientState.placedOfPart(level, preview.partId())));
+                    }
                 }
             }
         }
@@ -450,10 +466,13 @@ public final class SketchRenderer {
             final boolean ghostOther = com.ovo.sablestopnow.client.part.ClientPartEditContext.isWorldInPlace()
                     && editingDef != null
                     && !ri.instance().partId().equals(editingDef);
-            ghostAlpha = ghostOther
-                    ? Math.min(baseGhostAlpha, 0.35f)
-                    : ri.instance().translucent()
-                            ? Math.min(baseGhostAlpha, 0.5f) : baseGhostAlpha;
+            final boolean previewing = PartPlacement.isPreviewInstance(ri.instance().id());
+            ghostAlpha = previewing
+                    ? Math.min(baseGhostAlpha, 0.75f)
+                    : ghostOther
+                            ? Math.min(baseGhostAlpha, 0.35f)
+                            : ri.instance().translucent()
+                                    ? Math.min(baseGhostAlpha, 0.5f) : baseGhostAlpha;
             for (final Solid.Placed placed : ri.placed()) {
             // ★ 用户要求：编辑草图时，**这张草图对应的拉伸要隐藏** ✓
             //   （其它模型半透明 10% ✓；自己那个体挡住视线就没法画了 ✗）
@@ -597,6 +616,10 @@ public final class SketchRenderer {
             }
         }
         ghostAlpha = baseGhostAlpha;
+        // P4：放置预览的法线箭头 + 实例局部三轴（让 Q/E/R 旋转结果可见）。
+        if (!partSpace && PartPlacement.active() && PartPlacement.hasValidHit()) {
+            drawn += drawPlacementGuides(vcq, pose, cameraPos, byId);
+        }
         // 文字特征：贴在面上的多行文字（不是材料，单独画）
         // ⚠ 必须在实体批次 `texBuf.endBatch()` **之后**再画：否则文字先提交、
         // 模型后提交，深度上会被模型盖住（用户实测“文字仍被遮挡”）。
@@ -869,6 +892,45 @@ public final class SketchRenderer {
             }
             quadsWritten = 0;
         }
+    }
+
+    /** 画放置预览的法线箭头与实例局部三轴。返回画出的线段数。 */
+    private static int drawPlacementGuides(final VertexConsumer vcq, final PoseStack.Pose pose,
+                                           final Vec3 cameraPos,
+                                           final Map<UUID, ClientSubLevel> byId) {
+        final PartInstance preview = PartPlacement.previewInstance();
+        final UUID body = PartPlacement.hoverBodyId();
+        final ClientSubLevel sub = body == null ? null : byId.get(body);
+        if (preview == null || sub == null || sub.renderPose() == null) {
+            return 0;
+        }
+        // ⚠ 这里的 hit/normal/origin/axis 都是**体局部系**（不是定义局部系），
+        // 只能用 bodyPose 变换；用 ppose（含实例变换）会二次应用实例变换。
+        final Pose3dc bodyPose = sub.renderPose();
+        int lines = 0;
+        final float[] normalColor = {1.0f, 0.55f, 0.10f};
+        final Vector3d hit = PartPlacement.localHit();
+        final Vector3d normal = PartPlacement.localNormal();
+        if (hit != null && normal != null) {
+            final Vector3d end = new Vector3d(hit).fma(0.9, normal, new Vector3d());
+            quadLine(vcq, pose, world(cameraPos, bodyPose, hit),
+                    world(cameraPos, bodyPose, end), normalColor);
+            lines++;
+        }
+        // 实例局部轴（跟随当前放置朝向）：X 红 / Y 绿 / Z 蓝。
+        final InstanceTransform t = preview.transform();
+        final Vector3d origin = t.apply(new Vector3d());
+        final float[][] axes = {
+                {1.0f, 0.25f, 0.25f}, {0.30f, 1.0f, 0.35f}, {0.30f, 0.55f, 1.0f}};
+        for (int i = 0; i < 3; i++) {
+            final Vector3d unit = new Vector3d(i == 0 ? 1 : 0, i == 1 ? 1 : 0, i == 2 ? 1 : 0);
+            final Vector3d dir = t.applyDirection(unit).normalize().mul(0.55);
+            final Vector3d end = new Vector3d(origin).add(dir);
+            quadLine(vcq, pose, world(cameraPos, bodyPose, origin),
+                    world(cameraPos, bodyPose, end), axes[i]);
+            lines++;
+        }
+        return lines;
     }
 
     /** 画三块基准板（选面阶段）。返回画出的线段数。 */

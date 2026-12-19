@@ -63,6 +63,9 @@ public final class ModelTools {
     /** **克隆**：只复制一个副本，可平移/绕公共中心旋转/缩放（左栏调参数）。 */
     public static final String CLONE = "clone";
 
+    /** **放置实例**（P4）：快捷放置预览，Q/E/R 旋转，左键确认/Esc 取消。 */
+    public static final String PLACE = "placement";
+
     /** 上边栏的标签页分组。 */
     public static final String TAB_PART = "part";
     public static final String TAB_ASSEMBLY = "assembly";
@@ -94,6 +97,7 @@ public final class ModelTools {
             case ANIMATION -> "model.tool.animation";
             case TEXT -> "model.tool.text";
             case CLONE -> "model.tool.clone";
+            case PLACE -> "part.placement.title";
             default -> "model.tool.none";
         };
     }
@@ -111,6 +115,7 @@ public final class ModelTools {
             case ANIMATION -> "model.tool.animation.hint";
             case TEXT -> "model.tool.text.hint";
             case CLONE -> "model.tool.clone.hint";
+            case PLACE -> "part.placement.title";
             default -> "model.tool.none.hint";
         };
     }

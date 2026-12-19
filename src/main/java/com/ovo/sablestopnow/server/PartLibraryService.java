@@ -266,26 +266,6 @@ public final class PartLibraryService {
         return true;
     }
 
-    /** 在指定结构下创建某定义的新根实例（P3 世界内编辑入口；放置预览在 P4）。 */
-    @Nullable
-    public static PartInstance createWorldInstance(final ServerLevel level, final UUID definitionId,
-                                                    final UUID bodyId, final String instanceName) {
-        if (level == null || definitionId == null || bodyId == null) {
-            return null;
-        }
-        final PartDefinition definition = PartDefinitionData.get(level).byId(definitionId);
-        if (definition == null || !bodyPresent(level, bodyId)) {
-            return null;
-        }
-        final PartInstance instance = PartInstanceData.get(level).createRoot(bodyId, definitionId,
-                instanceName == null || instanceName.isBlank() ? definition.name() : instanceName,
-                InstanceTransform.IDENTITY);
-        PartInvalidation.markDirtyBodiesOfPart(level.getServer(), definitionId);
-        PartNetworking.broadcastInstances(level);
-        PartNetworking.broadcastDefinitions(level);
-        return instance;
-    }
-
     public static boolean referencedAnywhere(final ServerLevel level, final UUID definitionId) {
         if (definitionId == null || level == null || level.getServer() == null) {
             return false;
@@ -298,7 +278,7 @@ public final class PartLibraryService {
         return false;
     }
 
-    private static boolean bodyPresent(final ServerLevel level, final UUID bodyId) {
+    public static boolean bodyPresent(final ServerLevel level, final UUID bodyId) {
         final ServerSubLevelContainer container = SubLevelContainer.getContainer(level);
         return container != null && container.getSubLevel(bodyId) != null;
     }

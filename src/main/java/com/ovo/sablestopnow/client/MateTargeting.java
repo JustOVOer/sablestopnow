@@ -44,6 +44,39 @@ public final class MateTargeting {
     private MateTargeting() {
     }
 
+    /** 兼容桥：把新的通用参考转成旧配合参考（旧配合 UI 已停用，仅维持旧类编译/诊断）。 */
+    public static MateRef toMate(final com.ovo.sablestopnow.geom.BodyFaceRef ref) {
+        if (ref == null) {
+            return null;
+        }
+        final RefKind kind = switch (ref.kind()) {
+            case VERTEX -> RefKind.VERTEX;
+            case EDGE -> RefKind.EDGE;
+            case EDGE_CENTER -> RefKind.EDGE_CENTER;
+            case FACE -> RefKind.FACE;
+            case FACE_CENTER -> RefKind.FACE_CENTER;
+            case BODY_CENTER -> RefKind.BODY_CENTER;
+            case BODY_AXIS -> RefKind.BODY_AXIS;
+            case BODY_PLANE -> RefKind.BODY_PLANE;
+        };
+        return new MateRef(ref.body(), kind, ref.block(), ref.face(), ref.feature(),
+                ref.axis(), ref.box());
+    }
+
+    public static java.util.List<MateRef> toMateRefs(
+            final java.util.List<com.ovo.sablestopnow.geom.BodyFaceRef> refs) {
+        final java.util.List<MateRef> out = new java.util.ArrayList<>();
+        if (refs != null) {
+            for (final com.ovo.sablestopnow.geom.BodyFaceRef ref : refs) {
+                final MateRef converted = toMate(ref);
+                if (converted != null) {
+                    out.add(converted);
+                }
+            }
+        }
+        return out;
+    }
+
     /** 射线能打多远（格）。 */
     public static final double RAY_RANGE = 64.0;
 

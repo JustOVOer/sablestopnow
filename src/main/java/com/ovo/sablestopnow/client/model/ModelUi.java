@@ -61,7 +61,7 @@ public final class ModelUi {
 
     /** 当前功能类型标签页（状态而不是字段：切页后重建上边栏不会回到第一页）。 */
     private static final com.ovo.sablestopnow.client.gui.lib.Prop<String> TAB =
-            com.ovo.sablestopnow.client.gui.lib.Prop.of("model.tab", ModelTools.TAB_MATE);
+            com.ovo.sablestopnow.client.gui.lib.Prop.of("model.tab", ModelTools.TAB_MODEL);
     private static boolean treeVisible = true;
 
     @Nullable
@@ -190,8 +190,6 @@ public final class ModelUi {
         ModelForceUi.tickAutoSelect();
         // 把服务端的权威值拉进编辑器状态（控件每帧读状态，所以这里不需要重建左栏）
         ModelForceUi.tickSync();
-        // 配合编辑页同理：服务端是权威，改了会被拒绝的场合界面会自动退回
-        MateEditUi.tickSync();
         refreshLeftPanel();
     }
 
@@ -228,8 +226,7 @@ public final class ModelUi {
         final Tabs tabs = new Tabs(TAB);
         tabs.prefH = 15;
         tabs.dock = Layouts.Dock.BOTTOM;
-        tabs.add(new Tabs.Tab(ModelTools.TAB_MATE, Component.translatable("model.tab.mate"))
-                .compact("model.tab.mate.short"));
+        // P1：旧“配合”tab 已停用；P3 会替换为“装配体”tab。
         tabs.add(new Tabs.Tab(ModelTools.TAB_MODEL, Component.translatable("model.tab.model"))
                 .compact("model.tab.model.short"));
         tabs.add(new Tabs.Tab(ModelTools.TAB_VIEW, Component.translatable("model.tab.view"))
@@ -239,12 +236,7 @@ public final class ModelUi {
                 .compact("model.tab.debug.short"));
         tabs.id("model.tabs");
         tabs.onChange = id -> {
-            // 切到「配合」标签页就直接进入配合流程 —— 标签页与工具按钮同名时，
-            // 玩家几乎一定会点标签页（实测反馈「点了配合再点就没反应」，日志里 tool=none 印证了这点）。
-            if (ModelTools.TAB_MATE.equals(id)) {
-                ModelMode.setTool(ModelTools.MATE);
-                ModelMode.clearPicks();
-            } else if (ModelTools.isMate(ModelMode.tool())) {
+            if (ModelTools.isMate(ModelMode.tool())) {
                 ModelMode.setTool(ModelTools.NONE);
                 ModelMode.clearPicks();
             }
@@ -1621,7 +1613,7 @@ public final class ModelUi {
                     // 默认展开（玩家手动收起过才会被 applyRememberedExpansion 覆盖）
                     // ★ 用户要求：树默认**全部折叠** ✓（要点开才展开）
                     root.expanded = false;
-                    root.child(mateBranch(id));
+                    // P1：旧配合/耦合分支已停用（P5 新配合上线后换成装配体顶层列表）。
                     root.child(sketchBranch(id));
                     root.child(solidsBranch(id));
                     root.child(animationBranch(id));
@@ -3808,7 +3800,7 @@ public final class ModelUi {
             return false;
         }
         final net.minecraft.world.phys.BlockHitResult bh =
-                MateTargeting.raycastWorld(from, dir, 256.0);
+                com.ovo.sablestopnow.geom.ModelPick.raycastWorld(from, dir, 256.0);
         if (bh == null || bh.getType() == net.minecraft.world.phys.HitResult.Type.MISS) {
             return false;
         }
@@ -4895,7 +4887,7 @@ public final class ModelUi {
         sb.append('#').append(skSess == null ? "-" : skSess.stage().name());
         sb.append('#').append(ModelMode.selectedModel());
         sb.append('#').append(chosenType == null ? "-" : chosenType.id());
-        for (final MateRef ref : ModelMode.picked()) {
+        for (final com.ovo.sablestopnow.geom.BodyFaceRef ref : ModelMode.picked()) {
             sb.append('|').append(ref.describe());
         }
         sb.append('#').append(ModelForceUi.selectedId());
@@ -5705,7 +5697,7 @@ public final class ModelUi {
             return true;
         }
         // ③ 方块面兜底
-        final com.ovo.sablestopnow.client.MateTargeting.BoxHit bh = ModelMode.hovered();
+        final com.ovo.sablestopnow.geom.ModelPick.BoxHit bh = ModelMode.hovered();
         if (bh != null) {
             final java.util.UUID bx = bh.body() == null ? null : bh.body().getUniqueId();
             if (bx == null || !com.ovo.sablestopnow.client.SketchClient.begin(bx)) {
@@ -6300,7 +6292,7 @@ public final class ModelUi {
               return;
           }
         if (ModelTools.MATE.equals(tool)) {
-            final List<MateRef> picked = ModelMode.picked();
+            final var picked = ModelMode.picked();
             if (picked.size() < 2) {
                 body.add(new Label(Component.translatable("model.left.pick_more")));
             } else {
@@ -6845,7 +6837,7 @@ public final class ModelUi {
             return;
         }
         if (ModelTools.NORMAL_TO.equals(tool)) {
-            final MateRef ref = ModelMode.hoveredRef();
+            final com.ovo.sablestopnow.geom.BodyFaceRef ref = ModelMode.hoveredRef();
             if (ref != null) {
                 normalTo(ref);
             }
@@ -6873,7 +6865,8 @@ public final class ModelUi {
                 ModelMode.prompt("model.prompt.refs_more", ModelTools.minRefs(tool));
                 return;
             }
-            com.ovo.sablestopnow.coupling.CouplingClientState.requestCreateRatio(ModelMode.picked());
+            com.ovo.sablestopnow.coupling.CouplingClientState.requestCreateRatio(
+                    com.ovo.sablestopnow.client.MateTargeting.toMateRefs(ModelMode.picked()));
             ModelMode.prompt("model.prompt.ratio_created");
             ModelMode.clearPicks();
             ModelMode.setTool(ModelTools.NONE);
@@ -6886,7 +6879,8 @@ public final class ModelUi {
                 return;
             }
             // 默认 20:40（比值 0.5）——齿数比的手填界面在下一轮补上，先让链路可用
-            com.ovo.sablestopnow.coupling.CouplingClientState.requestCreateGear(ModelMode.picked(),
+            com.ovo.sablestopnow.coupling.CouplingClientState.requestCreateGear(
+                    com.ovo.sablestopnow.client.MateTargeting.toMateRefs(ModelMode.picked()),
                     20, 40, false);
             ModelMode.prompt("model.prompt.gear_created");
             ModelMode.clearPicks();
@@ -7092,7 +7086,7 @@ public final class ModelUi {
         if (fh != null && fh.body() != null) {
             return fh.body();
         }
-        final com.ovo.sablestopnow.client.MateTargeting.BoxHit bh = ModelMode.hovered();
+        final com.ovo.sablestopnow.geom.ModelPick.BoxHit bh = ModelMode.hovered();
         if (bh != null && bh.body() != null) {
             return bh.body().getUniqueId();
         }
@@ -7159,15 +7153,17 @@ public final class ModelUi {
      * {@code 视线 = (-sin(yaw)cos(pitch), -sin(pitch), cos(yaw)cos(pitch))}（与 {@code ModelCamera.viewVector} 一致）。
      * 反解 {@code 视线 = -n} 得：{@code yaw = atan2(n.x, -n.z)}、{@code pitch = asin(n.y)}。
      */
-    public static void normalTo(final MateRef ref) {
-        if (ref.face() == null) {
+    public static void normalTo(final com.ovo.sablestopnow.geom.BodyFaceRef ref) {
+        if (ref == null || ref.face() == null) {
             return;
         }
-        final dev.ryanhcode.sable.sublevel.SubLevel body = MateTargeting.byId(ref.body());
+        final dev.ryanhcode.sable.sublevel.SubLevel body =
+                com.ovo.sablestopnow.geom.ModelPick.byId(ref.body());
         if (body == null) {
             return;
         }
-        final org.joml.Vector3d world = MateTargeting.worldDirection(body, ref);
+        final org.joml.Vector3d world =
+                com.ovo.sablestopnow.geom.ModelPick.worldDirection(body, ref);
         if (world == null) {
             return;
         }

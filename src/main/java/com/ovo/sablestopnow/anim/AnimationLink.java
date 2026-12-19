@@ -235,7 +235,8 @@ public final class AnimationLink {
         for (final Animation other : AnimationData.get(level).all().values()) {
             if (other.id().equals(inputAnimation.id())
                     || other.input() != AnimationInput.MANUAL
-                    || !other.output() || !other.valid()) {
+                    || !other.output() || !other.valid()
+                    || AnimationService.bodyOf(level, other.body()) == null) {
                 continue;
             }
             if (!other.channelItem().equals(inputAnimation.channelItem())
@@ -317,7 +318,8 @@ public final class AnimationLink {
         final java.util.Set<String> seen = new java.util.HashSet<>();
         for (final Animation animation : data.all().values()) {
             if (animation.input() != AnimationInput.MANUAL || !animation.output()
-                    || !animation.valid() || animation.channelItem().isEmpty()) {
+                    || !animation.valid() || animation.channelItem().isEmpty()
+                    || AnimationService.bodyOf(level, animation.body()) == null) {
                 continue;
             }
             final AnimationRuntime runtime = AnimationService.runtime(level, animation.id());

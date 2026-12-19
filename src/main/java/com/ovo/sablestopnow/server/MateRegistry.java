@@ -91,10 +91,7 @@ public final class MateRegistry {
      * 「配合一建立结构就不动了 / 移动被限速」。所以给被搬动的体一小段豁免期
      * （和「拖拽中」「正在缩放」两类豁免同一个道理，见 {@code StaffEnhanceServer.speedScan}）。
      */
-    private static final Map<UUID, Long> MATE_MOVED = new HashMap<>();
 
-    /** 配合搬动过的豁免期（tick）。20 tick = 1 秒，足够跨过 teleport 之后的那一次扫描。 */
-    private static final long MATE_MOVE_EXEMPT_TICKS = 20;
 
     /** 「解冻 → 移动 → 重新锁定」里，最短的移动窗口（tick）与最长等待（tick）。 */
     private static final long MOVE_MIN_TICKS = 5;
@@ -159,25 +156,12 @@ public final class MateRegistry {
      * 与「拖拽中」「正在缩放」是同一类豁免（见 {@code StaffEnhanceServer.speedScan}）。
      */
     public static void markMateMoved(final ServerLevel level, final UUID... bodies) {
-        final long until = level.getGameTime() + MATE_MOVE_EXEMPT_TICKS;
-        for (final UUID body : bodies) {
-            if (body != null) {
-                MATE_MOVED.put(body, until);
-            }
-        }
+        KinematicMoveTracker.markMoved(level, bodies);
     }
 
     /** 该体是否处在「刚被配合搬动」的豁免期里（服务端超速锁用）。 */
     public static boolean isMateMoved(final ServerLevel level, final UUID body) {
-        final Long until = MATE_MOVED.get(body);
-        if (until == null) {
-            return false;
-        }
-        if (level.getGameTime() >= until) {
-            MATE_MOVED.remove(body);
-            return false;
-        }
-        return true;
+        return KinematicMoveTracker.isMoved(level, body);
     }
 
     /**
@@ -646,7 +630,6 @@ public final class MateRegistry {
         JOINTS.clear();
         FAILURES.clear();
         GAVE_UP.clear();
-        MATE_MOVED.clear();
         MOVING.clear();
         SNAPPING.clear();
     }

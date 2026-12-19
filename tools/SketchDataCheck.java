@@ -211,16 +211,16 @@ public final class SketchDataCheck {
         check(loaded.all().containsKey(good.id()), "活下来的是那条好记录");
     }
 
-    /** 结构没了才清它的草图，别的结构不受影响。 */
+    /** 按零件定义分组查询；定义数据本身不再因为 body 消失而被删除。 */
     private static void dropOfBodyRemovesOnlyThatBody() {
         final Sketch a = buildSample();
         final Sketch b = buildSample();
         final SketchData data = new SketchData();
         data.put(a);
         data.put(b);
-        eq(data.dropOfBody(a.body()), 1, "只清掉目标结构的那一张");
-        eq(data.all().size(), 1, "另一张还在");
-        check(data.all().containsKey(b.id()), "留下的是另一个结构的草图");
+        eq(data.ofPart(a.body()).size(), 1, "目标定义下查到 1 张草图");
+        eq(data.all().size(), 2, "删 body 不会连带删全局草图");
+        check(data.all().containsKey(b.id()), "另一张还在");
     }
 
     /**
@@ -400,8 +400,9 @@ public final class SketchDataCheck {
         check(data.all().containsKey(sb.id()), "留下的是引用草图 B 的那个");
         eq(data.dropOfSketch(a.id()), 0, "再删一次没有可清的（幂等）");
 
-        // 按结构清
-        eq(data.dropOfBody(b.body()), 1, "按结构清掉 B 的实体");
+        // 按定义分组查询；清理定义由定义删除流程负责（body 消失不删全局数据）
+        eq(data.ofPart(b.body()).size(), 1, "按定义查到 B 的实体");
+        check(data.remove(sb.id()), "按 id 删除实体");
         eq(data.all().size(), 0, "清空了");
     }
 
@@ -502,39 +503,39 @@ public final class SketchDataCheck {
         final UUID b = UUID.randomUUID();
         final UUID c = UUID.randomUUID();
 
-        check(com.ovo.sablestopnow.sketch.SolidData
+        check(com.ovo.sablestopnow.part.PartInstanceData
                 .staleBodies(java.util.List.of(a, b), java.util.List.of(a, b, c)).isEmpty(),
                 "全活着 → 没有要清的");
 
-        final java.util.Set<UUID> one = com.ovo.sablestopnow.sketch.SolidData
+        final java.util.Set<UUID> one = com.ovo.sablestopnow.part.PartInstanceData
                 .staleBodies(java.util.List.of(a, b), java.util.List.of(a));
         eq(one.size(), 1, "只剩下 a 活着 → 清 1 个");
         check(one.contains(b), "清的是 b（不在了的那个），不是 a");
 
-        eq(com.ovo.sablestopnow.sketch.SolidData
+        eq(com.ovo.sablestopnow.part.PartInstanceData
                 .staleBodies(java.util.List.of(a, b), java.util.List.of(c)).size(), 2,
                 "两个都不在了 → 清 2 个");
 
         // --- ⚠ 关键守卫：alive 为空 —— 一个都别动 ---
-        check(com.ovo.sablestopnow.sketch.SolidData
+        check(com.ovo.sablestopnow.part.PartInstanceData
                 .staleBodies(java.util.List.of(a, b), java.util.List.of()).isEmpty(),
                 "**alive 为空时一个都不清** —— 那更可能是容器还没加载好，"
-                        + "照常清会把存档里所有实体删光");
-        check(com.ovo.sablestopnow.sketch.SolidData
+                        + "照常清会把实例清光");
+        check(com.ovo.sablestopnow.part.PartInstanceData
                 .staleBodies(java.util.List.of(a, b), null).isEmpty(),
                 "alive 为 null 也不清（更早形式的「没准备好」）");
 
-        check(com.ovo.sablestopnow.sketch.SolidData
+        check(com.ovo.sablestopnow.part.PartInstanceData
                 .staleBodies(java.util.List.of(), java.util.List.of(a)).isEmpty(),
-                "没有任何实体引用 → 没什么可清");
-        check(com.ovo.sablestopnow.sketch.SolidData
+                "没有任何实例引用 → 没什么可清");
+        check(com.ovo.sablestopnow.part.PartInstanceData
                 .staleBodies(null, java.util.List.of(a)).isEmpty(), "referenced 为 null → 空");
         // 幂等：清完之后再算一次应当为空
-        check(com.ovo.sablestopnow.sketch.SolidData
+        check(com.ovo.sablestopnow.part.PartInstanceData
                 .staleBodies(java.util.List.of(a), java.util.List.of(a)).isEmpty(),
                 "清完再算一次 → 空（幂等，可以每秒跑）");
         // null 元素不该把整批带崩
-        check(com.ovo.sablestopnow.sketch.SolidData
+        check(com.ovo.sablestopnow.part.PartInstanceData
                 .staleBodies(java.util.Arrays.asList(a, null), java.util.List.of(a)).isEmpty(),
                 "列表里有 null 也不崩、也不算要清");
     }

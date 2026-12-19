@@ -46,11 +46,11 @@ public final class ModelMode {
     private static UUID selectedModel;
     /** 本帧鼠标下的参考（预览用）。 */
     @Nullable
-    private static MateTargeting.BoxHit hovered;
+    private static com.ovo.sablestopnow.geom.ModelPick.BoxHit hovered;
     @Nullable
-    private static MateRef hoveredRef;
-    /** 本次功能里已选的参考（配合需要 2 个以上）。 */
-    private static final List<MateRef> picked = new ArrayList<>();
+    private static com.ovo.sablestopnow.geom.BodyFaceRef hoveredRef;
+    /** 本次功能里已选的结构面/点/棱参考。 */
+    private static final List<com.ovo.sablestopnow.geom.BodyFaceRef> picked = new ArrayList<>();
     /** 当前功能 id（见 {@link ModelTools}）。 */
     private static String tool = ModelTools.NONE;
 
@@ -103,14 +103,7 @@ public final class ModelMode {
         }
         on = value;
         final Minecraft mc = Minecraft.getInstance();
-        // 服务端要靠 MateModePayload 判断「这个玩家正在配合模式里」，否则 picking 包会被拒
-        MateClientState.setMode(value);
-        MateClientState.resetBodyRefCycle();
-        // 退出世界时 tick 还会走一次 setOn(false)（player == null），此时连接已断，
-        // 直接发包会抛 IllegalStateException 刷红字。没有连接就只做本地状态收尾。
-        if (mc.getConnection() != null) {
-            VeilPacketManager.server().sendPacket(new MateNetworking.MateModePayload(value));
-        }
+        // P1：旧配合模式已停用（不再发送 MateModePayload / 设置 MateClientState）。
         if (value) {
             // 进入：释放光标（自由光标才能点树状图/左栏），相机切到轨道相机
             if (mc.mouseHandler != null) {
@@ -342,21 +335,22 @@ public final class ModelMode {
     }
 
     @Nullable
-    public static MateTargeting.BoxHit hovered() {
+    public static com.ovo.sablestopnow.geom.ModelPick.BoxHit hovered() {
         return hovered;
     }
 
     @Nullable
-    public static MateRef hoveredRef() {
+    public static com.ovo.sablestopnow.geom.BodyFaceRef hoveredRef() {
         return hoveredRef;
     }
 
-    public static void setHovered(@Nullable final MateTargeting.BoxHit hit, @Nullable final MateRef ref) {
+    public static void setHovered(@Nullable final com.ovo.sablestopnow.geom.ModelPick.BoxHit hit,
+                                  @Nullable final com.ovo.sablestopnow.geom.BodyFaceRef ref) {
         hovered = hit;
         hoveredRef = ref;
     }
 
-    public static List<MateRef> picked() {
+    public static List<com.ovo.sablestopnow.geom.BodyFaceRef> picked() {
         return picked;
     }
 
@@ -371,14 +365,12 @@ public final class ModelMode {
         SablestopNow.LOGGER.info("[model-diag] tool -> {} (picks cleared={})", tool, picked.size());
     }
 
-    /** 选中一个参考（配合等功能用）。 */
-    public static void pick(final MateRef ref) {
+    /** 选中一个结构面/点/棱参考（本地 UI 选择；旧配合网络已停用）。 */
+    public static void pick(final com.ovo.sablestopnow.geom.BodyFaceRef ref) {
         if (ref == null) {
             return;
         }
         picked.add(ref);
-        // 旧配合链路：服务端是权威，待选列表以回执为准
-        VeilPacketManager.server().sendPacket(MateNetworking.MatePickPayload.pick(ref));
     }
 
     public static void undoPick() {
@@ -386,7 +378,6 @@ public final class ModelMode {
             return;
         }
         picked.remove(picked.size() - 1);
-        VeilPacketManager.server().sendPacket(MateNetworking.MatePickPayload.undo());
     }
 
     public static void clearPicks() {
@@ -417,7 +408,8 @@ public final class ModelMode {
         }
         final Vec3 from = ModelCamera.rayOrigin(mc);
         final Vec3 dir = ModelCamera.rayDirection(mc);
-        final MateTargeting.BoxHit hit = MateTargeting.raycastFrom(from, dir, 128.0);
+        final com.ovo.sablestopnow.geom.ModelPick.BoxHit hit =
+                com.ovo.sablestopnow.geom.ModelPick.raycastFrom(from, dir, 128.0);
         diagHover(mc, from, dir, hit);
         if (hit == null) {
             hovered = null;
@@ -425,7 +417,7 @@ public final class ModelMode {
             return;
         }
         hovered = hit;
-        hoveredRef = MateTargeting.boxCandidate(hit.body(), hit);
+        hoveredRef = com.ovo.sablestopnow.geom.ModelPick.boxCandidate(hit.body(), hit);
     }
 
     // ============ 临时诊断（定位「选不中 / 按键没反应」用，问题解决后删） ============
@@ -435,7 +427,7 @@ public final class ModelMode {
     private static long lastDiagMs;
 
     private static void diagHover(final Minecraft mc, final Vec3 from, final Vec3 dir,
-                                  @Nullable final MateTargeting.BoxHit hit) {
+                                  @Nullable final com.ovo.sablestopnow.geom.ModelPick.BoxHit hit) {
         final String state = hit == null
                 ? "MISS"
                 : "HIT " + shortId(hit.body().getUniqueId()) + "@" + hit.baseBlock() + "/" + hit.baseFace();

@@ -1,10 +1,10 @@
 package com.ovo.sablestopnow.client.model;
 
-import com.ovo.sablestopnow.client.MateTargeting;
 import com.ovo.sablestopnow.client.StaffKeyMappings;
 import com.ovo.sablestopnow.client.gui.lib.Ui;
-import com.ovo.sablestopnow.mate.MateRef;
-import com.ovo.sablestopnow.network.MateNetworking;
+import com.ovo.sablestopnow.geom.BodyFaceRef;
+import com.ovo.sablestopnow.geom.ModelPick;
+import com.ovo.sablestopnow.network.ModelMoveNetworking;
 import dev.ryanhcode.sable.sublevel.SubLevel;
 import foundry.veil.api.network.VeilPacketManager;
 import net.minecraft.client.Minecraft;
@@ -393,12 +393,12 @@ public final class ModelInput {
                 right.x * dx * scale + up.x * -dy * scale,
                 right.y * dx * scale + up.y * -dy * scale,
                 right.z * dx * scale + up.z * -dy * scale);
-        VeilPacketManager.server().sendPacket(new MateNetworking.ModelMovePayload(
+        VeilPacketManager.server().sendPacket(new ModelMoveNetworking.ModelMovePayload(
                 draggingModel, dragTarget.x, dragTarget.y, dragTarget.z, false));
     }
 
     private static void startModelDrag(final UUID body) {
-        final SubLevel sub = MateTargeting.byId(body);
+        final SubLevel sub = ModelPick.byId(body);
         if (sub == null) {
             return;
         }
@@ -412,7 +412,7 @@ public final class ModelInput {
         if (draggingModel == null) {
             return;
         }
-        VeilPacketManager.server().sendPacket(new MateNetworking.ModelMovePayload(
+        VeilPacketManager.server().sendPacket(new ModelMoveNetworking.ModelMovePayload(
                 draggingModel, dragTarget.x, dragTarget.y, dragTarget.z, true));
         draggingModel = null;
     }
@@ -851,7 +851,7 @@ public final class ModelInput {
                 ModelUi.refreshLeftPanel();
                 return;
             }
-            final MateTargeting.BoxHit face = ModelMode.hovered();
+            final ModelPick.BoxHit face = ModelMode.hovered();
             if (face != null && com.ovo.sablestopnow.client.SketchClient.chooseFace(face)) {
                 ModelUi.refreshLeftPanel();
                 return;
@@ -878,8 +878,8 @@ public final class ModelInput {
             }
             return;
         }
-        final MateTargeting.BoxHit hit = ModelMode.hovered();
-        final MateRef ref = ModelMode.hoveredRef();
+        final ModelPick.BoxHit hit = ModelMode.hovered();
+        final BodyFaceRef ref = ModelMode.hoveredRef();
         ModelMode.diagClick(hit == null ? "miss (hovered=null)" : "hovered=" + hit.body().getUniqueId()
                 + " ref=" + (ref == null ? "null" : ref.describe()) + " tool=" + ModelMode.tool());
         if (hit == null || ref == null) {

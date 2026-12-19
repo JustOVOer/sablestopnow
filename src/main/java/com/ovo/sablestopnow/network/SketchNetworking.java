@@ -87,12 +87,16 @@ public final class SketchNetworking {
                 return;
             }
             data.put(sketch);
+            com.ovo.sablestopnow.part.PartCompat.ensureOwner(level, sketch.body());
+            com.ovo.sablestopnow.part.PartNetworking.broadcastDefinitions(level);
+            com.ovo.sablestopnow.part.PartNetworking.broadcastInstances(level);
             broadcast(level);
             // ⚠ 草图改了 → 引用它的实体的几何也变了（盒分解是**现算**的），
             // 所以碰撞必须跟着重建。漏了这一步就会出现"改了草图，碰撞还是旧的"。
             // ★ 不立即重建：入队后由服务端 tick 合并处理
             //   （草图+实体两条保存路径可能同一 tick 到达，立即重建会做两次）
-            com.ovo.sablestopnow.server.SolidCollisionService.markDirty(level, sketch.body());
+            com.ovo.sablestopnow.part.PartInvalidation.markDirtyBodiesOfPart(
+                    level.getServer(), sketch.body());
         }
 
         @Override
@@ -130,7 +134,8 @@ public final class SketchNetworking {
                 }
                 // 实体没了 → 碰撞也要跟着清掉（否则碰撞会留在空气里）
                 if (body != null) {
-                    com.ovo.sablestopnow.server.SolidCollisionService.markDirty(level, body);
+                    com.ovo.sablestopnow.part.PartInvalidation.markDirtyBodiesOfPart(
+                            level.getServer(), body);
                 }
             }
         }
@@ -195,16 +200,33 @@ public final class SketchNetworking {
         VeilPacketManager.server().sendPacket(new RemoveSketchPayload(sketchId));
     }
 
-    private static SyncSketchesPayload snapshot(final ServerLevel level) {
-        return new SyncSketchesPayload(level.dimension().location(),
+    private static SyncSketchesPayload snapshot(final ServerLevel level, final ResourceLocation dimension) {
+        return new SyncSketchesPayload(dimension,
                 SketchData.get(level).save(new CompoundTag(), level.registryAccess()));
     }
 
-    /** 把某个维度的草图广播给该维度的所有人。 */
+    private static SyncSketchesPayload snapshot(final ServerLevel level) {
+        return snapshot(level, level.dimension().location());
+    }
+
+    /**
+     * 草图已改为全局零件库：按每个玩家当前所在维度分别发送同一份全量。
+     * （客户端 P1 仍按维度镜像，P2 再收敛为单份全局镜像。）
+     */
     public static void broadcast(final ServerLevel level) {
-        final SyncSketchesPayload payload = snapshot(level);
-        for (final ServerPlayer player : level.players()) {
-            VeilPacketManager.player(player).sendPacket(payload);
+        final var server = level.getServer();
+        if (server == null) {
+            final SyncSketchesPayload payload = snapshot(level);
+            for (final ServerPlayer player : level.players()) {
+                VeilPacketManager.player(player).sendPacket(payload);
+            }
+            return;
+        }
+        for (final ServerLevel target : server.getAllLevels()) {
+            final SyncSketchesPayload payload = snapshot(level, target.dimension().location());
+            for (final ServerPlayer player : target.players()) {
+                VeilPacketManager.player(player).sendPacket(payload);
+            }
         }
     }
 

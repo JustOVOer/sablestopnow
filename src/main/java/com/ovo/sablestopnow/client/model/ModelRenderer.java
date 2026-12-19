@@ -4,11 +4,11 @@ import com.mojang.blaze3d.vertex.PoseStack;
 import com.mojang.blaze3d.vertex.VertexConsumer;
 import com.ovo.sablestopnow.SablestopNow;
 import com.ovo.sablestopnow.client.BoxOutlineRenderer;
-import com.ovo.sablestopnow.client.MateTargeting;
 import com.ovo.sablestopnow.client.ModRenderTypes;
 import com.ovo.sablestopnow.client.SubLevelOutlineRenderer;
-import com.ovo.sablestopnow.mate.MateFrames;
-import com.ovo.sablestopnow.mate.MateRef;
+import com.ovo.sablestopnow.geom.BodyFaceKind;
+import com.ovo.sablestopnow.geom.BodyFaceRef;
+import com.ovo.sablestopnow.geom.ModelPick;
 import dev.ryanhcode.sable.api.sublevel.ClientSubLevelContainer;
 import dev.ryanhcode.sable.api.sublevel.SubLevelContainer;
 import dev.ryanhcode.sable.companion.math.Pose3dc;
@@ -127,13 +127,13 @@ public final class ModelRenderer {
      * 悬停=黄，已选=青。
      */
     private static void drawPicked(final PoseStack poseStack, final VertexConsumer vc, final Camera camera) {
-        final java.util.List<MateRef> picked = ModelMode.picked();
+        final java.util.List<BodyFaceRef> picked = ModelMode.picked();
         if (picked.isEmpty()) {
             return;
         }
         final Vec3 cameraPos = camera.getPosition();
-        for (final MateRef ref : picked) {
-            final SubLevel sub = MateTargeting.byId(ref.body());
+        for (final BodyFaceRef ref : picked) {
+            final SubLevel sub = ModelPick.byId(ref.body());
             if (sub == null) {
                 continue;
             }
@@ -143,13 +143,13 @@ public final class ModelRenderer {
 
     /** 给一个参考画标记（与悬停高亮同一套画法，只是颜色/粗细可调）。 */
     private static void drawRefMark(final PoseStack poseStack, final VertexConsumer vc, final Camera camera,
-                                    final SubLevel sub, final MateRef ref,
+                                    final SubLevel sub, final BodyFaceRef ref,
                                     final float r, final float g, final float b, final float thickness) {
-        final Pose3dc pose = MateTargeting.poseOf(sub);
+        final Pose3dc pose = ModelPick.poseOf(sub);
         final Vector3dc scale = pose.scale();
         final Vec3 cameraPos = camera.getPosition();
-        final MateFrames.Resolved resolved = MateFrames.resolveLocal(sub, ref);
-        final Vector3d anchor = MateFrames.worldPoint(pose, resolved);
+        final ModelPick.Resolved resolved = ModelPick.resolveLocal(sub, ref);
+        final Vector3d anchor = ModelPick.worldPoint(pose, resolved);
         final AABB box = ref.boxOrDefault();
         final Vector3d point = resolved.point();
 
@@ -161,7 +161,7 @@ public final class ModelRenderer {
             case FACE, FACE_CENTER -> {
                 final Vector3d[] corners = new Vector3d[4];
                 for (int i = 0; i < 4; i++) {
-                    corners[i] = MateRef.faceCorner(ref.block(), ref.face(), i, box);
+                    corners[i] = BodyFaceRef.faceCorner(ref.block(), ref.face(), i, box);
                 }
                 // ⚠ 角点顺序必须是 0→1→3→2：faceCorner 的下标是「bit0 = u 正负、bit1 = v 正负」，
                 // 直接 0→1→2→3 连接会把 1→2 画成对角线，看起来就是「一条穿过面中心、连着对边中点的线」。
@@ -178,8 +178,8 @@ public final class ModelRenderer {
                 }
             }
             case EDGE, EDGE_CENTER -> {
-                final Vector3d dir = MateRef.faceEdgeDirection(ref.face(), ref.feature());
-                final double length = MateRef.extentOf(box, dir);
+                final Vector3d dir = BodyFaceRef.faceEdgeDirection(ref.face(), ref.feature());
+                final double length = BodyFaceRef.extentOf(box, dir);
                 final Vector3d a = new Vector3d(dir).mul(-length * 0.5);
                 final Vector3d c = new Vector3d(dir).mul(length * 0.5);
                 BoxOutlineRenderer.addEdge(last, vc,
@@ -225,7 +225,7 @@ public final class ModelRenderer {
             if (points.isEmpty()) {
                 continue;
             }
-            final Pose3dc pose = MateTargeting.poseOf(sub);
+            final Pose3dc pose = ModelPick.poseOf(sub);
             final Vector3dc scale = pose.scale();
             for (final com.ovo.sablestopnow.force.ForcePoint point : points) {
                 final boolean selected = point.id().equals(ModelForceUi.selectedId());
@@ -246,8 +246,8 @@ public final class ModelRenderer {
                     b = 0.50f;
                 }
                 // 与高亮同理：以该点自身为原点重新定位，否则 2e7 量级的 plot 坐标会把标记的精度吃光
-                final Vector3d anchor = MateFrames.worldPoint(pose,
-                        new MateFrames.Resolved(new Vector3d(point.localPoint()), null));
+                final Vector3d anchor = ModelPick.worldPoint(pose,
+                        new ModelPick.Resolved(new Vector3d(point.localPoint()), null));
                 poseStack.pushPose();
                 poseStack.translate(anchor.x - cameraPos.x, anchor.y - cameraPos.y, anchor.z - cameraPos.z);
                 poseStack.mulPose(new Quaternionf(pose.orientation()));
@@ -267,15 +267,15 @@ public final class ModelRenderer {
         }
 
         // 落点预览：跟着鼠标在模型表面上走，点击才会真的建点（同样按锚点重新定位）
-        final MateTargeting.BoxHit hit = ModelMode.hovered();
+        final ModelPick.BoxHit hit = ModelMode.hovered();
         if (placing && hit != null) {
-            final Pose3dc pose = MateTargeting.poseOf(hit.body());
+            final Pose3dc pose = ModelPick.poseOf(hit.body());
             final Vector3dc scale = pose.scale();
             final Vec3 base = hit.baseHit();
             final Vector3d localPoint = new Vector3d(base.x, base.y, base.z);
             final Vector3d normal = new Vector3d(hit.baseFace().getStepX(), hit.baseFace().getStepY(),
                     hit.baseFace().getStepZ());
-            final Vector3d anchor = MateFrames.worldPoint(pose, new MateFrames.Resolved(localPoint, null));
+            final Vector3d anchor = ModelPick.worldPoint(pose, new ModelPick.Resolved(localPoint, null));
             poseStack.pushPose();
             poseStack.translate(anchor.x - cameraPos.x, anchor.y - cameraPos.y, anchor.z - cameraPos.z);
             poseStack.mulPose(new Quaternionf(pose.orientation()));
@@ -311,8 +311,8 @@ public final class ModelRenderer {
 
     /** 鼠标下的参考高亮：面=画那个面的四条棱，棱=加粗那条棱，点=一个小方块。 */
     private static void drawHover(final PoseStack poseStack, final VertexConsumer vc, final Camera camera) {
-        final MateTargeting.BoxHit hit = ModelMode.hovered();
-        final MateRef ref = ModelMode.hoveredRef();
+        final ModelPick.BoxHit hit = ModelMode.hovered();
+        final BodyFaceRef ref = ModelMode.hoveredRef();
         if (hit == null || ref == null) {
             return;
         }
@@ -323,16 +323,16 @@ public final class ModelRenderer {
             return;
         }
         final SubLevel sub = hit.body();
-        final Pose3dc pose = MateTargeting.poseOf(sub);
+        final Pose3dc pose = ModelPick.poseOf(sub);
         final Vector3dc scale = pose.scale();
         final Vec3 cameraPos = camera.getPosition();
 
-        final MateFrames.Resolved resolved = MateFrames.resolveLocal(sub, ref);
+        final ModelPick.Resolved resolved = ModelPick.resolveLocal(sub, ref);
         // ⚠ 必须以「高亮点」为原点重新定位，而不是把 2×10⁷ 量级的 plot 局部坐标直接丢给顶点缓冲：
         // plot 坐标是 ~2e7，而高亮尺寸是 0.02~0.1 格 —— float 只有 24 位有效位，
         // 2e7 处的精度已经是几个格，加减 0.05 会被完全吃掉（高亮要么消失要么跑到很远）。
         // 现有的方块描边之所以正常，正是因为它按「每个方块中心」重新定位（见 SubLevelOutlineRenderer）。
-        final Vector3d anchor = MateFrames.worldPoint(pose, resolved);
+        final Vector3d anchor = ModelPick.worldPoint(pose, resolved);
         poseStack.pushPose();
         poseStack.translate(anchor.x - cameraPos.x, anchor.y - cameraPos.y, anchor.z - cameraPos.z);
         poseStack.mulPose(new Quaternionf(pose.orientation()));
@@ -348,7 +348,7 @@ public final class ModelRenderer {
             case FACE, FACE_CENTER -> {
                 final Vector3d[] corners = new Vector3d[4];
                 for (int i = 0; i < 4; i++) {
-                    corners[i] = MateRef.faceCorner(hit.baseBlock(), hit.baseFace(), i, box);
+                    corners[i] = BodyFaceRef.faceCorner(hit.baseBlock(), hit.baseFace(), i, box);
                 }
                 // ⚠ 角点顺序必须是 0→1→3→2：faceCorner 的下标是「bit0 = u 正负、bit1 = v 正负」，
                 // 直接 0→1→2→3 连接会把 1→2 画成对角线，看起来就是「一条穿过面中心、连着对边中点的线」。
@@ -366,8 +366,8 @@ public final class ModelRenderer {
                 }
             }
             case EDGE, EDGE_CENTER -> {
-                final Vector3d dir = MateRef.faceEdgeDirection(hit.baseFace(), ref.feature());
-                final double length = MateRef.extentOf(box, dir);
+                final Vector3d dir = BodyFaceRef.faceEdgeDirection(hit.baseFace(), ref.feature());
+                final double length = BodyFaceRef.extentOf(box, dir);
                 final Vector3d a = new Vector3d(dir).mul(-length * 0.5);
                 final Vector3d c = new Vector3d(dir).mul(length * 0.5);
                 BoxOutlineRenderer.addEdge(last, vc,

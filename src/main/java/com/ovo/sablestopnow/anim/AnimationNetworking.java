@@ -207,9 +207,21 @@ public final class AnimationNetworking {
     // ============ 服务端广播 ============
 
     public static void broadcast(final ServerLevel level) {
-        final SyncAnimationsPayload payload = snapshot(level);
-        for (final ServerPlayer player : level.players()) {
-            VeilPacketManager.player(player).sendPacket(payload);
+        final var server = level.getServer();
+        if (server == null) {
+            final SyncAnimationsPayload payload = snapshot(level);
+            for (final ServerPlayer player : level.players()) {
+                VeilPacketManager.player(player).sendPacket(payload);
+            }
+            return;
+        }
+        for (final ServerLevel target : server.getAllLevels()) {
+            final SyncAnimationsPayload payload = new SyncAnimationsPayload(
+                    target.dimension().location(),
+                    snapshotData(level), snapshotStates(level));
+            for (final ServerPlayer player : target.players()) {
+                VeilPacketManager.player(player).sendPacket(payload);
+            }
         }
     }
 
@@ -238,6 +250,15 @@ public final class AnimationNetworking {
     }
 
     private static SyncAnimationsPayload snapshot(final ServerLevel level) {
+        return new SyncAnimationsPayload(level.dimension().location(),
+                snapshotData(level), snapshotStates(level));
+    }
+
+    private static CompoundTag snapshotData(final ServerLevel level) {
+        return AnimationData.get(level).save(new CompoundTag(), level.registryAccess());
+    }
+
+    private static CompoundTag snapshotStates(final ServerLevel level) {
         final AnimationData data = AnimationData.get(level);
         final CompoundTag states = new CompoundTag();
         final ListTag list = new ListTag();
@@ -256,7 +277,6 @@ public final class AnimationNetworking {
             list.add(e);
         }
         states.put("states", list);
-        return new SyncAnimationsPayload(level.dimension().location(),
-                data.save(new CompoundTag(), level.registryAccess()), states);
+        return states;
     }
 }

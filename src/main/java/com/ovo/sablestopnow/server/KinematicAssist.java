@@ -200,7 +200,7 @@ public final class KinematicAssist {
             }
             handle.teleport(nextPosition, nextOrientation);
             resetVelocity(container, sub);
-            MateRegistry.markMateMoved(level, entry.getKey());
+            KinematicMoveTracker.markMoved(level, entry.getKey());
         }
     }
 

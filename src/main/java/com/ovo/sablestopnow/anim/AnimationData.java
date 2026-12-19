@@ -24,7 +24,10 @@ import java.util.UUID;
  */
 public class AnimationData extends SavedData {
 
+    /** 旧版按维度存储的文件 id，保留只读用于一次性迁移与备份。 */
     public static final String ID = "sablestopnow_animations";
+    /** 全局零件库文件 id（Overworld DataStorage）。 */
+    public static final String GLOBAL_ID = ID + "_global";
 
     private final Map<UUID, Animation> animations = new LinkedHashMap<>();
 
@@ -32,9 +35,18 @@ public class AnimationData extends SavedData {
     }
 
     public static AnimationData get(final ServerLevel level) {
-        return level.getChunkSource().getDataStorage().computeIfAbsent(
-                new SavedData.Factory<>(AnimationData::new, AnimationData::load, null),
-                ID);
+        return com.ovo.sablestopnow.part.PartStorage.global(level,
+                new SavedData.Factory<>(AnimationData::new, AnimationData::load, null), GLOBAL_ID);
+    }
+
+    /** 旧数据迁移时按 id 合并：已存在则保留先到者。 */
+    public boolean putIfAbsent(final Animation animation) {
+        if (animation == null || this.animations.containsKey(animation.id())) {
+            return false;
+        }
+        this.animations.put(animation.id(), animation);
+        this.setDirty(true);
+        return true;
     }
 
     public Map<UUID, Animation> all() {
@@ -60,16 +72,21 @@ public class AnimationData extends SavedData {
         return removed;
     }
 
-    /** 某个结构的动画，按显示顺序（order 升序）。 */
-    public List<Animation> ofBody(final UUID body) {
+    /** 某个零件定义的动画，按显示顺序（order 升序）。 */
+    public List<Animation> ofPart(final UUID partId) {
         final List<Animation> out = new ArrayList<>();
         for (final Animation animation : this.animations.values()) {
-            if (animation.body().equals(body)) {
+            if (animation.body().equals(partId)) {
                 out.add(animation);
             }
         }
         out.sort(Comparator.comparingInt(Animation::order));
         return out;
+    }
+
+    /** 兼容旧调用名；新代码请用 {@link #ofPart(UUID)}。 */
+    public List<Animation> ofBody(final UUID body) {
+        return ofPart(body);
     }
 
     /** 下一個永久编号（删除不回收，避免“动画名跳号”）。 */

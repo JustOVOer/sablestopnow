@@ -1204,7 +1204,7 @@ public final class SketchClient {
         if (body == null) {
             return new org.joml.Vector3d(0, 1, 0);
         }
-        final Pose3dc pose = MateTargeting.poseOf(body);
+        final Pose3dc pose = com.ovo.sablestopnow.geom.ModelPick.poseOf(body);
         if (pose == null) {
             return new org.joml.Vector3d(0, 1, 0);
         }
@@ -1213,7 +1213,7 @@ public final class SketchClient {
         return inv.transform(new org.joml.Vector3d(0, 1, 0));
     }
 
-    public static boolean chooseFace(final MateTargeting.BoxHit hit) {
+    public static boolean chooseFace(final com.ovo.sablestopnow.geom.ModelPick.BoxHit hit) {
         ensureSolver();
         final net.minecraft.core.BlockPos block = hit.baseBlock();
         final net.minecraft.core.Direction face = hit.baseFace();
@@ -1233,7 +1233,7 @@ public final class SketchClient {
         //     只有这条漏了。用 MateTargeting.worldAxis 只做旋转（不掺平移）✓
         final org.joml.Vector3d worldNormal = hit.body() == null
                 ? new org.joml.Vector3d(normal)
-                : MateTargeting.worldAxis(hit.body(), normal);
+                : com.ovo.sablestopnow.geom.ModelPick.worldAxis(hit.body(), normal);
         // ★★ 网格必须与**物理结构上的方块网格**平行（用户要求）：
         //   草图 u/v 由 plot 局部系推导（up = 局部 (0,1,0)）⇒ 与原版一致。
         //   ⚠ 不能用“世界上方”当参考：结构被旋转过时那样会让网格跟着世界转，

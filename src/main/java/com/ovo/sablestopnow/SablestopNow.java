@@ -38,15 +38,17 @@ public class SablestopNow {
         com.ovo.sablestopnow.physics.SablePhysicsExt.initNative();
         LOGGER.info("Sable Force Limiter initialized.");
         StaffEnhanceNetworking.init();
-        // SolidWorks 式「配合」系统：独立通道 + 独立物理子步钩子
-        com.ovo.sablestopnow.network.MateNetworking.init();
+        // 模型模式拖动结构（从旧 MateNetworking 抽出，独立于旧配合）
+        com.ovo.sablestopnow.network.ModelMoveNetworking.init();
+        // P1：旧标准配合/比例/齿轮耦合已停用（不注册网络、不挂物理子步、不创建关节）。
+        // 旧包保留到 P5 新配合上线后再删除。
         // 可控施力点：独立通道（服务端权威、全量同步）
         com.ovo.sablestopnow.network.ForceNetworking.init();
-        // 比例 / 齿轮耦合
-        com.ovo.sablestopnow.network.CouplingNetworking.init();
         // 2D 草图（SolidWorks 式建模的第一层）：服务端权威、按维度全量同步
         com.ovo.sablestopnow.network.SketchNetworking.init();
         com.ovo.sablestopnow.network.SolidNetworking.init();
+        // 零件定义/实例全局库基础同步
+        com.ovo.sablestopnow.part.PartNetworking.init();
         // 功能触发点：座位实体 + 右键包（坐下）
         com.ovo.sablestopnow.entity.SeatEntity.register(modEventBus);
         com.ovo.sablestopnow.network.TriggerNetworking.init();
@@ -73,8 +75,11 @@ public class SablestopNow {
         }
         // 整组拖拽：每物理子步驱动（跨平台 API，同 Simulated.init() 用法）
         SableEventPlatform.INSTANCE.onPhysicsTick(StaffEnhanceServer::physicsTick);
-        // 配合：每物理子步补齐/重建关节（创建时的吸附要先落到 rapier 上，所以关节不能在创建当帧就建）
-        SableEventPlatform.INSTANCE.onPhysicsTick(com.ovo.sablestopnow.server.MateRegistry::physicsTick);
+        // P1：模型拖动/可控施力点直接挂物理子步，不再依赖旧配合的 MateRegistry.physicsTick
+        SableEventPlatform.INSTANCE.onPhysicsTick(
+                com.ovo.sablestopnow.server.ModelMoveService::physicsTick);
+        SableEventPlatform.INSTANCE.onPhysicsTick(
+                com.ovo.sablestopnow.server.ForcePointService::physicsTick);
         NeoForge.EVENT_BUS.addListener(this::registerCommands);
     }
 

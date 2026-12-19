@@ -4,6 +4,7 @@ import com.ovo.sablestopnow.SablestopNow;
 import net.neoforged.bus.api.SubscribeEvent;
 import net.neoforged.fml.common.EventBusSubscriber;
 import net.neoforged.neoforge.event.entity.player.PlayerEvent;
+import net.neoforged.neoforge.event.server.ServerStartedEvent;
 import net.neoforged.neoforge.event.server.ServerStoppedEvent;
 import net.neoforged.neoforge.event.tick.ServerTickEvent;
 
@@ -19,7 +20,26 @@ public final class StaffEnhanceServerEvents {
     }
 
     @SubscribeEvent
+    public static void onServerStarted(final ServerStartedEvent event) {
+        broadcastPartsIfMigrated(event.getServer());
+    }
+
+    /** 迁移后把全局定义/当前实例推给在线玩家（启动时通常还没有玩家，无副作用）。 */
+    private static void broadcastPartsIfMigrated(final net.minecraft.server.MinecraftServer server) {
+        if (com.ovo.sablestopnow.part.PartMigration.ensureServer(server)) {
+            for (final net.minecraft.server.level.ServerLevel level : server.getAllLevels()) {
+                com.ovo.sablestopnow.part.PartNetworking.broadcastDefinitions(level);
+                com.ovo.sablestopnow.part.PartNetworking.broadcastInstances(level);
+            }
+        }
+    }
+
+    @SubscribeEvent
     public static void onServerTick(final ServerTickEvent.Post event) {
+        // 新加载的维度也要补一次旧模型数据迁移（幂等，已迁移时只读一个布尔标记）。
+        if (event.getServer().getTickCount() % 20 == 0) {
+            broadcastPartsIfMigrated(event.getServer());
+        }
         // MSPT 观测：**只在超阈值时记一条**（带限流），正常情况一条都不打。
         // 这是我们判断"卡顿是不是物理造成的"的唯一客观依据 —— 以前只能靠用户报"十几万"。
         com.ovo.sablestopnow.server.PhysicsDiag.tick(event.getServer(),
@@ -69,18 +89,16 @@ public final class StaffEnhanceServerEvents {
                             StaffSuperliminalState.isEnabled(player.getUUID())));
             // 「拖拽体对拖拽者幽灵化」的状态补发
             StaffEnhanceServer.sendGhostsTo(player);
-            // 配合系统：补发所有维度的配合表（客户端据此画树形界面）
-            com.ovo.sablestopnow.network.MateNetworking.sendAllTo(player);
-            // 可控施力点与耦合（比例/齿轮）同样是「服务端权威 + 全量同步」：
-            // 不补发的话，重启或重连之后客户端的树里会空着，直到玩家手动改一次才出现 ——
-            // 那会被当成「存档丢了」。
+            // P1：旧标准配合/耦合已停用并删除入口；不再向客户端补发旧配合表。
+            // 可控施力点仍是「服务端权威 + 全量同步」。
             com.ovo.sablestopnow.network.ForceNetworking.sendAllTo(player);
-            com.ovo.sablestopnow.network.CouplingNetworking.sendAllTo(player);
             // 草图同理：不补发的话，重连之后设计树里那一栏会空着，直到玩家手动改一次才出现。
             com.ovo.sablestopnow.network.SketchNetworking.sendAllTo(player);
             // 拉伸实体同理。实体**引用**草图，所以必须在草图之后发 ——
             // 客户端要拿到草图才能把实体的盒子算出来。
             com.ovo.sablestopnow.network.SolidNetworking.sendAllTo(player);
+            // 零件定义（全局）与当前维度实例表。
+            com.ovo.sablestopnow.part.PartNetworking.sendAllTo(player);
         }
     }
 
@@ -94,10 +112,9 @@ public final class StaffEnhanceServerEvents {
     public static void onPlayerChangedDimension(final PlayerEvent.PlayerChangedDimensionEvent event) {
         if (event.getEntity() instanceof final net.minecraft.server.level.ServerPlayer player) {
             com.ovo.sablestopnow.network.ForceNetworking.sendCurrentTo(player);
-            com.ovo.sablestopnow.network.CouplingNetworking.broadcast((net.minecraft.server.level.ServerLevel)
-                    player.level());
             com.ovo.sablestopnow.network.SketchNetworking.sendCurrentTo(player);
             com.ovo.sablestopnow.network.SolidNetworking.sendCurrentTo(player);
+            com.ovo.sablestopnow.part.PartNetworking.sendCurrentTo(player);
         }
     }
 
@@ -112,8 +129,6 @@ public final class StaffEnhanceServerEvents {
         }
         if (event.getEntity() instanceof net.minecraft.server.level.ServerPlayer player) {
             StaffSnapshotRegistry.release(player.getUUID());
-            // 配合模式是「持杖时的临时状态」，掉线即清，避免留下选了半截的待选
-            MateSelectionRegistry.release(player.getUUID());
         }
     }
 
@@ -124,9 +139,8 @@ public final class StaffEnhanceServerEvents {
         SolidCollisionService.clearSelfHeal();
         StaffSelectionRegistry.clearAll();
         StaffSnapshotRegistry.clearAll();
-        MateRegistry.clearAll();
-        CouplingRegistry.clear();
         ModelMoveService.clear();
+        KinematicMoveTracker.clear();
         // 实体碰撞的刚体：服务器停了就挨个维度拆掉。
         // ⚠ 不拆的话静态表里会留下已经失效的 handle，重开一个存档时
         // 下一次重建会拿着旧 handle 去 remove，后果不可预期。

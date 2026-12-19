@@ -558,9 +558,9 @@ public final class SketchRenderer {
         if (sketching && working != null && working.plane() != null
                 && byId.get(working.body()) != null) {
             final ClientSubLevel rollSub = byId.get(working.body());
-            final org.joml.Vector3d rn = com.ovo.sablestopnow.client.MateTargeting
+            final org.joml.Vector3d rn = com.ovo.sablestopnow.geom.ModelPick
                     .worldAxis(rollSub, working.plane().normal());
-            final org.joml.Vector3d rv = com.ovo.sablestopnow.client.MateTargeting
+            final org.joml.Vector3d rv = com.ovo.sablestopnow.geom.ModelPick
                     .worldAxis(rollSub, working.plane().axisV());
             // ★ 门限用**目标**视线：缓动中也不该把 roll 关掉（否则要等相机转到位才生效）✓
             final Vec3 look = com.ovo.sablestopnow.client.model.ModelCamera.goalLook();

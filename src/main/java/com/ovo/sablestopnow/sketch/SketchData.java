@@ -36,7 +36,10 @@ import java.util.UUID;
  */
 public class SketchData extends SavedData {
 
+    /** 旧版按维度存储的文件 id，保留只读用于一次性迁移与备份。 */
     public static final String ID = "sablestopnow_sketches";
+    /** 全局零件库文件 id（Overworld DataStorage）。 */
+    public static final String GLOBAL_ID = ID + "_global";
 
     private final Map<UUID, Sketch> sketches = new LinkedHashMap<>();
 
@@ -44,9 +47,8 @@ public class SketchData extends SavedData {
     }
 
     public static SketchData get(final ServerLevel level) {
-        return level.getChunkSource().getDataStorage().computeIfAbsent(
-                new SavedData.Factory<>(SketchData::new, SketchData::load, null),
-                SketchData.ID);
+        return com.ovo.sablestopnow.part.PartStorage.global(level,
+                new SavedData.Factory<>(SketchData::new, SketchData::load, null), GLOBAL_ID);
     }
 
     public Map<UUID, Sketch> all() {
@@ -66,32 +68,30 @@ public class SketchData extends SavedData {
         return removed;
     }
 
-    /** 某个结构上的全部草图（设计树按结构分组）。 */
-    public List<Sketch> ofBody(final UUID body) {
+    /** 旧数据迁移时按 id 合并：已存在则保留先到者。 */
+    public boolean putIfAbsent(final Sketch sketch) {
+        if (sketch == null || this.sketches.containsKey(sketch.id())) {
+            return false;
+        }
+        this.sketches.put(sketch.id(), sketch);
+        this.setDirty(true);
+        return true;
+    }
+
+    /** 某个零件定义上的全部草图。 */
+    public List<Sketch> ofPart(final UUID partId) {
         final List<Sketch> out = new ArrayList<>();
         for (final Sketch sketch : this.sketches.values()) {
-            if (sketch.body().equals(body)) {
+            if (sketch.body().equals(partId)) {
                 out.add(sketch);
             }
         }
         return out;
     }
 
-    /**
-     * 结构消失时清掉它的草图。返回清掉的数量。
-     *
-     * <p>⚠ 调用方必须确认结构<b>真的</b>没了 —— 参考施力点那边的教训：
-     * Sable 的 {@code getSubLevel} 返回 null 也可能只是区块没加载，
-     * 「一次查不到就删」会在退出世界时把玩家的东西删光。
-     */
-    public int dropOfBody(final UUID body) {
-        final int before = this.sketches.size();
-        this.sketches.values().removeIf(sketch -> sketch.body().equals(body));
-        final int removed = before - this.sketches.size();
-        if (removed > 0) {
-            this.setDirty(true);
-        }
-        return removed;
+    /** 兼容旧调用名；新代码请用 {@link #ofPart(UUID)}。 */
+    public List<Sketch> ofBody(final UUID body) {
+        return ofPart(body);
     }
 
     // ============ 序列化 ============

@@ -184,6 +184,24 @@ public final class ForcePointService {
     }
 
     /** 物理子步入口（挂在 {@link MateRegistry#physicsTick} 上）。 */
+    /** 物理子步入口（直接挂到 Sable 物理子步，不依赖旧配合）。 */
+    public static void physicsTick(final dev.ryanhcode.sable.sublevel.system.SubLevelPhysicsSystem physicsSystem,
+                                   final double timeStep) {
+        if (physicsSystem == null) {
+            return;
+        }
+        final ServerLevel level = physicsSystem.getLevel();
+        if (level == null) {
+            return;
+        }
+        final ServerSubLevelContainer container =
+                dev.ryanhcode.sable.api.sublevel.SubLevelContainer.getContainer(level);
+        if (container == null || container.physicsSystem() != physicsSystem) {
+            return;
+        }
+        tick(container, level, timeStep);
+    }
+
     public static void tick(final ServerSubLevelContainer container, final ServerLevel level, final double timeStep) {
         // ⚠⚠ 施力点目前**停用**（用户明确说"暂时跳过，标记为待办"）。
         //

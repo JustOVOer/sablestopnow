@@ -1,13 +1,12 @@
 package com.ovo.sablestopnow.client.model;
 
-import com.ovo.sablestopnow.client.MateTargeting;
 import com.ovo.sablestopnow.client.gui.lib.Ui;
 import com.ovo.sablestopnow.client.gui.lib.UiContext;
 import com.ovo.sablestopnow.client.gui.lib.UiDraw;
 import com.ovo.sablestopnow.client.gui.lib.UiVector;
-import com.ovo.sablestopnow.mate.MateFrames;
-import com.ovo.sablestopnow.mate.MateRef;
-import com.ovo.sablestopnow.mate.RefKind;
+import com.ovo.sablestopnow.geom.BodyFaceKind;
+import com.ovo.sablestopnow.geom.BodyFaceRef;
+import com.ovo.sablestopnow.geom.ModelPick;
 import dev.ryanhcode.sable.companion.math.Pose3dc;
 import dev.ryanhcode.sable.sublevel.SubLevel;
 import net.minecraft.client.Minecraft;
@@ -76,32 +75,32 @@ public final class ModelPicks {
     /** 当前悬停参考的屏幕标记；没有候选或都在相机背后时返回 null。 */
     @Nullable
     public static Marker marker(final Minecraft mc) {
-        final MateRef ref = ModelMode.hoveredRef();
+        final BodyFaceRef ref = ModelMode.hoveredRef();
         if (ref == null || ref.body() == null) {
             return null;
         }
-        final SubLevel sub = MateTargeting.byId(ref.body());
+        final SubLevel sub = ModelPick.byId(ref.body());
         if (sub == null) {
             return null;
         }
-        final Pose3dc pose = MateTargeting.poseOf(sub);
-        final MateFrames.Resolved resolved = MateFrames.resolveLocal(sub, ref);
+        final Pose3dc pose = ModelPick.poseOf(sub);
+        final ModelPick.Resolved resolved = ModelPick.resolveLocal(sub, ref);
         final AABB box = ref.boxOrDefault();
 
-        if (ref.kind() == RefKind.FACE && ref.face() != null) {
+        if (ref.kind() == BodyFaceKind.FACE && ref.face() != null) {
             final double[] xs = new double[4];
             final double[] ys = new double[4];
             for (int i = 0; i < 4; i++) {
-                final Vector3d local = MateRef.faceCorner(ref.block(), ref.face(), i, box);
+                final Vector3d local = BodyFaceRef.faceCorner(ref.block(), ref.face(), i, box);
                 if (!project(pose, local, mc, xs, ys, i)) {
                     return null;
                 }
             }
             return new Marker(Shape.POLYGON, xs, ys);
         }
-        if ((ref.kind() == RefKind.EDGE || ref.kind() == RefKind.EDGE_CENTER) && ref.face() != null) {
-            final Vector3d dir = MateRef.faceEdgeDirection(ref.face(), ref.feature());
-            final double length = MateRef.extentOf(box, dir);
+        if ((ref.kind() == BodyFaceKind.EDGE || ref.kind() == BodyFaceKind.EDGE_CENTER) && ref.face() != null) {
+            final Vector3d dir = BodyFaceRef.faceEdgeDirection(ref.face(), ref.feature());
+            final double length = BodyFaceRef.extentOf(box, dir);
             final Vector3d centre = resolved.point();
             final Vector3d a = new Vector3d(dir).mul(-length * 0.5).add(centre);
             final Vector3d b = new Vector3d(dir).mul(length * 0.5).add(centre);
@@ -237,7 +236,7 @@ public final class ModelPicks {
     }
 
     /** 供 HUD 提示：当前候选是什么（「点/棱/面」）。 */
-    public static String shapeKey(final RefKind kind) {        return switch (kind) {
+    public static String shapeKey(final BodyFaceKind kind) {        return switch (kind) {
             case VERTEX -> "model.pick.vertex";
             case EDGE, EDGE_CENTER -> "model.pick.edge";
             case FACE, FACE_CENTER -> "model.pick.face";
@@ -247,7 +246,7 @@ public final class ModelPicks {
 
     /** 面的法线方向（用于提示「正视此面」会朝哪边看）。 */
     @Nullable
-    public static Direction faceOf(final MateRef ref) {
+    public static Direction faceOf(final BodyFaceRef ref) {
         return ref.face();
     }
 
@@ -270,7 +269,7 @@ public final class ModelPicks {
      * </ul>
      */
     private static void diag(final Minecraft mc, final Marker marker, final boolean active) {
-        final MateRef ref = ModelMode.hoveredRef();
+        final BodyFaceRef ref = ModelMode.hoveredRef();
         if (ref == null) {
             return;
         }
@@ -317,21 +316,21 @@ public final class ModelPicks {
 
     /** 标记第一个顶点对应的世界点（诊断用）。 */
     @Nullable
-    private static Vec3 worldOfFirstVertex(final MateRef ref) {
+    private static Vec3 worldOfFirstVertex(final BodyFaceRef ref) {
         if (ref.body() == null) {
             return null;
         }
-        final SubLevel sub = MateTargeting.byId(ref.body());
+        final SubLevel sub = ModelPick.byId(ref.body());
         if (sub == null) {
             return null;
         }
-        final Pose3dc pose = MateTargeting.poseOf(sub);
+        final Pose3dc pose = ModelPick.poseOf(sub);
         final AABB box = ref.boxOrDefault();
         final Vector3d local;
-        if (ref.kind() == RefKind.FACE && ref.face() != null) {
-            local = MateRef.faceCorner(ref.block(), ref.face(), 0, box);
+        if (ref.kind() == BodyFaceKind.FACE && ref.face() != null) {
+            local = BodyFaceRef.faceCorner(ref.block(), ref.face(), 0, box);
         } else {
-            local = MateFrames.resolveLocal(sub, ref).point();
+            local = ModelPick.resolveLocal(sub, ref).point();
         }
         final Vector3d world = pose.transformPosition(new Vector3d(local), new Vector3d());
         return new Vec3(world.x, world.y, world.z);

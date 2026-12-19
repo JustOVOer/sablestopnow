@@ -48,7 +48,7 @@ import java.util.List;
  * 顶点全部用 {@link MateTargeting#worldPoint}/{@link MateTargeting#worldDirection} 算成世界坐标
  * 再减相机位置（支持被旋转/缩放的物理结构）。
  */
-@EventBusSubscriber(modid = SablestopNow.MOD_ID, value = Dist.CLIENT)
+// P1：旧配合预览已停用（类保留到 P5 与旧配合一起删除）。
 public final class MatePreviewRenderer {
 
     /** 预览候选（右键将选中）：亮青色。 */

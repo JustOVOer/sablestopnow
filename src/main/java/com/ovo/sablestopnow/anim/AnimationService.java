@@ -61,6 +61,10 @@ public final class AnimationService {
 
         final long now = level.getGameTime();
         for (final Animation animation : data.all().values()) {
+            // P1 全局库：定义在别的维度/未放置时不在本维度运行（旧数据 owner==body，仍保持旧行为）。
+            if (bodyOf(level, animation.body()) == null) {
+                continue;
+            }
             AnimationRuntime runtime = map.get(animation.id());
             if (runtime == null) {
                 runtime = new AnimationRuntime(animation);
@@ -93,6 +97,9 @@ public final class AnimationService {
             for (final Animation animation : data.all().values()) {
                 if (animation.mode() == AnimationMode.PULSE
                         || animation.mode() == AnimationMode.CC) {
+                    continue;
+                }
+                if (bodyOf(level, animation.body()) == null) {
                     continue;
                 }
                 final AnimationRuntime runtime = map.get(animation.id());
@@ -151,6 +158,9 @@ public final class AnimationService {
                             .withOrder(data.nextOrder(decoded.body()));
                 }
                 data.put(stored);
+                com.ovo.sablestopnow.part.PartCompat.ensureOwner(level, stored.body());
+                com.ovo.sablestopnow.part.PartNetworking.broadcastDefinitions(level);
+                com.ovo.sablestopnow.part.PartNetworking.broadcastInstances(level);
                 SablestopNow.LOGGER.info("[anim] save id={} body={} groups={} total={}",
                         shortId(stored.id()), shortId(stored.body()), stored.groups().size(),
                         data.all().size());

@@ -65,7 +65,7 @@ import java.util.UUID;
  * </ul>
  * 三对体彼此独立（第一版让 LOCK 和 CONCENTRIC 复用同一对体，被过约束检测正确拒绝了）。
  */
-@EventBusSubscriber(modid = SablestopNow.MOD_ID)
+// P1：旧配合自检已停用（类保留到 P5 与旧配合一起删除）。
 public final class MateSelfTest {
 
     private static final String FLAG = "mate-selftest.flag";

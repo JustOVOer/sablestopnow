@@ -1,7 +1,7 @@
 package com.ovo.sablestopnow.client.model;
 
-import com.ovo.sablestopnow.client.MateTargeting;
-import com.ovo.sablestopnow.mate.MateFrames;
+import com.ovo.sablestopnow.geom.BodyFaceRef;
+import com.ovo.sablestopnow.geom.ModelPick;
 import dev.ryanhcode.sable.sublevel.SubLevel;
 import net.minecraft.client.Camera;
 import net.minecraft.client.Minecraft;
@@ -110,12 +110,12 @@ public final class ModelCamera {
         if (bodyId == null) {
             return;
         }
-        final SubLevel sub = MateTargeting.byId(bodyId);
+        final SubLevel sub = ModelPick.byId(bodyId);
         if (sub == null) {
             return;
         }
-        final Vector3d center = MateFrames.worldPoint(MateTargeting.poseOf(sub),
-                MateFrames.resolveLocal(sub, com.ovo.sablestopnow.mate.MateRef.center(bodyId)));
+        final Vector3d center = ModelPick.worldPoint(ModelPick.poseOf(sub),
+                ModelPick.resolveLocal(sub, BodyFaceRef.center(bodyId)));
         targetGoal.set(center);
         final var bounds = sub.getPlot().getBoundingBox();
         final double radius = Math.max(2.0, 0.5 * Math.max(
@@ -136,12 +136,12 @@ public final class ModelCamera {
         if (bodyId == null) {
             return false;
         }
-        final SubLevel sub = MateTargeting.byId(bodyId);
+        final SubLevel sub = ModelPick.byId(bodyId);
         if (sub == null) {
             return false;
         }
-        final Vector3d center = MateFrames.worldPoint(MateTargeting.poseOf(sub),
-                MateFrames.resolveLocal(sub, com.ovo.sablestopnow.mate.MateRef.center(bodyId)));
+        final Vector3d center = ModelPick.worldPoint(ModelPick.poseOf(sub),
+                ModelPick.resolveLocal(sub, BodyFaceRef.center(bodyId)));
         target.set(center);
         targetGoal.set(center);
         return true;

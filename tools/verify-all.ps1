@@ -473,7 +473,7 @@ if (-not (Test-Path $solverSrc) -or -not (Test-Path $harnessSrc)) {
             New-Item -ItemType Directory -Force -Path $dataOut | Out-Null
             # NOTE: @pureSketch is the SAME list the model block uses (defined above), plus the
             # MC-dependent data classes. Sharing it is what stops the two from drifting apart.
-            & javac -encoding UTF-8 -nowarn -cp $dataCp -d $dataOut @pureSketch $solverSrc (Join-Path $sketchDir 'SketchData.java') (Join-Path $sketchDir 'SketchClientState.java') (Join-Path $sketchDir 'SolidData.java') (Join-Path $sketchDir 'SolidClientState.java') (Join-Path $srcRoot 'com\ovo\sablestopnow\compat\blueprint\ModelBlueprintNbt.java') (Join-Path $PSScriptRoot 'SketchDataCheck.java') 2>&1 |
+            & javac -encoding UTF-8 -nowarn -cp $dataCp -sourcepath $srcRoot -d $dataOut @pureSketch $solverSrc (Join-Path $sketchDir 'SketchData.java') (Join-Path $sketchDir 'SketchClientState.java') (Join-Path $sketchDir 'SolidData.java') (Join-Path $sketchDir 'SolidClientState.java') (Join-Path $srcRoot 'com\ovo\sablestopnow\compat\blueprint\ModelBlueprintNbt.java') (Join-Path $PSScriptRoot 'SketchDataCheck.java') 2>&1 |
                 Select-Object -First 15 | ForEach-Object { Write-Host ('  ' + $_) }
             if ($LASTEXITCODE -ne 0) {
                 Write-Host '  SKETCH_DATA_CHECK=FAIL (compile)'
@@ -490,6 +490,58 @@ if (-not (Test-Path $solverSrc) -or -not (Test-Path $harnessSrc)) {
         }
     }
 }
+}
+
+if (Want 'part') {
+    Set-Step 'part data'
+    Write-Host '=== part data layer (global library / instances / migration) ==='
+    $partMerged = Get-ChildItem (Join-Path $root 'build\moddev\artifacts') -Filter 'neoforge-*-merged.jar' -ErrorAction SilentlyContinue | Select-Object -First 1
+    if (-not $partMerged) {
+        Write-Host '  PART_DATA_CHECK=SKIP (merged jar not built yet; run a build once)'
+    } else {
+        $partParts = New-Object System.Collections.Generic.List[string]
+        $partParts.Add($partMerged.FullName)
+        Get-Content (Join-Path $root 'build\moddev\clientLegacyClasspath.txt') -ErrorAction SilentlyContinue |
+            Where-Object { $_.Trim() -ne '' } | ForEach-Object { $partParts.Add($_.Trim()) }
+        Get-ChildItem (Join-Path $root 'lib') -Filter '*.jar' -ErrorAction SilentlyContinue |
+            ForEach-Object { $partParts.Add($_.FullName) }
+        Get-ChildItem (Join-Path $env:USERPROFILE '.gradle\caches\modules-2\files-2.1\org.joml') -Recurse -Filter '*.jar' -ErrorAction SilentlyContinue |
+            Where-Object { $_.Name -notmatch 'sources|javadoc' } | ForEach-Object { $partParts.Add($_.FullName) }
+        $partAnn = Get-ChildItem (Join-Path $env:USERPROFILE '.gradle\caches\modules-2\files-2.1\org.jetbrains\annotations') -Recurse -Filter 'annotations-*.jar' -ErrorAction SilentlyContinue |
+            Where-Object { $_.Name -notmatch 'sources|javadoc' } | Select-Object -First 1
+        if ($partAnn) { $partParts.Add($partAnn.FullName) }
+        $partCp = (($partParts | Select-Object -Unique) -join ';')
+        $partOut = Join-Path $env:TEMP 'partdata-gate'
+        Remove-Item -Recurse -Force $partOut -ErrorAction SilentlyContinue
+        New-Item -ItemType Directory -Force -Path $partOut | Out-Null
+        $partDir = $srcRoot + '\com\ovo\sablestopnow\part'
+        $partSrc = @(
+            ($partDir + '\InstanceTransform.java'),
+            ($partDir + '\PartDefinition.java'),
+            ($partDir + '\PartFavorite.java'),
+            ($partDir + '\PartDefinitionData.java'),
+            ($partDir + '\PartInstance.java'),
+            ($partDir + '\PartOperation.java'),
+            ($partDir + '\PartInstanceData.java'),
+            ($partDir + '\PartValidation.java'),
+            ($partDir + '\PartMigration.java'),
+            (Join-Path $PSScriptRoot 'PartDataCheck.java')
+        )
+        & javac -encoding UTF-8 -nowarn -cp $partCp -sourcepath $srcRoot -d $partOut @partSrc 2>&1 |
+            Select-Object -First 30 | ForEach-Object { Write-Host ('  ' + $_) }
+        if ($LASTEXITCODE -ne 0) {
+            Write-Host '  PART_DATA_CHECK=FAIL (compile)'
+            $failed.Add('part data harness failed to compile')
+        } else {
+            $partRun = & java -cp ($partOut + ';' + $partCp) PartDataCheck 2>&1
+            $partLine = $partRun | Select-String -Pattern 'PART_DATA_CHECK=' | Select-Object -Last 1
+            $partRun | Select-String -Pattern 'FAIL ' | ForEach-Object { Write-Host ('  ' + $_.Line) }
+            if ($partLine) { Write-Host ('  ' + $partLine.Line) }
+            if (-not $partLine -or $partLine.Line -notmatch 'PART_DATA_CHECK=OK') {
+                $failed.Add('part data layer check failed')
+            }
+        }
+    }
 }
 
 Write-Host '  NURBS_CHECK=SKIP (disabled)'

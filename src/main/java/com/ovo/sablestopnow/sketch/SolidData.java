@@ -31,7 +31,10 @@ import java.util.UUID;
  */
 public class SolidData extends SavedData {
 
+    /** 旧版按维度存储的文件 id，保留只读用于一次性迁移与备份。 */
     public static final String ID = "sablestopnow_solids";
+    /** 全局零件库文件 id（Overworld DataStorage）。 */
+    public static final String GLOBAL_ID = ID + "_global";
 
     private final Map<UUID, Solid> solids = new LinkedHashMap<>();
 
@@ -39,9 +42,18 @@ public class SolidData extends SavedData {
     }
 
     public static SolidData get(final ServerLevel level) {
-        return level.getChunkSource().getDataStorage().computeIfAbsent(
-                new SavedData.Factory<>(SolidData::new, SolidData::load, null),
-                SolidData.ID);
+        return com.ovo.sablestopnow.part.PartStorage.global(level,
+                new SavedData.Factory<>(SolidData::new, SolidData::load, null), GLOBAL_ID);
+    }
+
+    /** 旧数据迁移时按 id 合并：已存在则保留先到者。 */
+    public boolean putIfAbsent(final Solid solid) {
+        if (solid == null || this.solids.containsKey(solid.id())) {
+            return false;
+        }
+        this.solids.put(solid.id(), solid);
+        this.setDirty(true);
+        return true;
     }
 
     public Map<UUID, Solid> all() {
@@ -61,74 +73,25 @@ public class SolidData extends SavedData {
         return removed;
     }
 
-    /** 某个结构上的全部实体（设计树按结构分组）。 */
-    public List<Solid> ofBody(final UUID body) {
+    /** 某个零件定义上的全部实体。 */
+    public List<Solid> ofPart(final UUID partId) {
         final List<Solid> out = new ArrayList<>();
         for (final Solid solid : this.solids.values()) {
-            if (solid.body().equals(body)) {
+            if (solid.body().equals(partId)) {
                 out.add(solid);
             }
         }
         return out;
     }
 
-    /** 同一结构上下一个可用序号（{@code max+1}，不是数量 +1 —— 删了中间的不能撞名）。 */
-    public int nextIndex(final UUID body) {
-        return Solid.nextIndex(this.solids.values(), body);
+    /** 兼容旧调用名；新代码请用 {@link #ofPart(UUID)}。 */
+    public List<Solid> ofBody(final UUID body) {
+        return ofPart(body);
     }
 
-    /**
-     * 对账：**哪些 body 上的实体该清掉了**（纯逻辑，可离线验证）。
-     *
-     * <h2>为什么要把它抽成函数</h2>
-     * {@link #dropOfBody} 的注释里写着警告 ——「一次查不到就删」会在退出世界时
-     * 把玩家的东西删光。但那是**写给调用方看的**，而调用方是每个新加的清理路径。
-     * 把守卫固化在这里，就没有"某条路径忘了记"的可能。
-     *
-     * <h2>⚠ 关键守卫：{@code alive} 为空时返回空</h2>
-     * 容器还没加载好（刚进世界 / 维度刚加载）时，我们看到的"活着的子结构"是**空的**。
-     * 那时若照常对账，就会把**存档里所有实体全删掉** —— 而且是**永久**的。
-     * 所以"一个都没看到"一律当成"还没准备好"，而不是"全都没了"。
-     * 这个方向的不确定性是不对称的：漏清一个只是留个幽灵，
-     * 错清一次是**玩家数据没了**。
-     *
-     * @param referenced 存档里出现过实体的 body id
-     * @param alive      当前真的存在的 body id
-     * @return 该清掉的 body id（可能为空；调用方再拿去 {@link #dropOfBody}）
-     */
-    public static Set<UUID> staleBodies(final Collection<UUID> referenced,
-                                        final Collection<UUID> alive) {
-        if (referenced == null || referenced.isEmpty()) {
-            return Set.of();
-        }
-        if (alive == null || alive.isEmpty()) {
-            // 还没准备好，什么都别动。见上面的"不对称"说明。
-            return Set.of();
-        }
-        final Set<UUID> out = new LinkedHashSet<>();
-        for (final UUID body : referenced) {
-            if (body != null && !alive.contains(body)) {
-                out.add(body);
-            }
-        }
-        return out;
-    }
-
-    /**
-     * 结构消失时清掉它的实体。返回清掉的数量。
-     *
-     * <p>⚠ 调用方必须确认结构<b>真的</b>没了 —— Sable 的 {@code getSubLevel} 返回 null
-     * 也可能只是区块没加载，「一次查不到就删」会在退出世界时把玩家的东西删光。
-     * <b>用 {@link #staleBodies} 来算"该清哪些"，不要自己写这个判断。</b>
-     */
-    public int dropOfBody(final UUID body) {
-        final int before = this.solids.size();
-        this.solids.values().removeIf(solid -> solid.body().equals(body));
-        final int removed = before - this.solids.size();
-        if (removed > 0) {
-            this.setDirty(true);
-        }
-        return removed;
+    /** 同一零件定义上下一个可用序号（{@code max+1}，不是数量 +1）。 */
+    public int nextIndex(final UUID partId) {
+        return Solid.nextIndex(this.solids.values(), partId);
     }
 
     /**

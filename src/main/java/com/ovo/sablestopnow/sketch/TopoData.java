@@ -30,7 +30,10 @@ import java.util.UUID;
  */
 public class TopoData extends SavedData {
 
+    /** 旧版按维度存储的文件 id，保留只读用于一次性迁移与备份。 */
     public static final String ID = "sablestopnow_topology";
+    /** 全局零件库文件 id（Overworld DataStorage）。 */
+    public static final String GLOBAL_ID = ID + "_global";
 
     private final Map<UUID, TopoRef> refs = new LinkedHashMap<>();
     private final Map<UUID, List<UUID>> filletEdges = new LinkedHashMap<>();
@@ -39,8 +42,18 @@ public class TopoData extends SavedData {
     }
 
     public static TopoData get(final ServerLevel level) {
-        return level.getChunkSource().getDataStorage().computeIfAbsent(
-                new SavedData.Factory<>(TopoData::new, TopoData::load, null), TopoData.ID);
+        return com.ovo.sablestopnow.part.PartStorage.global(level,
+                new SavedData.Factory<>(TopoData::new, TopoData::load, null), GLOBAL_ID);
+    }
+
+    /** 旧数据迁移时按 id 合并：已存在则保留先到者。 */
+    public boolean putIfAbsent(final TopoRef ref) {
+        if (ref == null || ref.id() == null || this.refs.containsKey(ref.id())) {
+            return false;
+        }
+        this.refs.put(ref.id(), ref);
+        this.setDirty(true);
+        return true;
     }
 
     public Map<UUID, TopoRef> refs() {
@@ -62,6 +75,17 @@ public class TopoData extends SavedData {
 
     public TopoRef byId(final UUID id) {
         return id == null ? null : this.refs.get(id);
+    }
+
+    /** 旧数据迁移：只在没有绑定时补写。 */
+    public void bindFilletIfAbsent(final UUID filletId, final List<UUID> edgeIds) {
+        if (filletId == null || edgeIds == null || edgeIds.isEmpty()) {
+            return;
+        }
+        if (this.filletEdges.containsKey(filletId)) {
+            return;
+        }
+        bindFillet(filletId, edgeIds);
     }
 
     /** 绑定"圆角 → 棱引用" ✓ */

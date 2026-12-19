@@ -21,7 +21,7 @@ import java.util.UUID;
  * <b>限速走一小步 + 每个物理子步清零速度</b>。这样拖动是「缓慢移动」而不是瞬移，
  * 不会把整段位移一次性灌成动量（那正是之前把结构甩飞的原因）。
  *
- * <p>拖动期间持续登记 {@link MateRegistry#markMateMoved}：超速锁的豁免期跟着搬运续上，
+ * <p>拖动期间持续登记 {@link KinematicMoveTracker#markMoved}：超速锁的豁免期跟着搬运续上，
  * 免得拉得快一点就被限速逻辑打断。
  *
  * <p>几何上只做平移（保持当前朝向）：SolidWorks 里拖动一个零件也是平移为主，
@@ -105,7 +105,25 @@ public final class ModelMoveService {
         WAS_LOCKED.clear();
     }
 
-    /** 物理子步里推进搬运（由 {@link MateRegistry#physicsTick} 调用）。 */
+    /** 物理子步入口（直接挂到 Sable 物理子步，不依赖旧配合）。 */
+    public static void physicsTick(final dev.ryanhcode.sable.sublevel.system.SubLevelPhysicsSystem physicsSystem,
+                                   final double timeStep) {
+        if (physicsSystem == null || MOVES.isEmpty()) {
+            return;
+        }
+        final ServerLevel level = physicsSystem.getLevel();
+        if (level == null) {
+            return;
+        }
+        final ServerSubLevelContainer container =
+                dev.ryanhcode.sable.api.sublevel.SubLevelContainer.getContainer(level);
+        if (container == null || container.physicsSystem() != physicsSystem) {
+            return;
+        }
+        tick(container, level, timeStep);
+    }
+
+    /** 物理子步里推进搬运（可直接调用；旧配合的 physicsTick 也仍会调用这个入口）。 */
     public static void tick(final ServerSubLevelContainer container, final ServerLevel level, final double timeStep) {
         if (MOVES.isEmpty()) {
             return;
@@ -142,7 +160,7 @@ public final class ModelMoveService {
             final Vector3d next = new Vector3d(move.target).sub(pos).normalize().mul(step).add(pos);
             handle.teleport(next, rot);
             resetVelocity(container, sub);
-            MateRegistry.markMateMoved(level, entry.getKey());
+            KinematicMoveTracker.markMoved(level, entry.getKey());
         }
     }
 

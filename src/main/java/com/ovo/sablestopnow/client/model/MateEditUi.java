@@ -112,7 +112,7 @@ public final class MateEditUi {
             FLIP.set(false);
             return;
         }
-        final List<MateRef> picked = ModelMode.picked();
+        final List<MateRef> picked = MateTargeting.toMateRefs(ModelMode.picked());
         if (picked.size() < 2) {
             return;
         }
@@ -312,7 +312,7 @@ public final class MateEditUi {
         if (mate != null && !out.contains(mate.type())) {
             out.add(mate.type());
         }
-        final List<MateRef> picked = ModelMode.picked();
+        final List<MateRef> picked = MateTargeting.toMateRefs(ModelMode.picked());
         final MateRef a = mate != null ? mate.a() : (picked.size() > 0 ? picked.get(0) : null);
         final MateRef b = mate != null ? mate.b() : (picked.size() > 1 ? picked.get(1) : null);
         for (final MateType type : MateType.values()) {

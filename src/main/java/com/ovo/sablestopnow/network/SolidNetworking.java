@@ -93,21 +93,22 @@ public final class SolidNetworking {
                         "[solid-reject] existing-mismatch body/sketch changed");
                 return;
             }
-            // 引用的草图必须存在，且与本实体属于同一个结构。
-            // ⚠ 基准面/触发点**没有真草图**（用 body+index 派生的占位 id）⇒ 跳过这一检查，
-            //   否则它们会被这里**静默拒绝**（表现："点了完成，树里没出现、也没任何提示"）。
-            if (!(solid.shape() instanceof com.ovo.sablestopnow.sketch.Solid.Shape.Plane
-                    || solid.shape() instanceof com.ovo.sablestopnow.sketch.Solid.Shape.TriggerPoint
-                    || solid.shape() instanceof com.ovo.sablestopnow.sketch.Solid.Shape.Text)) {
-                final Sketch sketch = SketchData.get(level).all().get(solid.sketchId());
-                if (sketch == null || !sketch.body().equals(solid.body())) {
-                    com.ovo.sablestopnow.SablestopNow.LOGGER.warn(
-                            "[solid-reject] missing sketch id={}",
-                            solid.sketchId().toString().substring(0, 8));
-                    return;
-                }
+            // 新数据禁止跨零件定义引用：草图与所有特征引用必须属于同一个 owner。
+            // ⚠ 基准面/触发点/文字没有真草图（用占位 id），PartValidation 已跳过草图存在性检查。
+            final com.ovo.sablestopnow.sketch.SketchData sketchData =
+                    com.ovo.sablestopnow.sketch.SketchData.get(level);
+            final String validation = com.ovo.sablestopnow.part.PartValidation.validateSolid(
+                    solid, data.all(), sketchData.all());
+            if (validation != null) {
+                com.ovo.sablestopnow.SablestopNow.LOGGER.warn(
+                        "[solid-reject] owner/ref invalid id={} reason={}",
+                        solid.id().toString().substring(0, 8), validation);
+                return;
             }
             data.put(solid);
+            com.ovo.sablestopnow.part.PartCompat.ensureOwner(level, solid.body());
+            com.ovo.sablestopnow.part.PartNetworking.broadcastDefinitions(level);
+            com.ovo.sablestopnow.part.PartNetworking.broadcastInstances(level);
               com.ovo.sablestopnow.SablestopNow.LOGGER.info(
                       "[srv] save ACCEPTED id={} total={}",
                       solid.id().toString().substring(0, 8), data.all().size());
@@ -133,7 +134,8 @@ public final class SolidNetworking {
             //   它们的新建/编辑/删除只需广播渲染数据。以前每建一个克隆都会
             //   把整个结构的碰撞、质量、凸分解全部重跑一遍 ⇒ 实例实测卡好几秒。
             if (needsCollisionRebuild(existing, solid)) {
-                com.ovo.sablestopnow.server.SolidCollisionService.markDirty(level, solid.body());
+                com.ovo.sablestopnow.part.PartInvalidation.markDirtyBodiesOfPart(
+                        level.getServer(), solid.body());
             }
         }
 
@@ -180,7 +182,8 @@ public final class SolidNetworking {
             if (data.remove(this.solidId)) {
                 broadcast(level);
                 if (body != null && (existing == null || !isDerivedOnly(existing))) {
-                    com.ovo.sablestopnow.server.SolidCollisionService.markDirty(level, body);
+                    com.ovo.sablestopnow.part.PartInvalidation.markDirtyBodiesOfPart(
+                            level.getServer(), body);
                 }
             }
         }
@@ -271,16 +274,30 @@ public final class SolidNetworking {
         VeilPacketManager.server().sendPacket(new RemoveSolidPayload(solidId));
     }
 
-    private static SyncSolidsPayload snapshot(final ServerLevel level) {
-        return new SyncSolidsPayload(level.dimension().location(),
+    private static SyncSolidsPayload snapshot(final ServerLevel level, final ResourceLocation dimension) {
+        return new SyncSolidsPayload(dimension,
                 SolidData.get(level).save(new CompoundTag(), level.registryAccess()));
     }
 
-    /** 把某个维度的实体广播给该维度的所有人。 */
+    private static SyncSolidsPayload snapshot(final ServerLevel level) {
+        return snapshot(level, level.dimension().location());
+    }
+
+    /** 实体已改为全局零件库：按每个玩家当前所在维度发送同一份全量。 */
     public static void broadcast(final ServerLevel level) {
-        final SyncSolidsPayload payload = snapshot(level);
-        for (final ServerPlayer player : level.players()) {
-            VeilPacketManager.player(player).sendPacket(payload);
+        final var server = level.getServer();
+        if (server == null) {
+            final SyncSolidsPayload payload = snapshot(level);
+            for (final ServerPlayer player : level.players()) {
+                VeilPacketManager.player(player).sendPacket(payload);
+            }
+            return;
+        }
+        for (final ServerLevel target : server.getAllLevels()) {
+            final SyncSolidsPayload payload = snapshot(level, target.dimension().location());
+            for (final ServerPlayer player : target.players()) {
+                VeilPacketManager.player(player).sendPacket(payload);
+            }
         }
     }
 

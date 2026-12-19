@@ -12,6 +12,9 @@ import com.ovo.sablestopnow.client.model.BoxPick;
 import com.ovo.sablestopnow.client.model.FeatureHover;
 import com.ovo.sablestopnow.client.model.ModelMode;
 import com.ovo.sablestopnow.client.model.TriggerClient;
+import com.ovo.sablestopnow.client.part.ClientPartInstances;
+import com.ovo.sablestopnow.part.PartClientState;
+import com.ovo.sablestopnow.part.PartInstance;
 import com.ovo.sablestopnow.sketch.Solid;
 import com.ovo.sablestopnow.sketch.SolidClientState;
 import com.ovo.sablestopnow.sketch.SolidMesh;
@@ -56,12 +59,17 @@ import java.util.UUID;
 public final class AnimClient {
 
     /** 屏幕轨迹采样数（按下右键时一次性算好）。 */
-    private record Active(UUID id, int component, Vector3d local, double distance) {
+    private record Active(UUID instanceId, UUID partId, UUID id, int component,
+                          Vector3d local, double distance) {
     }
 
     @Nullable
     private static Active active;
     private static boolean dragging;
+    @Nullable
+    private static UUID dragInstanceId;
+    @Nullable
+    private static UUID dragPartId;
     @Nullable
     private static UUID dragId;
     private static int dragComponent = -1;
@@ -96,6 +104,11 @@ public final class AnimClient {
         return active == null ? null : active.id();
     }
 
+    @Nullable
+    public static UUID activeInstanceId() {
+        return active == null ? null : active.instanceId();
+    }
+
     public static int activeComponent() {
         return active == null ? -1 : active.component();
     }
@@ -108,6 +121,16 @@ public final class AnimClient {
     @Nullable
     public static UUID dragId() {
         return dragId;
+    }
+
+    @Nullable
+    public static UUID dragInstanceId() {
+        return dragInstanceId;
+    }
+
+    @Nullable
+    public static UUID dragPartId() {
+        return dragPartId;
     }
 
     /** 拖拽抓取点所在分量（渲染轨迹时要用复合矩阵）。 */
@@ -146,85 +169,95 @@ public final class AnimClient {
 
     @Nullable
     private static Active findActive(final Minecraft mc, final LocalPlayer player, final Level level) {
-        final List<Animation> animations = AnimationClientState.current();
-        if (animations.isEmpty()) {
-            return null;
-        }
         final Vec3 eye = player.getEyePosition(1.0f);
         final Vec3 look = player.getLookAngle();
         final double reach = player.blockInteractionRange();
-        // 从树的**最下面**一个开始找（Q6：最靠下的可手动输入动画优先）
-        for (int i = animations.size() - 1; i >= 0; i--) {
-            final Animation animation = animations.get(i);
-            if (!animation.valid() || animation.input() != AnimationInput.MANUAL
-                    || animation.groups().isEmpty()) {
+        final var container = dev.ryanhcode.sable.api.sublevel.SubLevelContainer.getContainer(level);
+        if (!(container instanceof final dev.ryanhcode.sable.api.sublevel.ClientSubLevelContainer c)) {
+            return null;
+        }
+        for (final ClientSubLevel sub : c.getAllSubLevels()) {
+            if (sub.isRemoved() || sub.renderPose() == null) {
                 continue;
             }
-            final List<Solid.Placed> placed = SolidClientState.placedOfBody(level, animation.body());
-            if (placed.isEmpty()) {
-                continue;
-            }
-            final ModelGroups.Body groups = ModelGroups.cached(placed);
-            final int[] match = groups.match(animation.groups());
-            boolean any = false;
-            boolean missing = false;
-            for (final int c : match) {
-                if (c < 0) {
-                    missing = true;
-                } else {
-                    any = true;
-                }
-            }
-            if (missing || !any) {
-                continue;
-            }
-            final ClientSubLevel sub = BoxPick.sub(level, animation.body());
-            if (sub == null || sub.renderPose() == null) {
-                continue;
-            }
-            final Pose3dc pose = sub.renderPose();
-            final Vec3 eyePlot = pose.transformPositionInverse(eye);
-            final Vec3 dirPlot = pose.transformNormalInverse(look).normalize();
-            Active best = null;
-            // 每个分量用**复合矩阵**做命中：B 被上下两个动画同时影响时，
-            // 只按当前动画的 M⁻¹ 会把射线投到旧位置。
-            for (final int c : match) {
-                if (c < 0 || c >= groups.componentCount()) {
+            for (final PartInstance instance
+                    : ClientPartInstances.renderableOfBody(level, sub.getUniqueId())) {
+                final List<Animation> animations = AnimationClientState.ofPart(instance.partId());
+                if (animations.isEmpty()) {
                     continue;
                 }
-                final Matrix4d cm = AnimationRenderSource.componentMatrix(
-                        animation.body(), c, null, 0.0);
-                if (cm == null) {
+                final List<Solid.Placed> placed =
+                        SolidClientState.placedOfPart(level, instance.partId());
+                if (placed.isEmpty()) {
                     continue;
                 }
-                final Matrix4d inv = AnimationMath.isIdentity(cm, 1.0e-9)
-                        ? new Matrix4d() : new Matrix4d(cm).invert();
-                final Vector3d localEye = inv.transformPosition(
-                        new Vector3d(eyePlot.x, eyePlot.y, eyePlot.z));
-                final Vector3d localDir = inv.transformDirection(
-                        new Vector3d(dirPlot.x, dirPlot.y, dirPlot.z)).normalize();
-                if (!rayAabb(localEye, localDir, groups.components().get(c).bbox(), reach)) {
-                    continue;
-                }
-                final boolean[] allowed = new boolean[groups.componentCount()];
-                allowed[c] = true;
-                for (final Solid.Placed p : placed) {
-                    final Active hit = testPlaced(animation.id(), p, groups, allowed,
-                            localEye, localDir, reach);
-                    if (hit != null && (best == null || hit.distance() < best.distance())) {
-                        best = hit;
+                final ModelGroups.Body groups = ModelGroups.cached(placed);
+                final Pose3dc pose = ClientPartInstances.pose(sub.renderPose(), instance);
+                final Vec3 eyePlot = pose.transformPositionInverse(eye);
+                final Vec3 dirPlot = pose.transformNormalInverse(look).normalize();
+                // 从树的最下面一个开始找（最靠下的可手动输入动画优先）
+                for (int i = animations.size() - 1; i >= 0; i--) {
+                    final Animation animation = animations.get(i);
+                    if (!animation.valid() || animation.input() != AnimationInput.MANUAL
+                            || animation.groups().isEmpty()) {
+                        continue;
+                    }
+                    final int[] match = groups.match(animation.groups());
+                    boolean any = false;
+                    boolean missing = false;
+                    for (final int cc : match) {
+                        if (cc < 0) {
+                            missing = true;
+                        } else {
+                            any = true;
+                        }
+                    }
+                    if (missing || !any) {
+                        continue;
+                    }
+                    Active best = null;
+                    for (final int component : match) {
+                        if (component < 0 || component >= groups.componentCount()) {
+                            continue;
+                        }
+                        final Matrix4d cm = AnimationRenderSource.componentMatrix(
+                                instance.id(), instance.partId(), component, null, 0.0);
+                        if (cm == null) {
+                            continue;
+                        }
+                        final Matrix4d inv = AnimationMath.isIdentity(cm, 1.0e-9)
+                                ? new Matrix4d() : new Matrix4d(cm).invert();
+                        final Vector3d localEye = inv.transformPosition(
+                                new Vector3d(eyePlot.x, eyePlot.y, eyePlot.z));
+                        final Vector3d localDir = inv.transformDirection(
+                                new Vector3d(dirPlot.x, dirPlot.y, dirPlot.z)).normalize();
+                        if (!rayAabb(localEye, localDir,
+                                groups.components().get(component).bbox(), reach)) {
+                            continue;
+                        }
+                        final boolean[] allowed = new boolean[groups.componentCount()];
+                        allowed[component] = true;
+                        for (final Solid.Placed p : placed) {
+                            final Active hit = testPlaced(instance, animation.id(), p, groups,
+                                    allowed, localEye, localDir, reach);
+                            if (hit != null
+                                    && (best == null || hit.distance() < best.distance())) {
+                                best = hit;
+                            }
+                        }
+                    }
+                    if (best != null) {
+                        return best;
                     }
                 }
-            }
-            if (best != null) {
-                return best;
             }
         }
         return null;
     }
 
     @Nullable
-    private static Active testPlaced(final UUID animationId, final Solid.Placed placed,
+    private static Active testPlaced(final PartInstance instance, final UUID animationId,
+                                     final Solid.Placed placed,
                                      final ModelGroups.Body groups, final boolean[] allowed,
                                      final Vector3d eye, final Vector3d dir, final double maxT) {
         final SolidMesh.Mesh mesh = placed.mesh();
@@ -265,7 +298,9 @@ public final class AnimClient {
             i += quad ? 6 : 3;
             face++;
         }
-        return bestPoint == null ? null : new Active(animationId, bestComp, bestPoint, best);
+        return bestPoint == null ? null
+                : new Active(instance.id(), instance.partId(), animationId,
+                        bestComp, bestPoint, best);
     }
 
     // ================================================================
@@ -295,15 +330,18 @@ public final class AnimClient {
             }
             return switch (animation.mode()) {
                 case PULSE -> {
-                    AnimationNetworking.sendAction(animation.id(), AnimationNetworking.ACT_PULSE, 0);
+                    AnimationNetworking.sendAction(current.instanceId(), animation.id(),
+                            AnimationNetworking.ACT_PULSE, 0);
                     yield true;
                 }
                 case TOGGLE -> {
-                    AnimationNetworking.sendAction(animation.id(), AnimationNetworking.ACT_TOGGLE, 0);
+                    AnimationNetworking.sendAction(current.instanceId(), animation.id(),
+                            AnimationNetworking.ACT_TOGGLE, 0);
                     yield true;
                 }
                 case ANALOG -> {
-                    startDrag(animation.id(), current.component(), current.local());
+                    startDrag(current.instanceId(), current.partId(), animation.id(),
+                            current.component(), current.local());
                     yield true;
                 }
                 // CC 任意模式只接受外设 setPose，右键不参与。
@@ -317,12 +355,15 @@ public final class AnimClient {
         return false;
     }
 
-    private static void startDrag(final UUID id, final int component, final Vector3d local) {
+    private static void startDrag(final UUID instanceId, final UUID partId, final UUID id,
+                                  final int component, final Vector3d local) {
         dragging = true;
+        dragInstanceId = instanceId;
+        dragPartId = partId;
         dragId = id;
         dragComponent = component;
         dragGrab = new Vector3d(local);
-        dragT = AnimationMath.clamp01(AnimationClientState.t(id));
+        dragT = AnimationMath.clamp01(AnimationClientState.t(instanceId, id));
         lastAnalogSent = 0L;
         // 拖拽必须用**真实屏幕光标**：Minecraft 抓住鼠标时 xpos/ypos 被锁在
         // 窗口中心，屏幕轨迹映射会永远不动。释放光标后游戏继续跑，右键仍由
@@ -331,7 +372,7 @@ public final class AnimClient {
         if (mc.mouseHandler != null) {
             mc.mouseHandler.releaseMouse();
         }
-        buildDragTrajectory(mc, id, local);
+        buildDragTrajectory(mc, instanceId, id, local);
         com.ovo.sablestopnow.SablestopNow.LOGGER.info(
                 "[anim-drag] start id={} t={} samples={}",
                 id.toString().substring(0, 8), String.format(java.util.Locale.ROOT, "%.3f", dragT),
@@ -339,12 +380,15 @@ public final class AnimClient {
     }
 
     private static void endDrag() {
-        if (dragging && dragId != null) {
-            AnimationNetworking.sendAction(dragId, AnimationNetworking.ACT_ANALOG, dragT);
-            AnimationClientState.previewT(dragId, dragT);
+        if (dragging && dragId != null && dragInstanceId != null) {
+            AnimationNetworking.sendAction(dragInstanceId, dragId,
+                    AnimationNetworking.ACT_ANALOG, dragT);
+            AnimationClientState.previewT(dragInstanceId, dragId, dragT);
         }
         dragging = false;
         dragId = null;
+        dragInstanceId = null;
+        dragPartId = null;
         dragComponent = -1;
         dragGrab = null;
         dragView = null;
@@ -363,8 +407,8 @@ public final class AnimClient {
      * 这样鼠标画圈，抓取点就沿白线画圈；映射参考的是**按下右键那一帧的相机**，
      * 后续 WASD 怎么转视角都不影响已经建立的屏幕轨迹。
      */
-    private static void buildDragTrajectory(final Minecraft mc, final UUID id,
-                                            final Vector3d grab) {
+    private static void buildDragTrajectory(final Minecraft mc, final UUID instanceId,
+                                            final UUID id, final Vector3d grab) {
         dragView = null;
         dragProj = null;
         dragScreenX = new double[0];
@@ -375,11 +419,16 @@ public final class AnimClient {
         if (level == null || animation == null) {
             return;
         }
-        final ClientSubLevel sub = BoxPick.sub(level, animation.body());
+        final PartInstance instance = PartClientState.instance(
+                level.dimension().location(), instanceId);
+        if (instance == null) {
+            return;
+        }
+        final ClientSubLevel sub = BoxPick.sub(level, instance.bodyId());
         if (sub == null || sub.renderPose() == null) {
             return;
         }
-        final Pose3dc pose = sub.renderPose();
+        final Pose3dc pose = ClientPartInstances.pose(sub.renderPose(), instance);
         final Camera camera = mc.gameRenderer.getMainCamera();
         final Quaternionf rot = camera.rotation().conjugate(new Quaternionf());
         final Vec3 cp = camera.getPosition();
@@ -462,11 +511,15 @@ public final class AnimClient {
             return;
         }
         updateDragFromCursor(mc);
-        AnimationClientState.previewT(dragId, dragT);
+        if (dragInstanceId == null) {
+            return;
+        }
+        AnimationClientState.previewT(dragInstanceId, dragId, dragT);
         final long now = mc.level == null ? 0L : mc.level.getGameTime();
         if (now - lastAnalogSent >= 2L) {
             lastAnalogSent = now;
-            AnimationNetworking.sendAction(dragId, AnimationNetworking.ACT_ANALOG, dragT);
+            AnimationNetworking.sendAction(dragInstanceId, dragId,
+                    AnimationNetworking.ACT_ANALOG, dragT);
         }
         // WASD 改义为旋转视角；玩家移动由 MovementInputUpdateEvent 冻结
         final int yawDir = (mc.options.keyRight.isDown() ? 1 : 0) - (mc.options.keyLeft.isDown() ? 1 : 0);
@@ -511,7 +564,7 @@ public final class AnimClient {
         if (current == null && !dragging) {
             return;
         }
-        final UUID id = dragging ? dragId : current.id();
+        final UUID id = dragging ? dragId : (current == null ? null : current.id());
         final Animation animation = id == null ? null : AnimationClientState.byId(id);
         if (animation == null) {
             return;

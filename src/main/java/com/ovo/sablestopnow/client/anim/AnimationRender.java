@@ -26,20 +26,29 @@ public final class AnimationRender {
     /** 渲染器向动画系统要矩阵的接口。 */
     public interface Source {
         /**
-         * 某个 `Placed` 的第 {@code faceIndex} 个**渲染面**的矩阵。
-         *
-         * <p>面序号的语义与 {@code SolidUv.applyTiled/applyForRender} 一致：
-         * 每个四边形/三角形算一个面，序号从 0 连续递增。
+         * 某个实例的 `Placed` 第 {@code faceIndex} 个渲染面的矩阵（定义局部空间）。
+         * {@code instanceId == null} 兼容旧的无实例调用，返回 null。
          */
         @Nullable
-        Matrix4d forFace(Solid.Placed placed, int faceIndex);
+        default Matrix4d forFace(@Nullable java.util.UUID instanceId, Solid.Placed placed, int faceIndex) {
+            return null;
+        }
 
-        /**
-         * 某个 `Placed` 上**某个局部点**所在的矩阵（线框、CTM 边框、调试盒用）。
-         * 同一条线/同一个 strip 的多个点应当拿到同一个矩阵。
-         */
         @Nullable
-        Matrix4d forPoint(Solid.Placed placed, double x, double y, double z);
+        default Matrix4d forFace(Solid.Placed placed, int faceIndex) {
+            return forFace(null, placed, faceIndex);
+        }
+
+        @Nullable
+        default Matrix4d forPoint(@Nullable java.util.UUID instanceId, Solid.Placed placed,
+                                  double x, double y, double z) {
+            return null;
+        }
+
+        @Nullable
+        default Matrix4d forPoint(Solid.Placed placed, double x, double y, double z) {
+            return forPoint(null, placed, x, y, z);
+        }
 
         /** 每帧开始（渲染器在 {@code RenderLevelStageEvent} 里调一次）。 */
         default void beginFrame() {
@@ -73,27 +82,46 @@ public final class AnimationRender {
     }
 
     @Nullable
-    public static Matrix4d forFace(final Solid.Placed placed, final int faceIndex) {
+    public static Matrix4d forFace(@Nullable final java.util.UUID instanceId,
+                                   final Solid.Placed placed, final int faceIndex) {
         final Source s = source;
         if (s == null || placed == null || placed.solid() == null) {
             return null;
         }
-        return s.forFace(placed, faceIndex);
+        return s.forFace(instanceId, placed, faceIndex);
     }
 
     @Nullable
-    public static Matrix4d forPoint(final Solid.Placed placed,
+    public static Matrix4d forFace(final Solid.Placed placed, final int faceIndex) {
+        return forFace(null, placed, faceIndex);
+    }
+
+    @Nullable
+    public static Matrix4d forPoint(@Nullable final java.util.UUID instanceId,
+                                    final Solid.Placed placed,
                                     final double x, final double y, final double z) {
         final Source s = source;
         if (s == null || placed == null || placed.solid() == null) {
             return null;
         }
-        return s.forPoint(placed, x, y, z);
+        return s.forPoint(instanceId, placed, x, y, z);
+    }
+
+    @Nullable
+    public static Matrix4d forPoint(final Solid.Placed placed,
+                                    final double x, final double y, final double z) {
+        return forPoint(null, placed, x, y, z);
     }
 
     @Nullable
     public static Matrix4d forPoint(final Solid.Placed placed, final Vector3d p) {
         return p == null ? null : forPoint(placed, p.x, p.y, p.z);
+    }
+
+    @Nullable
+    public static Matrix4d forPoint(@Nullable final java.util.UUID instanceId,
+                                    final Solid.Placed placed, final Vector3d p) {
+        return p == null ? null : forPoint(instanceId, placed, p.x, p.y, p.z);
     }
 
     /** 点变换；{@code m == null} 时返回原点的副本。 */

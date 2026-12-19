@@ -11,9 +11,15 @@ import com.ovo.sablestopnow.physics.SablePhysicsExt;
 import com.ovo.sablestopnow.physics.SolidMassComposition;
 import com.ovo.sablestopnow.scale.ScaledMass;
 import com.ovo.sablestopnow.sketch.SolidMesh;
+import com.ovo.sablestopnow.part.CollisionKey;
+import com.ovo.sablestopnow.part.InstanceTransform;
+import com.ovo.sablestopnow.part.PartInstance;
 import dev.ryanhcode.sable.physics.impl.rapier.Rapier3D;
 import dev.ryanhcode.sable.sublevel.ServerSubLevel;
 import net.minecraft.server.level.ServerLevel;
+import org.joml.Matrix3d;
+import org.joml.Matrix4d;
+import org.joml.Quaterniond;
 import org.joml.Vector3d;
 import org.joml.Vector3dc;
 
@@ -132,8 +138,8 @@ public final class VoxelCollisionService {
                 blocks, MAX_BLOCKS, boxes, MAX_TOTAL_BOXES);
     }
 
-    /** 每个实体当前挂着的装置，用于重建时先拆掉（不拆就会泄漏 + 旧碰撞残留）。 */
-    private static final Map<UUID, Attached> BY_SOLID = new HashMap<>();
+    /** 每个实例特征当前挂着的装置（复合键 instance+feature），用于重建时先拆掉。 */
+    private static final Map<CollisionKey, Attached> BY_SOLID = new HashMap<>();
 
     /**
      * 曲面实体当前挂着的**凸包碰撞体**句柄（自建原生库提供的能力）。
@@ -142,7 +148,7 @@ public final class VoxelCollisionService {
      * 每次重建都会新增一个 ✗ → 不拆就会**每次重建漏一个碰撞体** ✓
      * （表现为：编辑几次之后碰撞体越堆越多、开始抖、最后乱飞 ✗）
      */
-    private static final Map<UUID, long[]> CONVEX_BY_SOLID = new HashMap<>();
+    private static final Map<CollisionKey, long[]> CONVEX_BY_SOLID = new HashMap<>();
     // Per-body mass parts contributed by our solids (body UUID -> solid UUID -> part).
     // Sable's mass tracker only counts BLOCKS, so our solids contributed ZERO mass:
     // measured total mass of a phi12 cylinder + sphere structure was 0.5000 (one block).
@@ -152,7 +158,7 @@ public final class VoxelCollisionService {
     // Watching the structure body's Y each second tells us WHICH mechanism:
     //   smooth descent -> it is not colliding (falls through the world)
     //   sudden jump    -> the joint/mass is dragging it
-    private static final Map<UUID, int[]> A_BODIES = new HashMap<>();
+    private static final Map<CollisionKey, int[]> A_BODIES = new HashMap<>();
 
     /** Called from the server tick: log the Y of every strategy-A pair so we can see it move. */
     public static void logABodies(final net.minecraft.server.level.ServerLevel level) {
@@ -163,25 +169,25 @@ public final class VoxelCollisionService {
         if (scene == 0L) {
             return;
         }
-        for (final Map.Entry<UUID, int[]> e : A_BODIES.entrySet()) {
+        for (final Map.Entry<CollisionKey, int[]> e : A_BODIES.entrySet()) {
             final double[] st = SablePhysicsExt.bodyState(scene, e.getValue()[0]);
             final double[] so = SablePhysicsExt.bodyState(scene, e.getValue()[1]);
             if (st != null && st.length >= 11 && so != null && so.length >= 11) {
                 SablestopNow.LOGGER.warn("[sablestopnow][watch] solid={} structY={} structVY={}"
                                 + " solidY={} solidVY={} sep={}",
-                        e.getKey().toString().substring(0, 8),
+                        e.getKey().featureId().toString().substring(0, 8),
                         fmt(st[2]), fmt(st[5]), fmt(so[2]), fmt(so[5]),
                         fmt(Math.abs(st[2] - so[2])));
             }
         }
     }
-    private static final Map<Integer, Map<UUID, SolidMassComposition.Part>>
+    private static final Map<Integer, Map<CollisionKey, SolidMassComposition.Part>>
             PARTS_BY_BODY = new HashMap<>();
 
     /** Mass parts contributed by every solid attached to this body (for mass composition). */
     public static java.util.List<SolidMassComposition.Part> partsForBody(
             final int mountId) {
-        final Map<UUID, SolidMassComposition.Part> m =
+        final Map<CollisionKey, SolidMassComposition.Part> m =
                 PARTS_BY_BODY.get(mountId);
         return m == null ? java.util.List.of() : new java.util.ArrayList<>(m.values());
     }
@@ -318,13 +324,14 @@ public final class VoxelCollisionService {
      *
      * @return 盒子数（喂进去的子盒总数）；实体不可用时返回 0
      */
-    public static int rebuild(final ServerLevel level, final UUID body, final ServerSubLevel sub,
-                              final Solid solid, final Sketch sketch) {
-        if (level == null || sub == null || solid == null || sketch == null) {
+    public static int rebuild(final ServerLevel level, final UUID body, final PartInstance instance,
+                              final ServerSubLevel sub, final Solid solid, final Sketch sketch) {
+        if (level == null || sub == null || solid == null || sketch == null || instance == null) {
             return 0;
         }
+        final CollisionKey key = new CollisionKey(body, instance.id(), solid.id());
         // 先拆旧的：不拆会泄漏（每次重建都新增装置与形状下标）+ 旧碰撞残留
-        remove(level, solid.id());
+        remove(level, key);
 
         final SolidMesh.Mesh mesh = solid.mesh(sketch);
         if (mesh.isEmpty()) {
@@ -333,7 +340,8 @@ public final class VoxelCollisionService {
 
         // ★ 凸包路：不再体素化 ✓（体素路完整保留在下面，改 USE_CONVEX 即可切回）
         if (USE_CONVEX) {
-            return attachConvex(level, sub, solid, sketch, mesh);
+            return attachConvex(level, sub, solid, sketch, mesh, key,
+                    instance.transform());
         }
 
         final long t0 = System.nanoTime();
@@ -447,10 +455,10 @@ public final class VoxelCollisionService {
         final Map<Long, int[]> sections = SolidCollision.packSections(localBlocks,
                 shape -> next[0] < indices.size() ? indices.get(next[0]++) : -1);
         for (final Map.Entry<Long, int[]> e : sections.entrySet()) {
-            final long key = e.getKey();
-            final int sx = (int) ((key >> 42) & 0x1FFFFF);
-            final int sy = (int) ((key >> 21) & 0x1FFFFF);
-            final int sz = (int) (key & 0x1FFFFF);
+            final long sectionKey = e.getKey();
+            final int sx = (int) ((sectionKey >> 42) & 0x1FFFFF);
+            final int sy = (int) ((sectionKey >> 21) & 0x1FFFFF);
+            final int sz = (int) (sectionKey & 0x1FFFFF);
             // 段坐标是 21 位补码打包的，取回时要还原符号
             Rapier3DAccessor.sablestopnow$addKinematicContraptionChunkSection(scene, id,
                     sign(sx), sign(sy), sign(sz), e.getValue());
@@ -476,7 +484,7 @@ public final class VoxelCollisionService {
                 new double[]{0.0, 0.0, 0.0, 0.0, 0.0, 0.0});
         Rapier3DAccessor.sablestopnow$setLocalBounds(scene, id, 0, 0, 0, maxX, maxY, maxZ);
 
-        BY_SOLID.put(solid.id(), new Attached(id, indices));
+        BY_SOLID.put(key, new Attached(id, indices));
         PhysicsDiag.rebuild("体素路", localBlocks.size(), boxCount, indices.size(),
                 (System.nanoTime() - t0) / 1_000_000L);
         SablestopNow.LOGGER.info("[sablestopnow] 体素碰撞: solid={} 方块格={} 子盒={} 装置={} 体积={}",
@@ -527,12 +535,20 @@ public final class VoxelCollisionService {
      */
     private static int attachConvex(final ServerLevel level, final ServerSubLevel sub,
                                     final Solid solid, final Sketch sketch,
-                                    final SolidMesh.Mesh mesh) {
+                                    final SolidMesh.Mesh mesh, final CollisionKey key,
+                                    final InstanceTransform xf) {
         final long scene = Rapier3D.getSceneHandle(level);
         if (scene == 0L) {
             return 0;
         }
         final int mountId = Rapier3D.getID(sub);
+        // 实例变换把定义局部几何变到 body plot 局部；后续仍按原逻辑减质心。
+        final Matrix4d xfMatrix = (xf == null || xf.isIdentity())
+                ? new Matrix4d() : xf.matrix();
+        final List<Vector3d> bodyLocalPositions = new ArrayList<>(mesh.vertices().size());
+        for (final SolidMesh.Vertex v : mesh.vertices()) {
+            bodyLocalPositions.add(xfMatrix.transformPosition(v.position(), new Vector3d()));
+        }
 
         final var tracker = sub.getMassTracker();
         final org.joml.Vector3dc com = tracker == null ? null : tracker.getCenterOfMass();
@@ -558,8 +574,7 @@ public final class VoxelCollisionService {
             double rawYHi = -Double.MAX_VALUE;
             double rawXLo = Double.MAX_VALUE;
             double rawXHi = -Double.MAX_VALUE;
-            for (final SolidMesh.Vertex v : mesh.vertices()) {
-                final org.joml.Vector3d q = v.position();
+            for (final org.joml.Vector3d q : bodyLocalPositions) {
                 rawYLo = Math.min(rawYLo, q.y);
                 rawYHi = Math.max(rawYHi, q.y);
                 rawXLo = Math.min(rawXLo, q.x);
@@ -593,8 +608,7 @@ public final class VoxelCollisionService {
         try {
             double bLoX = Double.MAX_VALUE, bLoY = Double.MAX_VALUE, bLoZ = Double.MAX_VALUE;
             double bHiX = -Double.MAX_VALUE, bHiY = -Double.MAX_VALUE, bHiZ = -Double.MAX_VALUE;
-            for (final SolidMesh.Vertex v : mesh.vertices()) {
-                final org.joml.Vector3d q = v.position();
+            for (final org.joml.Vector3d q : bodyLocalPositions) {
                 bLoX = Math.min(bLoX, q.x);
                 bHiX = Math.max(bHiX, q.x);
                 bLoY = Math.min(bLoY, q.y);
@@ -641,14 +655,13 @@ public final class VoxelCollisionService {
         //   同一类错误在 ConvexDecomposition 里真的发生过 ✓（圆被拆成 11 块重叠多边形 ✗✓）。
         //   这里改成"量化后的坐标本身"当键 ✓ 不可能碰撞 ✓ —— 只在重建时建一次 ✓。
         final java.util.LinkedHashMap<String, double[]> unique = new java.util.LinkedHashMap<>();
-        for (final SolidMesh.Vertex v : mesh.vertices()) {
-            final org.joml.Vector3d p = v.position();
+        for (final org.joml.Vector3d p : bodyLocalPositions) {
             final double lx = p.x - comX;
             final double ly = p.y - comY;
             final double lz = p.z - comZ;
-            final String key = Math.round(lx * 1.0e4) + "," + Math.round(ly * 1.0e4)
+            final String positionKey = Math.round(lx * 1.0e4) + "," + Math.round(ly * 1.0e4)
                     + "," + Math.round(lz * 1.0e4);
-            unique.putIfAbsent(key, new double[]{lx, ly, lz});
+            unique.putIfAbsent(positionKey, new double[]{lx, ly, lz});
         }
         if (unique.size() < 4) {
             return 0; // 凸包至少要 4 个顶点
@@ -727,10 +740,13 @@ public final class VoxelCollisionService {
         } else {
             // 内凹映射用**所有块共用的中心** ✓ ⇒ 相邻两块重合的那个面**仍然重合** ✓
             // （各块按自己的中心收，会在块与块之间裂出一圈缝 ✗）
-            final double[] centre = commonCentre(decomposition.pieces());
+            final double[] rawCentre = commonCentre(decomposition.pieces());
+            final Vector3d transformedCentre = xfMatrix.transformPosition(
+                    new Vector3d(rawCentre[0], rawCentre[1], rawCentre[2]), new Vector3d());
+            final double[] centre = {transformedCentre.x, transformedCentre.y, transformedCentre.z};
             final List<double[]> perPiece = new ArrayList<>(decomposition.pieces().size());
             for (final double[] set : decomposition.pieces()) {
-                final double[] pts = toBodyLocal(set, cx, cy, cz, centre, hullInset);
+                final double[] pts = toBodyLocal(set, cx, cy, cz, centre, hullInset, xfMatrix);
                 if (pts.length >= 12) { // 至少 4 个点才配得上"凸包" ✓
                     perPiece.add(pts);
                 }
@@ -926,7 +942,7 @@ public final class VoxelCollisionService {
 
         // both anchors at the origin: the two bodies now share the same local frame,
         // so a zero-offset fixed joint is exact (no relative rotation either)
-        A_BODIES.put(solid.id(), new int[]{mountId, solidBodyId});
+        A_BODIES.put(key, new int[]{mountId, solidBodyId});
         final long joint = Rapier3D.addFixedConstraint(scene, mountId, solidBodyId,
                 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 1.0);
 
@@ -998,7 +1014,7 @@ public final class VoxelCollisionService {
             final double vol = Math.max(1.0e-6, solid.volume(sketch));
             final double mass = vol * SOLID_DENSITY;
             PARTS_BY_BODY.computeIfAbsent(mountId, k -> new HashMap<>())
-                    .put(solid.id(), SolidMassComposition.box(
+                    .put(key, SolidMassComposition.box(
                             // ⚠ 偏移必须回到【tracker 相对】系 ✓（combine 把 tracker 放在 (0,0,0) ✓）
                             //   而 points 现在是【合成质心相对】的 ✓ ⇒ 加回差值 ✓✓（不改则角响应被冻住 ⇒ 转都不转 ✗）
                             mass,
@@ -1072,7 +1088,7 @@ public final class VoxelCollisionService {
                             fmt(tr.getMass()), parts.size(), fmt(res.mass()));
                 }
             }
-        }        CONVEX_BY_SOLID.put(solid.id(), handles);
+        }        CONVEX_BY_SOLID.put(key, handles);
         // ★ **合成之后**再读一次刚体质量 ✓ —— 上面那次读的是"Sable 自己的值"（还没算进我们的实体 ✗），
         //   所以它**不能**用来判断"质量够不够" ✗（实测过：那里读到 4.241，而合成后应是 ~105 ✓）。
         //   这一条才是排查「质量不足 / 陷入地下」时该看的那一行 ✓✓。
@@ -1129,16 +1145,19 @@ public final class VoxelCollisionService {
      */
     private static double[] toBodyLocal(final double[] set, final double cx, final double cy,
                                         final double cz, final double[] centre,
-                                        final double inset) {
+                                        final double inset, final Matrix4d xf) {
         // ⚠ 去重键用"量化后的坐标本身" ✓ 不用乘积 XOR ✗（那种键会碰撞 ⇒ 顶点凭空消失 ✗）
         final java.util.LinkedHashMap<String, double[]> unique = new java.util.LinkedHashMap<>();
         // 内凹映射本身在**纯逻辑**那边 ✓（ConvexDecomposition.insetPerAxis ✓）——
         // 这样"插值/上下限"这件事只有一份实现 ✓，而且能被离线断言直接测到 ✓✓。
         final double[] local = new double[set.length];
+        final Vector3d tmp = new Vector3d();
         for (int i = 0; i + 2 < set.length; i += 3) {
-            local[i] = set[i] - cx;
-            local[i + 1] = set[i + 1] - cy;
-            local[i + 2] = set[i + 2] - cz;
+            tmp.set(set[i], set[i + 1], set[i + 2]);
+            xf.transformPosition(tmp);
+            local[i] = tmp.x - cx;
+            local[i + 1] = tmp.y - cy;
+            local[i + 2] = tmp.z - cz;
         }
         final double[] insetPoints = ConvexDecomposition.insetPerAxis(local, centre, inset);
         for (int i = 0; i + 2 < insetPoints.length; i += 3) {
@@ -1158,10 +1177,13 @@ public final class VoxelCollisionService {
         return out;
     }
 
-    /** 拆掉某个实体的装置（含体素碰撞体本身）。 */
-    public static void remove(final ServerLevel level, final UUID solidId) {
+    /** 拆掉某个实例特征的装置（含体素碰撞体本身）。 */
+    public static void remove(final ServerLevel level, final CollisionKey key) {
+        if (key == null) {
+            return;
+        }
         // 先拆凸包（自己挂的，得自己拆 ✓）
-        final long[] convex = CONVEX_BY_SOLID.remove(solidId);
+        final long[] convex = CONVEX_BY_SOLID.remove(key);
         if (convex != null && level != null) {
             final long scene = Rapier3D.getSceneHandle(level);
             if (scene != 0L) {
@@ -1170,10 +1192,12 @@ public final class VoxelCollisionService {
                 }
             }
         }
-        for (final Map<UUID, SolidMassComposition.Part> m
+        for (final Map<CollisionKey, SolidMassComposition.Part> m
                 : PARTS_BY_BODY.values()) {
-            m.remove(solidId);
-        }        final Attached a = BY_SOLID.remove(solidId);
+            m.remove(key);
+        }
+        A_BODIES.remove(key);
+        final Attached a = BY_SOLID.remove(key);
         if (a == null || level == null) {
             return;
         }
@@ -1186,16 +1210,21 @@ public final class VoxelCollisionService {
         }
     }
 
-    /** 拆掉一个结构上所有实体走体素路的装置。 */
-    public static void clearBody(final ServerLevel level, final UUID bodyId,
-                                 final List<Solid> solids) {
-        if (solids == null) {
-            return;
-        }
-        for (final Solid s : solids) {
-            if (s.body().equals(bodyId)) {
-                remove(level, s.id());
+    /** 拆掉一个结构上所有实例特征走体素路的装置。 */
+    public static void clearBody(final ServerLevel level, final UUID bodyId) {
+        final List<CollisionKey> dead = new ArrayList<>();
+        for (final CollisionKey key : new ArrayList<>(BY_SOLID.keySet())) {
+            if (key.bodyId().equals(bodyId)) {
+                dead.add(key);
             }
+        }
+        for (final CollisionKey key : new ArrayList<>(CONVEX_BY_SOLID.keySet())) {
+            if (key.bodyId().equals(bodyId) && !dead.contains(key)) {
+                dead.add(key);
+            }
+        }
+        for (final CollisionKey key : dead) {
+            remove(level, key);
         }
     }
 
@@ -1208,24 +1237,27 @@ public final class VoxelCollisionService {
      * 所以要在重建时按"活着的 id 集合"反查。
      */
     public static int clearOrphans(final ServerLevel level, final UUID bodyId,
-                                   final List<Solid> live) {
+                                   final java.util.Collection<CollisionKey> live) {
         if (level == null) {
             return 0;
         }
-        final java.util.Set<UUID> alive = new java.util.HashSet<>();
+        final java.util.Set<CollisionKey> alive = new java.util.HashSet<>();
         if (live != null) {
-            for (final Solid s : live) {
-                alive.add(s.id());
+            alive.addAll(live);
+        }
+        final List<CollisionKey> dead = new ArrayList<>();
+        for (final CollisionKey key : new ArrayList<>(BY_SOLID.keySet())) {
+            if (key.bodyId().equals(bodyId) && !alive.contains(key)) {
+                dead.add(key);
             }
         }
-        final List<UUID> dead = new ArrayList<>();
-        for (final UUID id : BY_SOLID.keySet()) {
-            if (!alive.contains(id)) {
-                dead.add(id);
+        for (final CollisionKey key : new ArrayList<>(CONVEX_BY_SOLID.keySet())) {
+            if (key.bodyId().equals(bodyId) && !alive.contains(key) && !dead.contains(key)) {
+                dead.add(key);
             }
         }
-        for (final UUID id : dead) {
-            remove(level, id);
+        for (final CollisionKey key : dead) {
+            remove(level, key);
         }
         return dead.size();
     }

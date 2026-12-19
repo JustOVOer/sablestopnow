@@ -2375,7 +2375,7 @@ public final class ModelUi {
                 ModelMode.prompt("model.mirror.pick_plane");
                 return false;
             }
-            final double[] loc = BoxPick.toLocal(mc0.level, bh.body(), bh.worldPoint(),
+            final double[] loc = BoxPick.toLocal(mc0.level, bh.body(), bh.instanceId(), bh.worldPoint(),
                     bh.worldNormal());
             if (loc == null) {
                 ModelMode.prompt("model.mirror.pick_plane");
@@ -2805,7 +2805,7 @@ public final class ModelUi {
                 ModelMode.prompt("model.fillet.pick_edge");
                 return false;
             }
-            final double[] loc = BoxPick.toLocal(mc0.level, bh.body(), bh.worldPoint(),
+            final double[] loc = BoxPick.toLocal(mc0.level, bh.body(), bh.instanceId(), bh.worldPoint(),
                     bh.worldNormal());
             if (loc == null) {
                 ModelMode.prompt("model.fillet.pick_edge");
@@ -3747,7 +3747,7 @@ public final class ModelUi {
                 ModelMode.prompt("model.plane.pick_face");
                 return false;
             }
-            final double[] loc = BoxPick.toLocal(mc0.level, bh.body(), bh.worldPoint(),
+            final double[] loc = BoxPick.toLocal(mc0.level, bh.body(), bh.instanceId(), bh.worldPoint(),
                     bh.worldNormal());
             if (loc == null) {
                 ModelMode.prompt("model.plane.pick_face");

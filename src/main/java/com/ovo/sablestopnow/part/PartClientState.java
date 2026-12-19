@@ -20,6 +20,7 @@ public final class PartClientState {
 
     private static final Map<UUID, PartDefinition> DEFINITIONS = new LinkedHashMap<>();
     private static final Map<ResourceLocation, PartInstanceData> INSTANCES = new HashMap<>();
+    private static final java.util.Set<ResourceLocation> KNOWN_DIMENSIONS = new java.util.HashSet<>();
 
     private PartClientState() {
     }
@@ -36,11 +37,23 @@ public final class PartClientState {
         }
         final PartInstanceData parsed = PartInstanceData.load(data, null);
         INSTANCES.put(dimension, parsed);
+        KNOWN_DIMENSIONS.add(dimension);
     }
 
     public static void clear() {
         DEFINITIONS.clear();
         INSTANCES.clear();
+        KNOWN_DIMENSIONS.clear();
+    }
+
+    /** 是否收到过该维度的实例表（用于区分“没有实例”和“还没同步”）。 */
+    public static boolean hasInstances(final ResourceLocation dimension) {
+        return dimension != null && KNOWN_DIMENSIONS.contains(dimension);
+    }
+
+    @Nullable
+    public static PartInstanceData instanceData(final ResourceLocation dimension) {
+        return dimension == null ? null : INSTANCES.get(dimension);
     }
 
     public static Map<UUID, PartDefinition> definitions() {

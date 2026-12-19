@@ -4,11 +4,16 @@ import com.ovo.sablestopnow.anim.Animation;
 import com.ovo.sablestopnow.anim.AnimationData;
 import com.ovo.sablestopnow.anim.AnimationEasing;
 import com.ovo.sablestopnow.anim.AnimationInput;
+import com.ovo.sablestopnow.anim.AnimationKey;
 import com.ovo.sablestopnow.anim.AnimationMode;
+import com.ovo.sablestopnow.anim.AnimationNames;
 import com.ovo.sablestopnow.anim.AnimationPose;
 import com.ovo.sablestopnow.anim.AnimationNetworking;
 import com.ovo.sablestopnow.anim.AnimationRuntime;
 import com.ovo.sablestopnow.anim.AnimationService;
+import com.ovo.sablestopnow.part.PartDefinitionData;
+import com.ovo.sablestopnow.part.PartInstance;
+import com.ovo.sablestopnow.part.PartInstanceData;
 import com.ovo.sablestopnow.sketch.Screen;
 import com.ovo.sablestopnow.sketch.Solid;
 import com.ovo.sablestopnow.sketch.SolidData;
@@ -55,7 +60,7 @@ public final class ControlTerminalPeripheral implements IPeripheral {
     private final ControlTerminalBlockEntity terminal;
     private final AttachedComputerSet computers = new AttachedComputerSet();
 
-    private final Map<UUID, AnimSnapshot> lastStates = new LinkedHashMap<>();
+    private final Map<AnimationKey, AnimSnapshot> lastStates = new LinkedHashMap<>();
     private UUID lastBody;
     private UUID lastScreen;
 
@@ -76,7 +81,8 @@ public final class ControlTerminalPeripheral implements IPeripheral {
     @Override
     public void attach(final IComputerAccess computer) {
         computers.add(computer);
-        computer.queueEvent("anim_attach", str(terminal.body()), str(terminal.screenId()));
+        computer.queueEvent("anim_attach", str(terminal.body()), str(terminal.screenId()),
+                listInstances());
     }
 
     @Override
@@ -164,7 +170,19 @@ public final class ControlTerminalPeripheral implements IPeripheral {
             return out;
         }
         final UUID body = terminal.body();
-        for (final Solid solid : SolidData.get(level).ofBody(body)) {
+        final java.util.Set<UUID> partIds = new java.util.LinkedHashSet<>();
+        for (final PartInstance instance : AnimationService.instancesOf(level, body)) {
+            partIds.add(instance.partId());
+        }
+        // 兼容旧数据：终端 body 直接等于定义 id
+        if (partIds.isEmpty()) {
+            partIds.add(body);
+        }
+        final List<Solid> bodySolids = new ArrayList<>();
+        for (final UUID partId : partIds) {
+            bodySolids.addAll(SolidData.get(level).ofPart(partId));
+        }
+        for (final Solid solid : bodySolids) {
             final Solid.Shape.Text text = solid.textShape();
             if (text == null) {
                 continue;
@@ -213,11 +231,22 @@ public final class ControlTerminalPeripheral implements IPeripheral {
         if (id != null) {
             final Solid target = SolidData.get(level).all().get(id);
             if (target != null && target.textShape() != null
-                    && !target.body().equals(terminal.body())) {
+                    && !bodyOwnsPart(level, terminal.body(), target.body())) {
+                UUID newBody = null;
+                for (final PartInstance instance
+                        : PartInstanceData.get(level).instancesOfPart(target.body())) {
+                    if (AnimationService.bodyOf(level, instance.bodyId()) != null) {
+                        newBody = instance.bodyId();
+                        break;
+                    }
+                }
+                if (newBody == null) {
+                    newBody = target.body(); // 旧数据：owner==body
+                }
                 com.ovo.sablestopnow.SablestopNow.LOGGER.info(
                         "[terminal] bind screen re-target body {} -> {}",
-                        terminal.shortBody(), target.body().toString().substring(0, 8));
-                terminal.bindBody(target.body());
+                        terminal.shortBody(), newBody.toString().substring(0, 8));
+                terminal.bindBody(newBody);
             }
         }
         if (id == null || !terminal.bindScreen(id)) {
@@ -241,172 +270,235 @@ public final class ControlTerminalPeripheral implements IPeripheral {
     // ================================================================
 
     @LuaFunction(mainThread = true)
-    public final List<Map<String, Object>> listAnimations() {
+    public final List<Map<String, Object>> listInstances() {
         final ServerLevel level = terminal.serverLevel();
         final List<Map<String, Object>> out = new ArrayList<>();
         if (level == null || !ensureBody()) {
             return out;
         }
-        for (final Animation animation : AnimationData.get(level).ofBody(terminal.body())) {
-            final AnimationRuntime runtime = AnimationService.runtime(level, animation.id());
-            out.add(animationMap(animation, runtime));
+        for (final PartInstance instance
+                : AnimationService.instancesOf(level, terminal.body())) {
+            final Map<String, Object> row = new LinkedHashMap<>();
+            row.put("id", instance.id().toString());
+            row.put("instanceNo", instance.instanceNo());
+            row.put("name", instance.name());
+            row.put("part", instance.partId().toString());
+            final var def = PartDefinitionData.get(level).byId(instance.partId());
+            row.put("partName", def == null ? instance.partId().toString() : def.name());
+            out.add(row);
         }
         return out;
     }
 
     @LuaFunction(mainThread = true)
-    public final Map<String, Object> getState(final String idOrName) {
-        final Animation animation = resolveAnimation(idOrName);
-        if (animation == null) {
-            return null;
-        }
+    public final List<Map<String, Object>> listAnimations(final IArguments args)
+            throws LuaException {
         final ServerLevel level = terminal.serverLevel();
-        if (level == null) {
-            return null;
+        final List<Map<String, Object>> out = new ArrayList<>();
+        if (level == null || !ensureBody()) {
+            return out;
         }
-        return animationMap(animation, AnimationService.runtime(level, animation.id()));
+        final Object[] a = args.getAll();
+        final String ref = a.length > 0 && a[0] instanceof String s ? s : null;
+        final List<PartInstance> instances = new ArrayList<>();
+        if (ref == null) {
+            instances.addAll(AnimationService.instancesOf(level, terminal.body()));
+        } else {
+            final PartInstance only = resolveInstance(ref, false);
+            if (only != null) {
+                instances.add(only);
+            }
+        }
+        for (final PartInstance instance : instances) {
+            for (final Animation animation : AnimationData.get(level).ofPart(instance.partId())) {
+                final AnimationRuntime runtime =
+                        AnimationService.runtime(level, instance.id(), animation.id());
+                out.add(animationMap(instance, animation, runtime));
+            }
+        }
+        return out;
     }
 
-    /**
-     * 只返回布尔值，避免 Lua 里 `if not term.getState(...)` 把 table 当 true。
-     * 脉冲动画结束后返回 false。
-     */
+    @LuaFunction(mainThread = true)
+    public final Map<String, Object> getState(final IArguments args) throws LuaException {
+        final Object[] a = args.getAll();
+        if (a.length == 0) {
+            return null;
+        }
+        final String ref = a.length >= 2 && a[0] instanceof String s ? s : null;
+        final String idOrName = a.length >= 2
+                ? (a[1] instanceof String s ? s : null)
+                : (a[0] instanceof String s ? s : null);
+        final PartInstance instance = resolveInstance(ref, true);
+        final Animation animation = instance == null ? null : resolveAnimation(instance, idOrName);
+        final ServerLevel level = terminal.serverLevel();
+        if (animation == null || level == null) {
+            return null;
+        }
+        return animationMap(instance, animation,
+                AnimationService.runtime(level, instance.id(), animation.id()));
+    }
+
     @LuaFunction(value = {"isRunning", "isAnimRunning"}, mainThread = true)
-    public final boolean isRunning(final String idOrName) {
-        final Animation animation = resolveAnimation(idOrName);
+    public final boolean isRunning(final IArguments args) throws LuaException {
+        final Object[] a = args.getAll();
+        if (a.length == 0) {
+            return false;
+        }
+        final String ref = a.length >= 2 && a[0] instanceof String s ? s : null;
+        final String idOrName = a.length >= 2
+                ? (a[1] instanceof String s ? s : null)
+                : (a[0] instanceof String s ? s : null);
+        final PartInstance instance = resolveInstance(ref, true);
+        final Animation animation = instance == null ? null : resolveAnimation(instance, idOrName);
         final ServerLevel level = terminal.serverLevel();
         if (animation == null || level == null) {
             return false;
         }
-        final AnimationRuntime runtime = AnimationService.runtime(level, animation.id());
+        final AnimationRuntime runtime =
+                AnimationService.runtime(level, instance.id(), animation.id());
         return runtime != null && runtime.running();
     }
 
     @LuaFunction(mainThread = true)
-    public final int getOutput(final String idOrName) {
-        final Animation animation = resolveAnimation(idOrName);
+    public final int getOutput(final IArguments args) throws LuaException {
+        final Object[] a = args.getAll();
+        if (a.length == 0) {
+            return 0;
+        }
+        final String ref = a.length >= 2 && a[0] instanceof String s ? s : null;
+        final String idOrName = a.length >= 2
+                ? (a[1] instanceof String s ? s : null)
+                : (a[0] instanceof String s ? s : null);
+        final PartInstance instance = resolveInstance(ref, true);
+        final Animation animation = instance == null ? null : resolveAnimation(instance, idOrName);
         final ServerLevel level = terminal.serverLevel();
         if (animation == null || level == null) {
             return 0;
         }
-        final AnimationRuntime runtime = AnimationService.runtime(level, animation.id());
+        final AnimationRuntime runtime =
+                AnimationService.runtime(level, instance.id(), animation.id());
         return runtime == null ? 0 : runtime.output();
     }
 
     @LuaFunction(mainThread = true)
-    public final boolean pulse(final String idOrName) {
-        return manualAction(idOrName, AnimationMode.PULSE);
+    public final boolean pulse(final IArguments args) throws LuaException {
+        final Object[] a = args.getAll();
+        if (a.length == 0) {
+            return false;
+        }
+        final String ref = a.length >= 2 && a[0] instanceof String s ? s : null;
+        final String idOrName = a.length >= 2
+                ? (a[1] instanceof String s ? s : null)
+                : (a[0] instanceof String s ? s : null);
+        final PartInstance instance = resolveInstance(ref, true);
+        return manualActionFor(instance, idOrName, AnimationMode.PULSE);
     }
 
     @LuaFunction(mainThread = true)
-    public final boolean toggle(final String idOrName) {
-        return manualAction(idOrName, AnimationMode.TOGGLE);
+    public final boolean toggle(final IArguments args) throws LuaException {
+        final Object[] a = args.getAll();
+        if (a.length == 0) {
+            return false;
+        }
+        final String ref = a.length >= 2 && a[0] instanceof String s ? s : null;
+        final String idOrName = a.length >= 2
+                ? (a[1] instanceof String s ? s : null)
+                : (a[0] instanceof String s ? s : null);
+        final PartInstance instance = resolveInstance(ref, true);
+        return manualActionFor(instance, idOrName, AnimationMode.TOGGLE);
     }
 
     @LuaFunction(mainThread = true)
-    public final boolean setAnalog(final String idOrName, final int value15) {
-        final Animation animation = resolveAnimation(idOrName);
-        final ServerLevel level = terminal.serverLevel();
-        if (animation == null || level == null
-                || animation.input() != AnimationInput.MANUAL
-                || animation.mode() != AnimationMode.ANALOG
-                || !inRange(level, animation)) {
+    public final boolean setAnalog(final IArguments args) throws LuaException {
+        final Object[] a = args.getAll();
+        final boolean withInstance = a.length >= 3 && a[0] instanceof String
+                && a[1] instanceof String;
+        if (a.length < (withInstance ? 3 : 2)) {
             return false;
         }
-        final AnimationRuntime runtime = AnimationService.runtime(level, animation.id());
-        if (runtime == null) {
+        final String ref = withInstance ? (String) a[0] : null;
+        final String idOrName = withInstance ? (String) a[1]
+                : (a[0] instanceof String s ? s : null);
+        final Object valueObj = withInstance ? a[2] : a[1];
+        if (!(valueObj instanceof Number n)) {
             return false;
         }
-        runtime.manualAnalog(Math.max(0, Math.min(15, value15)) / 15.0);
-        AnimationNetworking.broadcastState(level, animation, runtime);
-        return true;
+        final PartInstance instance = resolveInstance(ref, true);
+        return setAnalogFor(instance, idOrName, (int) n.doubleValue());
     }
 
     @LuaFunction(mainThread = true)
-    public final boolean setState(final String idOrName, final int state) {
-        final Animation animation = resolveAnimation(idOrName);
-        final ServerLevel level = terminal.serverLevel();
-        if (animation == null || level == null
-                || animation.input() != AnimationInput.MANUAL
-                || !inRange(level, animation)) {
+    public final boolean setState(final IArguments args) throws LuaException {
+        final Object[] a = args.getAll();
+        final boolean withInstance = a.length >= 3 && a[0] instanceof String
+                && a[1] instanceof String;
+        if (a.length < (withInstance ? 3 : 2)) {
             return false;
         }
-        final AnimationRuntime runtime = AnimationService.runtime(level, animation.id());
-        if (runtime == null) {
+        final String ref = withInstance ? (String) a[0] : null;
+        final String idOrName = withInstance ? (String) a[1]
+                : (a[0] instanceof String s ? s : null);
+        final Object valueObj = withInstance ? a[2] : a[1];
+        if (!(valueObj instanceof Number n)) {
             return false;
         }
-        final boolean target2 = state != 0;
-        final long now = level.getGameTime();
-        switch (animation.mode()) {
-            case ANALOG -> runtime.manualAnalog(target2 ? 1.0 : 0.0);
-            case PULSE -> {
-                if (!target2) {
-                    return true;
-                }
-                runtime.manualPulse(now);
-            }
-            case TOGGLE -> {
-                final double target = runtime.phase() == AnimationRuntime.Phase.IDLE
-                        ? runtime.t() : runtime.toT();
-                if (target2 != (target >= 0.5)) {
-                    runtime.manualToggle(now);
-                }
-            }
-            case CC -> {
-                return false;
-            }
-        }
-        AnimationNetworking.broadcastState(level, animation, runtime);
-        return true;
+        final PartInstance instance = resolveInstance(ref, true);
+        return setStateFor(instance, idOrName, (int) n.doubleValue());
     }
 
     /**
      * CC 任意模式：设置目标旋转/位置，并按单步时长与缓动过渡。
-     *
-     * <p>旋转/位置坐标与普通动画的状态2 完全一致：
-     * 旋转单位是度（先 X 再 Y 再 Z），位置是 plot 局部空间里沿动画坐标系 F 的平移。
-     *
-     * @param rx,ry,rz 目标旋转（度）
-     * @param tx,ty,tz 目标位置（plot 局部）
-     * @param time     单步时长（秒；0 = 立即）
-     * @param easing   linear / ease_in / ease_out / ease_in_out / smoothstep
+     * 参数形式：{@code setPose([instance,] idOrName, rx,ry,rz, tx,ty,tz [, time [, easing]])}。
      */
     @LuaFunction(value = {"setPose", "ccPose", "movePose"}, mainThread = true)
-    public final boolean setPose(final String idOrName,
-                                 final double rx, final double ry, final double rz,
-                                 final double tx, final double ty, final double tz,
-                                 final Optional<Double> time,
-                                 final Optional<String> easing) {
-        final Animation animation = resolveAnimation(idOrName);
-        final ServerLevel level = terminal.serverLevel();
-        if (animation == null || level == null
-                || animation.mode() != AnimationMode.CC
-                || !inRange(level, animation)) {
+    public final boolean setPose(final IArguments args) throws LuaException {
+        final Object[] a = args.getAll();
+        final boolean withInstance = a.length >= 2 && a[0] instanceof String
+                && a[1] instanceof String;
+        final int start = withInstance ? 2 : 1;
+        if (a.length < start + 6 || !(a[start - 1] instanceof String idName)) {
             return false;
         }
-        final AnimationRuntime runtime = AnimationService.runtime(level, animation.id());
-        if (runtime == null) {
-            return false;
-        }
-        final double seconds = time.orElse(0.5);
-        runtime.manualCcPose(new AnimationPose(rx, ry, rz, tx, ty, tz),
-                seconds, AnimationEasing.fromId(easing.orElse("linear")),
-                level.getGameTime());
-        AnimationNetworking.broadcastState(level, animation, runtime);
-        return true;
+        final String ref = withInstance ? (String) a[0] : null;
+        final double rx = numberAt(a, start);
+        final double ry = numberAt(a, start + 1);
+        final double rz = numberAt(a, start + 2);
+        final double tx = numberAt(a, start + 3);
+        final double ty = numberAt(a, start + 4);
+        final double tz = numberAt(a, start + 5);
+        final Optional<Double> time = a.length > start + 6 && a[start + 6] instanceof Number n
+                ? Optional.of(n.doubleValue()) : Optional.empty();
+        final Optional<String> easing = a.length > start + 7 && a[start + 7] instanceof String s
+                ? Optional.of(s) : Optional.empty();
+        final PartInstance instance = resolveInstance(ref, true);
+        return setPoseFor(instance, idName, rx, ry, rz, tx, ty, tz, time, easing);
     }
 
     @LuaFunction(mainThread = true)
-    public final Map<String, Object> getPose(final String idOrName) {
-        final Animation animation = resolveAnimation(idOrName);
+    public final Map<String, Object> getPose(final IArguments args) throws LuaException {
+        final Object[] a = args.getAll();
+        if (a.length == 0) {
+            return null;
+        }
+        final String ref = a.length >= 2 && a[0] instanceof String s ? s : null;
+        final String idOrName = a.length >= 2
+                ? (a[1] instanceof String s ? s : null)
+                : (a[0] instanceof String s ? s : null);
+        final PartInstance instance = resolveInstance(ref, true);
+        final Animation animation = instance == null ? null : resolveAnimation(instance, idOrName);
         final ServerLevel level = terminal.serverLevel();
         if (animation == null || level == null) {
             return null;
         }
-        final AnimationRuntime runtime = AnimationService.runtime(level, animation.id());
+        final AnimationRuntime runtime =
+                AnimationService.runtime(level, instance.id(), animation.id());
         final AnimationPose pose = runtime == null ? AnimationPose.ZERO : runtime.pose();
         final Map<String, Object> out = new LinkedHashMap<>();
-        out.put("name", animation.ccNameOrDefault());
+        out.put("instanceId", instance.id().toString());
+        out.put("instanceNo", instance.instanceNo());
+        out.put("name", AnimationNames.ccName(animation, instance));
+        out.put("ccName", AnimationNames.ccName(animation, instance));
         out.put("mode", animation.mode().id());
         out.put("rx", pose.rx());
         out.put("ry", pose.ry());
@@ -433,29 +525,40 @@ public final class ControlTerminalPeripheral implements IPeripheral {
             lastBody = terminal.body();
             lastScreen = terminal.screenId();
             lastStates.clear();
-            computers.queueEvent("anim_attach", str(lastBody), str(lastScreen));
+            computers.queueEvent("anim_attach", str(lastBody), str(lastScreen),
+                    listInstances());
         }
         if (terminal.body() == null) {
             lastStates.clear();
             return;
         }
-        final List<Animation> animations = AnimationData.get(level).ofBody(terminal.body());
-        final Set<UUID> alive = new java.util.HashSet<>();
-        for (final Animation animation : animations) {
-            final AnimationRuntime runtime = AnimationService.runtime(level, animation.id());
-            if (runtime == null) {
-                continue;
-            }
-            alive.add(animation.id());
-            final AnimSnapshot next = new AnimSnapshot(runtime.t(), runtime.output(), runtime.running());
-            final AnimSnapshot previous = lastStates.get(animation.id());
-            if (previous == null || previous.differs(next)) {
-                lastStates.put(animation.id(), next);
-                computers.queueEvent("anim_state", animation.id().toString(),
-                        next.t(), next.output(), next.running());
+        final Set<AnimationKey> alive = new java.util.HashSet<>();
+        for (final PartInstance instance
+                : AnimationService.instancesOf(level, terminal.body())) {
+            for (final Animation animation
+                    : AnimationData.get(level).ofPart(instance.partId())) {
+                final AnimationRuntime runtime =
+                        AnimationService.runtime(level, instance.id(), animation.id());
+                if (runtime == null) {
+                    continue;
+                }
+                final AnimationKey key = new AnimationKey(instance.id(), animation.id());
+                alive.add(key);
+                final AnimSnapshot next = new AnimSnapshot(runtime.t(), runtime.output(),
+                        runtime.running());
+                final AnimSnapshot previous = lastStates.get(key);
+                if (previous == null || previous.differs(next)) {
+                    lastStates.put(key, next);
+                    computers.queueEvent("anim_state",
+                            instance.id().toString(),
+                            animation.id().toString(),
+                            AnimationNames.ccName(animation, instance),
+                            next.t(), next.output(), next.running(),
+                            instance.instanceNo());
+                }
             }
         }
-        lastStates.keySet().removeIf(id -> !alive.contains(id));
+        lastStates.keySet().removeIf(key -> !alive.contains(key));
     }
 
     // ================================================================
@@ -682,39 +785,93 @@ public final class ControlTerminalPeripheral implements IPeripheral {
                     applied++;
                 }
                 case "pulse" -> {
-                    if (a.size() >= 2 && manualAction(str(a, 1, ""), AnimationMode.PULSE)) {
+                    PartInstance pulseInst;
+                    String pulseName;
+                    if (a.size() >= 3 && a.get(2) instanceof String) {
+                        pulseInst = resolveInstance(str(a, 1, ""), false);
+                        pulseName = str(a, 2, "");
+                    } else {
+                        pulseInst = resolveInstance(null, true);
+                        pulseName = str(a, 1, "");
+                    }
+                    if (manualActionFor(pulseInst, pulseName, AnimationMode.PULSE)) {
                         animations++;
                     } else {
                         skipped++;
                     }
                 }
                 case "toggle" -> {
-                    if (a.size() >= 2 && manualAction(str(a, 1, ""), AnimationMode.TOGGLE)) {
+                    PartInstance toggleInst;
+                    String toggleName;
+                    if (a.size() >= 3 && a.get(2) instanceof String) {
+                        toggleInst = resolveInstance(str(a, 1, ""), false);
+                        toggleName = str(a, 2, "");
+                    } else {
+                        toggleInst = resolveInstance(null, true);
+                        toggleName = str(a, 1, "");
+                    }
+                    if (manualActionFor(toggleInst, toggleName, AnimationMode.TOGGLE)) {
                         animations++;
                     } else {
                         skipped++;
                     }
                 }
                 case "analog" -> {
-                    if (a.size() >= 3 && setAnalog(str(a, 1, ""), (int) num(a, 2, 0))) {
+                    PartInstance analogInst;
+                    String analogName;
+                    int analogValue;
+                    if (a.size() >= 4 && a.get(2) instanceof String) {
+                        analogInst = resolveInstance(str(a, 1, ""), false);
+                        analogName = str(a, 2, "");
+                        analogValue = (int) num(a, 3, 0);
+                    } else {
+                        analogInst = resolveInstance(null, true);
+                        analogName = str(a, 1, "");
+                        analogValue = (int) num(a, 2, 0);
+                    }
+                    if (setAnalogFor(analogInst, analogName, analogValue)) {
                         animations++;
                     } else {
                         skipped++;
                     }
                 }
                 case "state" -> {
-                    if (a.size() >= 3 && setState(str(a, 1, ""), (int) num(a, 2, 0))) {
+                    PartInstance stateInst;
+                    String stateName;
+                    int stateValue;
+                    if (a.size() >= 4 && a.get(2) instanceof String) {
+                        stateInst = resolveInstance(str(a, 1, ""), false);
+                        stateName = str(a, 2, "");
+                        stateValue = (int) num(a, 3, 0);
+                    } else {
+                        stateInst = resolveInstance(null, true);
+                        stateName = str(a, 1, "");
+                        stateValue = (int) num(a, 2, 0);
+                    }
+                    if (setStateFor(stateInst, stateName, stateValue)) {
                         animations++;
                     } else {
                         skipped++;
                     }
                 }
                 case "pose" -> {
-                    if (a.size() >= 8 && setPose(str(a, 1, ""),
-                            num(a, 2, 0), num(a, 3, 0), num(a, 4, 0),
-                            num(a, 5, 0), num(a, 6, 0), num(a, 7, 0),
-                            a.size() > 8 ? Optional.of(num(a, 8, 0.5)) : Optional.empty(),
-                            a.size() > 9 ? Optional.of(str(a, 9, "linear")) : Optional.empty())) {
+                    final boolean withInst = a.size() >= 9 && a.get(2) instanceof String;
+                    final int start = withInst ? 3 : 2;
+                    if (a.size() < start + 6 || !(a.get(start - 1) instanceof String poseName)) {
+                        skipped++;
+                        continue;
+                    }
+                    final PartInstance poseInst = withInst
+                            ? resolveInstance(str(a, 1, ""), false)
+                            : resolveInstance(null, true);
+                    final Optional<Double> time = a.size() > start + 6
+                            ? Optional.of(num(a, start + 6, 0.5)) : Optional.empty();
+                    final Optional<String> easing = a.size() > start + 7
+                            ? Optional.of(str(a, start + 7, "linear")) : Optional.empty();
+                    if (setPoseFor(poseInst, poseName,
+                            num(a, start, 0), num(a, start + 1, 0), num(a, start + 2, 0),
+                            num(a, start + 3, 0), num(a, start + 4, 0), num(a, start + 5, 0),
+                            time, easing)) {
                         animations++;
                     } else {
                         skipped++;
@@ -836,16 +993,19 @@ public final class ControlTerminalPeripheral implements IPeripheral {
         return ok;
     }
 
-    private boolean manualAction(final String idOrName, final AnimationMode expected) {
-        final Animation animation = resolveAnimation(idOrName);
+    private boolean manualActionFor(final PartInstance instance, final String idOrName,
+                                    final AnimationMode expected) {
         final ServerLevel level = terminal.serverLevel();
+        final Animation animation = instance == null || idOrName == null ? null
+                : resolveAnimation(instance, idOrName);
         if (animation == null || level == null
                 || animation.input() != AnimationInput.MANUAL
                 || animation.mode() != expected
-                || !inRange(level, animation)) {
+                || !inRange(level, instance, animation)) {
             return false;
         }
-        final AnimationRuntime runtime = AnimationService.runtime(level, animation.id());
+        final AnimationRuntime runtime =
+                AnimationService.runtime(level, instance.id(), animation.id());
         if (runtime == null) {
             return false;
         }
@@ -857,41 +1017,170 @@ public final class ControlTerminalPeripheral implements IPeripheral {
         } else {
             return false;
         }
-        AnimationNetworking.broadcastState(level, animation, runtime);
+        AnimationNetworking.broadcastState(level, instance, animation, runtime);
         return true;
     }
 
-    private boolean inRange(final ServerLevel level, final Animation animation) {
-        final ServerSubLevel sub = AnimationService.bodyOf(level, animation.body());
-        if (sub == null || sub.logicalPose() == null) {
+    private boolean setAnalogFor(final PartInstance instance, final String idOrName,
+                                 final int value15) {
+        final ServerLevel level = terminal.serverLevel();
+        final Animation animation = instance == null || idOrName == null ? null
+                : resolveAnimation(instance, idOrName);
+        if (animation == null || level == null
+                || animation.input() != AnimationInput.MANUAL
+                || animation.mode() != AnimationMode.ANALOG
+                || !inRange(level, instance, animation)) {
             return false;
         }
+        final AnimationRuntime runtime =
+                AnimationService.runtime(level, instance.id(), animation.id());
+        if (runtime == null) {
+            return false;
+        }
+        runtime.manualAnalog(Math.max(0, Math.min(15, value15)) / 15.0);
+        AnimationNetworking.broadcastState(level, instance, animation, runtime);
+        return true;
+    }
+
+    private boolean setStateFor(final PartInstance instance, final String idOrName,
+                                final int state) {
+        final ServerLevel level = terminal.serverLevel();
+        final Animation animation = instance == null || idOrName == null ? null
+                : resolveAnimation(instance, idOrName);
+        if (animation == null || level == null
+                || animation.input() != AnimationInput.MANUAL
+                || !inRange(level, instance, animation)) {
+            return false;
+        }
+        final AnimationRuntime runtime =
+                AnimationService.runtime(level, instance.id(), animation.id());
+        if (runtime == null) {
+            return false;
+        }
+        final boolean target2 = state != 0;
+        final long now = level.getGameTime();
+        switch (animation.mode()) {
+            case ANALOG -> runtime.manualAnalog(target2 ? 1.0 : 0.0);
+            case PULSE -> {
+                if (!target2) {
+                    return true;
+                }
+                runtime.manualPulse(now);
+            }
+            case TOGGLE -> {
+                final double target = runtime.phase() == AnimationRuntime.Phase.IDLE
+                        ? runtime.t() : runtime.toT();
+                if (target2 != (target >= 0.5)) {
+                    runtime.manualToggle(now);
+                }
+            }
+            case CC -> {
+                return false;
+            }
+        }
+        AnimationNetworking.broadcastState(level, instance, animation, runtime);
+        return true;
+    }
+
+    private boolean setPoseFor(final PartInstance instance, final String idOrName,
+                               final double rx, final double ry, final double rz,
+                               final double tx, final double ty, final double tz,
+                               final Optional<Double> time, final Optional<String> easing) {
+        final ServerLevel level = terminal.serverLevel();
+        final Animation animation = instance == null || idOrName == null ? null
+                : resolveAnimation(instance, idOrName);
+        if (animation == null || level == null
+                || animation.mode() != AnimationMode.CC
+                || !inRange(level, instance, animation)) {
+            return false;
+        }
+        final AnimationRuntime runtime =
+                AnimationService.runtime(level, instance.id(), animation.id());
+        if (runtime == null) {
+            return false;
+        }
+        final double seconds = time.orElse(0.5);
+        runtime.manualCcPose(new AnimationPose(rx, ry, rz, tx, ty, tz),
+                seconds, AnimationEasing.fromId(easing.orElse("linear")),
+                level.getGameTime());
+        AnimationNetworking.broadcastState(level, instance, animation, runtime);
+        return true;
+    }
+
+    private boolean inRange(final ServerLevel level, final PartInstance instance,
+                            final Animation animation) {
+        if (instance == null) {
+            return false;
+        }
+        final com.ovo.sablestopnow.part.InstanceTransform xf = instance.transform();
         final Vec3 center = Vec3.atCenterOf(terminal.getBlockPos());
-        // 终端在结构上时两边都是 plot 坐标；终端在世界时动画枢轴要过 logicalPose。
-        // 取两种空间的较小距离，避免“终端在结构上 ⇒ 永远超距”拒绝所有动画调用。
-        final double dLocal = center.distanceToSqr(animation.px(), animation.py(), animation.pz());
-        final Vec3 pivot = sub.logicalPose().transformPosition(
-                new Vec3(animation.px(), animation.py(), animation.pz()));
-        final double dWorld = center.distanceToSqr(pivot);
+        // 终端在结构上时两边都是 plot 坐标；终端在世界时动画枢轴要过实例+body 位姿。
+        final var bodyLocal = xf.apply(new org.joml.Vector3d(
+                animation.px(), animation.py(), animation.pz()));
+        final Vec3 pivotLocal = new Vec3(bodyLocal.x, bodyLocal.y, bodyLocal.z);
+        final double dLocal = center.distanceToSqr(pivotLocal);
+        final Vec3 pivotWorld = AnimationService.instanceWorldPoint(level, instance,
+                animation.px(), animation.py(), animation.pz());
+        final double dWorld = pivotWorld == null
+                ? Double.MAX_VALUE : center.distanceToSqr(pivotWorld);
         return Math.min(dLocal, dWorld) <= MAX_RANGE * MAX_RANGE;
     }
 
     @Nullable
-    private Animation resolveAnimation(final String idOrName) {
+    private PartInstance resolveInstance(@Nullable final String ref,
+                                         final boolean legacySingle) {
         final ServerLevel level = terminal.serverLevel();
-        if (level == null || idOrName == null || !ensureBody()) {
+        if (level == null || !ensureBody()) {
+            return null;
+        }
+        final List<PartInstance> instances =
+                AnimationService.instancesOf(level, terminal.body());
+        if (ref == null) {
+            if (legacySingle && instances.size() == 1) {
+                return instances.get(0);
+            }
+            return null;
+        }
+        final UUID id = parseUuid(ref);
+        if (id != null) {
+            for (final PartInstance instance : instances) {
+                if (instance.id().equals(id)) {
+                    return instance;
+                }
+            }
+        }
+        final String key = ref.trim();
+        for (final PartInstance instance : instances) {
+            if (instance.name().equalsIgnoreCase(key)
+                    || String.valueOf(instance.instanceNo()).equals(key)
+                    || (instance.name() + "#" + instance.instanceNo())
+                            .equalsIgnoreCase(key)) {
+                return instance;
+            }
+        }
+        return null;
+    }
+
+    @Nullable
+    private Animation resolveAnimation(final PartInstance instance, final String idOrName) {
+        final ServerLevel level = terminal.serverLevel();
+        if (level == null || instance == null || idOrName == null || !ensureBody()) {
             return null;
         }
         final AnimationData data = AnimationData.get(level);
         final UUID id = parseUuid(idOrName);
         if (id != null) {
             final Animation animation = data.byId(id);
-            return animation != null && animation.body().equals(terminal.body()) ? animation : null;
+            return animation != null && animation.body().equals(instance.partId())
+                    ? animation : null;
         }
         final String key = idOrName.trim().toLowerCase(Locale.ROOT);
-        for (final Animation animation : data.ofBody(terminal.body())) {
+        for (final Animation animation : data.ofPart(instance.partId())) {
             final int no = animation.nameNo();
-            if (key.equals(animation.ccNameOrDefault().toLowerCase(Locale.ROOT))
+            final String effective = AnimationNames.ccName(animation, instance)
+                    .toLowerCase(Locale.ROOT);
+            if (key.equals(effective)
+                    || key.equals(animation.ccNameOrDefault().toLowerCase(Locale.ROOT))
                     || key.equals(String.valueOf(no))
                     || key.equals("anim_" + no)
                     || key.equals("animation_" + no)
@@ -903,12 +1192,21 @@ public final class ControlTerminalPeripheral implements IPeripheral {
         return null;
     }
 
-    private Map<String, Object> animationMap(final Animation animation,
+    private Map<String, Object> animationMap(final PartInstance instance,
+                                             final Animation animation,
                                              final AnimationRuntime runtime) {
+        final String effective = AnimationNames.ccName(animation, instance);
         final Map<String, Object> row = new LinkedHashMap<>();
         row.put("id", animation.id().toString());
-        row.put("name", animation.ccNameOrDefault());
-        row.put("ccName", animation.ccNameOrDefault());
+        row.put("animationId", animation.id().toString());
+        row.put("instanceId", instance.id().toString());
+        row.put("instance", instance.name());
+        row.put("instanceNo", instance.instanceNo());
+        row.put("part", instance.partId().toString());
+        row.put("name", effective);
+        row.put("ccName", effective);
+        row.put("baseName", animation.ccNameOrDefault());
+        row.put("baseCcName", animation.ccNameOrDefault());
         row.put("displayName", "动画 " + animation.nameNo());
         row.put("no", animation.nameNo());
         row.put("mode", animation.mode().id());
@@ -929,6 +1227,10 @@ public final class ControlTerminalPeripheral implements IPeripheral {
         row.put("output", runtime == null ? 0 : runtime.output());
         row.put("running", runtime != null && runtime.running());
         return row;
+    }
+
+    private static double numberAt(final Object[] args, final int index) {
+        return index < args.length && args[index] instanceof Number n ? n.doubleValue() : 0.0;
     }
 
     @Nullable
@@ -959,12 +1261,28 @@ public final class ControlTerminalPeripheral implements IPeripheral {
         } catch (final NumberFormatException e) {
             return null;
         }
-        for (final Solid solid : SolidData.get(level).ofBody(terminal.body())) {
-            if (solid.index() == index && solid.textShape() != null) {
-                return solid.id();
+        for (final PartInstance instance
+                : AnimationService.instancesOf(level, terminal.body())) {
+            for (final Solid solid : SolidData.get(level).ofPart(instance.partId())) {
+                if (solid.index() == index && solid.textShape() != null) {
+                    return solid.id();
+                }
             }
         }
         return null;
+    }
+
+    private static boolean bodyOwnsPart(final ServerLevel level, final UUID body,
+                                        final UUID partId) {
+        if (body == null || partId == null) {
+            return false;
+        }
+        for (final PartInstance instance : AnimationService.instancesOf(level, body)) {
+            if (instance.partId().equals(partId)) {
+                return true;
+            }
+        }
+        return partId.equals(body) && AnimationService.instancesOf(level, body).isEmpty();
     }
 
     private void onBindingChanged() {
@@ -972,7 +1290,8 @@ public final class ControlTerminalPeripheral implements IPeripheral {
         lastScreen = terminal.screenId();
         lastStates.clear();
         if (computers.hasComputers()) {
-            computers.queueEvent("anim_attach", str(lastBody), str(lastScreen));
+            computers.queueEvent("anim_attach", str(lastBody), str(lastScreen),
+                    listInstances());
         }
     }
 

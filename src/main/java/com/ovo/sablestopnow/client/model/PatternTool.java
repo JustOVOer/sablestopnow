@@ -168,8 +168,8 @@ public final class PatternTool {
                 ModelMode.prompt("model.pattern.pick_edge");
                 return false;
             }
-            final double[] loc = BoxPick.toLocal(mc0.level, bh.body(), bh.worldPoint(),
-                    bh.worldNormal());
+            final double[] loc = BoxPick.toLocal(mc0.level, bh.body(), bh.instanceId(),
+                    bh.worldPoint(), bh.worldNormal());
             if (loc == null) {
                 ModelMode.prompt("model.pattern.pick_edge");
                 return false;

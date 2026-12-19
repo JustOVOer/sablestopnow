@@ -1,5 +1,7 @@
 package com.ovo.sablestopnow.client.model;
 
+import com.ovo.sablestopnow.client.part.ClientPartInstances;
+import com.ovo.sablestopnow.part.PartInstance;
 import com.ovo.sablestopnow.sketch.Solid;
 import com.ovo.sablestopnow.sketch.SolidClientState;
 import dev.ryanhcode.sable.companion.math.Pose3dc;
@@ -33,7 +35,7 @@ public final class PlanePick {
     }
 
     public record Hit(UUID body, UUID solidId, Solid.Shape.Plane plane,
-                      Vector3d localHit, double distance) {
+                      Vector3d localHit, double distance, UUID instanceId, UUID partId) {
     }
 
     @Nullable
@@ -72,46 +74,61 @@ public final class PlanePick {
         }
         Hit best = null;
         double bestT = Double.MAX_VALUE;
-        for (final Solid sd : SolidClientState.in(level.dimension().location())) {
-            if (!(sd.shape() instanceof final Solid.Shape.Plane plane)) {
+        if (!(dev.ryanhcode.sable.api.sublevel.SubLevelContainer.getContainer(level)
+                instanceof final dev.ryanhcode.sable.api.sublevel.ClientSubLevelContainer container)) {
+            return null;
+        }
+        for (final ClientSubLevel sub : container.getAllSubLevels()) {
+            if (sub.renderPose() == null) {
                 continue;
             }
-            final ClientSubLevel sub = BoxPick.sub(level, sd.body());
-            if (sub == null || sub.renderPose() == null) {
-                continue;
+            for (final PartInstance instance
+                    : ClientPartInstances.renderableOfBody(level, sub.getUniqueId())) {
+                final List<Solid> solids = SolidClientState.ofPart(instance.partId());
+                final boolean hasPlane = solids.stream()
+                        .anyMatch(s -> s.shape() instanceof Solid.Shape.Plane);
+                if (!hasPlane) {
+                    continue;
+                }
+                final Pose3dc pose = ClientPartInstances.pose(sub.renderPose(), instance);
+                final Vector3d localFrom = pose.transformPositionInverse(
+                        new Vector3d(from.x, from.y, from.z), new Vector3d());
+                final Vector3d localFar = pose.transformPositionInverse(
+                        new Vector3d(from.x + dir.x * 512.0,
+                                from.y + dir.y * 512.0, from.z + dir.z * 512.0),
+                        new Vector3d());
+                final Vector3d localDir = localFar.sub(localFrom).normalize();
+                for (final Solid sd : solids) {
+                    if (!(sd.shape() instanceof final Solid.Shape.Plane plane)) {
+                        continue;
+                    }
+                    final double[] o = plane.offsetOrigin();
+                    final Vector3d origin = new Vector3d(o[0], o[1], o[2]);
+                    final Vector3d normal = new Vector3d(plane.nx(), plane.ny(), plane.nz()).normalize();
+                    final double denom = localDir.dot(normal);
+                    if (Math.abs(denom) < 1.0e-6) {
+                        continue;
+                    }
+                    final double t = new Vector3d(origin).sub(localFrom).dot(normal) / denom;
+                    if (t <= 0.0 || t >= bestT) {
+                        continue;
+                    }
+                    final Vector3d hit = new Vector3d(localFrom).fma(t, localDir);
+                    // 命中点必须落在方片内（方片半宽 1.0；留一点容差方便点）
+                    final List<Vector3d> cs = plane.corners(1.0);
+                    final Vector3d u = new Vector3d(cs.get(1)).sub(cs.get(0)).normalize();
+                    final Vector3d v = new Vector3d(cs.get(3)).sub(cs.get(0)).normalize();
+                    final Vector3d rel = new Vector3d(hit).sub(cs.get(0));
+                    final double du = rel.dot(u);
+                    final double dv = rel.dot(v);
+                    if (du < -0.08 || du > 2.08 || dv < -0.08 || dv > 2.08) {
+                        continue;
+                    }
+                    bestT = t;
+                    best = new Hit(sub.getUniqueId(), sd.id(), plane, hit, t,
+                            instance.id(), instance.partId());
+                }
             }
-            final Pose3dc pose = sub.renderPose();
-            final Vector3d localFrom = pose.transformPositionInverse(
-                    new Vector3d(from.x, from.y, from.z), new Vector3d());
-            final Vector3d localFar = pose.transformPositionInverse(
-                    new Vector3d(from.x + dir.x * 512.0,
-                            from.y + dir.y * 512.0, from.z + dir.z * 512.0),
-                    new Vector3d());
-            final Vector3d localDir = localFar.sub(localFrom).normalize();
-            final double[] o = plane.offsetOrigin();
-            final Vector3d origin = new Vector3d(o[0], o[1], o[2]);
-            final Vector3d normal = new Vector3d(plane.nx(), plane.ny(), plane.nz()).normalize();
-            final double denom = localDir.dot(normal);
-            if (Math.abs(denom) < 1.0e-6) {
-                continue;
-            }
-            final double t = new Vector3d(origin).sub(localFrom).dot(normal) / denom;
-            if (t <= 0.0 || t >= bestT) {
-                continue;
-            }
-            final Vector3d hit = new Vector3d(localFrom).fma(t, localDir);
-            // 命中点必须落在方片内（方片半宽 1.0；留一点容差方便点）
-            final List<Vector3d> cs = plane.corners(1.0);
-            final Vector3d u = new Vector3d(cs.get(1)).sub(cs.get(0)).normalize();
-            final Vector3d v = new Vector3d(cs.get(3)).sub(cs.get(0)).normalize();
-            final Vector3d rel = new Vector3d(hit).sub(cs.get(0));
-            final double du = rel.dot(u);
-            final double dv = rel.dot(v);
-            if (du < -0.08 || du > 2.08 || dv < -0.08 || dv > 2.08) {
-                continue;
-            }
-            bestT = t;
-            best = new Hit(sd.body(), sd.id(), plane, hit, t);
         }
         return best;
     }

@@ -156,16 +156,18 @@ public final class AnimationLink {
     // 输入
     // ================================================================
 
-    /** 频道当前强度 0–15（不可用时 0）。 */
-    public static int signal(final ServerLevel level, final Animation animation) {
-        if (animation.input() != AnimationInput.LINK || !animation.valid()) {
+    /** 频道当前强度 0–15（不可用时 0）。按实例有效频道名读取。 */
+    public static int signal(final ServerLevel level, final com.ovo.sablestopnow.part.PartInstance instance,
+                             final Animation animation) {
+        if (instance == null || animation.input() != AnimationInput.LINK || !animation.valid()) {
             return 0;
         }
-        final int direct = directSignal(level, animation);
+        final String effectiveChannel = AnimationNames.channelName(animation, instance);
+        final int direct = directSignal(level, instance, animation, effectiveChannel);
         if (!ensure() || !worldReady(level)) {
             return direct;
         }
-        final Object couple = coupleOf(animation);
+        final Object couple = coupleOf(animation, instance);
         if (couple == null || networksIn == null) {
             return 0;
         }
@@ -175,7 +177,7 @@ public final class AnimationLink {
             SIGNAL_CACHE.clear();
         }
         final String key = level.dimension().location() + "|" + animation.channelItem() + "|"
-                + animation.channelItem2() + "|" + animation.channelName();
+                + animation.channelItem2() + "|" + effectiveChannel;
         final Integer cached = SIGNAL_CACHE.get(key);
         if (cached != null) {
             return cached;
@@ -208,45 +210,62 @@ public final class AnimationLink {
         // 两个动画之间也应该能互相驱动）。
         if (direct > value) {
             value = direct;
-            final String directKey = level.dimension().location() + "|" + animation.id();
+            final String directKey = level.dimension().location() + "|" + instance.id()
+                    + "|" + animation.id();
             final Integer lastDirect = LAST_DIRECT.put(directKey, value);
             if (lastDirect == null || lastDirect != value) {
                 SablestopNow.LOGGER.info(
-                        "[anim-link] direct id={} ch={}/{} signal={}",
+                        "[anim-link] direct instance={} id={} ch={}/{} signal={}",
+                        instance.id().toString().substring(0, 8),
                         animation.id().toString().substring(0, 8),
                         animation.channelItem(), animation.channelItem2(), value);
             }
         }
         SIGNAL_CACHE.put(key, value);
-        final String idKey = level.dimension().location() + "|" + animation.id();
+        final String idKey = level.dimension().location() + "|" + instance.id()
+                + "|" + animation.id();
         final Integer previous = LAST_INPUT.put(idKey, value);
         if (previous == null || previous != value) {
-            SablestopNow.LOGGER.info("[anim-link] in id={} ch={}/{} name='{}' signal={}",
+            SablestopNow.LOGGER.info("[anim-link] in instance={} id={} ch={}/{} name='{}' signal={}",
+                    instance.id().toString().substring(0, 8),
                     animation.id().toString().substring(0, 8),
                     animation.channelItem(), animation.channelItem2(),
-                    animation.channelName(), value);
+                    effectiveChannel, value);
         }
         return value;
     }
 
-    /** 同频道、手动 + 输出的动画之间直接取当前输出（Create 网络的兜底）。 */
-    private static int directSignal(final ServerLevel level, final Animation inputAnimation) {
+    /** 同有效频道、手动 + 输出的动画之间直接取当前输出（Create 网络的兜底）。 */
+    private static int directSignal(final ServerLevel level,
+                                    final com.ovo.sablestopnow.part.PartInstance inputInstance,
+                                    final Animation inputAnimation,
+                                    final String inputEffectiveChannel) {
         int value = 0;
-        for (final Animation other : AnimationData.get(level).all().values()) {
-            if (other.id().equals(inputAnimation.id())
-                    || other.input() != AnimationInput.MANUAL
-                    || !other.output() || !other.valid()
-                    || AnimationService.bodyOf(level, other.body()) == null) {
+        for (final com.ovo.sablestopnow.part.PartInstance otherInstance
+                : AnimationService.instancesInLevel(level)) {
+            if (AnimationService.bodyOf(level, otherInstance.bodyId()) == null) {
                 continue;
             }
-            if (!other.channelItem().equals(inputAnimation.channelItem())
-                    || !other.channelItem2().equals(inputAnimation.channelItem2())
-                    || !other.channelName().equals(inputAnimation.channelName())) {
-                continue;
-            }
-            final AnimationRuntime runtime = AnimationService.runtime(level, other.id());
-            if (runtime != null) {
-                value = Math.max(value, runtime.output());
+            for (final Animation other : AnimationData.get(level).ofPart(otherInstance.partId())) {
+                if (other.id().equals(inputAnimation.id())
+                        && otherInstance.id().equals(inputInstance.id())) {
+                    continue;
+                }
+                if (other.input() != AnimationInput.MANUAL
+                        || !other.output() || !other.valid()) {
+                    continue;
+                }
+                if (!other.channelItem().equals(inputAnimation.channelItem())
+                        || !other.channelItem2().equals(inputAnimation.channelItem2())
+                        || !AnimationNames.channelName(other, otherInstance)
+                                .equals(inputEffectiveChannel)) {
+                    continue;
+                }
+                final AnimationRuntime runtime = AnimationService.runtime(
+                        level, otherInstance.id(), other.id());
+                if (runtime != null) {
+                    value = Math.max(value, runtime.output());
+                }
             }
         }
         return value;
@@ -257,6 +276,7 @@ public final class AnimationLink {
     // ================================================================
 
     private static final class Output {
+        final UUID instanceId;
         final UUID animationId;
         final Object couple;
         final Object proxy;
@@ -265,8 +285,9 @@ public final class AnimationLink {
         int lastSent = -1;
         int lastNetSize = -1;
 
-        Output(final UUID animationId, final Object couple, final Object proxy,
-               final Handler handler) {
+        Output(final UUID instanceId, final UUID animationId, final Object couple,
+               final Object proxy, final Handler handler) {
+            this.instanceId = instanceId;
             this.animationId = animationId;
             this.couple = couple;
             this.proxy = proxy;
@@ -275,6 +296,7 @@ public final class AnimationLink {
     }
 
     private static final class Handler implements InvocationHandler {
+        private final UUID instanceId;
         private final UUID animationId;
         private final Object couple;
         /** 世界坐标，随结构移动每 tick 刷新；Sable 的范围判定按世界距离。 */
@@ -282,7 +304,9 @@ public final class AnimationLink {
         volatile int strength;
         volatile boolean alive = true;
 
-        Handler(final UUID animationId, final Object couple, final BlockPos location) {
+        Handler(final UUID instanceId, final UUID animationId, final Object couple,
+                final BlockPos location) {
+            this.instanceId = instanceId;
             this.animationId = animationId;
             this.couple = couple;
             this.location = location;
@@ -299,7 +323,7 @@ public final class AnimationLink {
                 case "getLocation" -> this.location;
                 case "equals" -> proxy == (args == null || args.length == 0 ? null : args[0]);
                 case "hashCode" -> System.identityHashCode(proxy);
-                case "toString" -> "SableStopAnimLink[" + animationId + "]";
+                case "toString" -> "SableStopAnimLink[" + instanceId + "/" + animationId + "]";
                 default -> null;
             };
         }
@@ -316,43 +340,47 @@ public final class AnimationLink {
         final AnimationData data = AnimationData.get(level);
         final String prefix = level.dimension().location() + "|";
         final java.util.Set<String> seen = new java.util.HashSet<>();
-        for (final Animation animation : data.all().values()) {
-            if (animation.input() != AnimationInput.MANUAL || !animation.output()
-                    || !animation.valid() || animation.channelItem().isEmpty()
-                    || AnimationService.bodyOf(level, animation.body()) == null) {
+        for (final com.ovo.sablestopnow.part.PartInstance instance
+                : AnimationService.instancesInLevel(level)) {
+            if (AnimationService.bodyOf(level, instance.bodyId()) == null) {
                 continue;
             }
-            final AnimationRuntime runtime = AnimationService.runtime(level, animation.id());
-            if (runtime == null) {
-                continue;
-            }
-            final String key = prefix + animation.id();
-            seen.add(key);
-            final Object couple = coupleOf(animation);
-            if (couple == null) {
-                continue;
-            }
-            Output out = OUTPUTS.get(key);
-            if (out == null || out.couple == null || !out.couple.equals(couple)) {
-                if (out != null) {
-                    remove(level, out);
-                }
-                out = create(level, animation, couple);
-                if (out == null) {
+            for (final Animation animation : data.ofPart(instance.partId())) {
+                if (animation.input() != AnimationInput.MANUAL || !animation.output()
+                        || !animation.valid() || animation.channelItem().isEmpty()) {
                     continue;
                 }
-                OUTPUTS.put(key, out);
-                SablestopNow.LOGGER.info(
-                        "[anim-link] out create id={} ch={}/{} name='{}' loc={}",
-                        animation.id().toString().substring(0, 8),
-                        animation.channelItem(), animation.channelItem2(),
-                        animation.channelName(), out.handler.location);
-            }
-            // ⚠ 代理的 getTransmittedStrength 读的是 Handler.strength；
-            // 只写 Output.strength 会让网络里永远看到 0（用户实测的根因）。
-            out.handler.strength = runtime.output();
-            out.strength = out.handler.strength;
-            out.handler.location = worldLocation(level, animation);
+                final AnimationRuntime runtime = AnimationService.runtime(
+                        level, instance.id(), animation.id());
+                if (runtime == null) {
+                    continue;
+                }
+                final String key = prefix + instance.id() + "|" + animation.id();
+                seen.add(key);
+                final Object couple = coupleOf(animation, instance);
+                if (couple == null) {
+                    continue;
+                }
+                Output out = OUTPUTS.get(key);
+                if (out == null || out.couple == null || !out.couple.equals(couple)) {
+                    if (out != null) {
+                        remove(level, out);
+                    }
+                    out = create(level, instance, animation, couple);
+                    if (out == null) {
+                        continue;
+                    }
+                    OUTPUTS.put(key, out);
+                    SablestopNow.LOGGER.info(
+                            "[anim-link] out create instance={} id={} ch={}/{} name='{}' loc={}",
+                            instance.id().toString().substring(0, 8),
+                            animation.id().toString().substring(0, 8),
+                            animation.channelItem(), animation.channelItem2(),
+                            AnimationNames.channelName(animation, instance), out.handler.location);
+                }
+                out.handler.strength = runtime.output();
+                out.strength = out.handler.strength;
+                out.handler.location = worldLocation(level, instance, animation);
             if (out.lastSent != out.strength) {
                 SablestopNow.LOGGER.info(
                         "[anim-link] out id={} strength={} (last={})",
@@ -372,7 +400,8 @@ public final class AnimationLink {
                         if (size != out.lastNetSize) {
                             out.lastNetSize = size;
                             SablestopNow.LOGGER.info(
-                                    "[anim-link] net id={} size={} loc={}",
+                                    "[anim-link] net instance={} id={} size={} loc={}",
+                                    instance.id().toString().substring(0, 8),
                                     animation.id().toString().substring(0, 8), size,
                                     out.handler.location);
                             for (final Object member : netSet) {
@@ -442,6 +471,7 @@ public final class AnimationLink {
                     SablestopNow.LOGGER.warn("[anim-link] addToNetwork failed: {}", t.toString());
                 }
             }
+            }
         }
         // 删除/关掉输出/改手动的动画：把旧代理摘掉（只清理当前维度）
         final java.util.Iterator<Map.Entry<String, Output>> it = OUTPUTS.entrySet().iterator();
@@ -458,31 +488,32 @@ public final class AnimationLink {
     }
 
     @Nullable
-    private static Output create(final ServerLevel level, final Animation animation,
-                                 final Object couple) {
+    private static Output create(final ServerLevel level,
+                                 final com.ovo.sablestopnow.part.PartInstance instance,
+                                 final Animation animation, final Object couple) {
         if (linkableClass == null || couple == null) {
             return null;
         }
-        final Handler h = new Handler(animation.id(), couple, worldLocation(level, animation));
+        final Handler h = new Handler(instance.id(), animation.id(), couple,
+                worldLocation(level, instance, animation));
         final Object proxy = Proxy.newProxyInstance(linkableClass.getClassLoader(),
                 new Class<?>[] {linkableClass}, h);
-        return new Output(animation.id(), couple, proxy, h);
+        return new Output(instance.id(), animation.id(), couple, proxy, h);
     }
 
     /**
-     * Create 的范围判定最终比的是**世界坐标**。动画枢轴是 plot 局部坐标，
-     * 直接把它交给 Create 会离接收器几百万格，永远不成立；这里先过 Sable
-     * 的 logicalPose 换成世界坐标。结构移动后每 tick 再刷新一次。
+     * Create 的范围判定最终比的是世界坐标：定义枢轴 → 实例变换 → body 位姿。
      */
-    private static BlockPos worldLocation(final ServerLevel level, final Animation animation) {
-        final Vector3d local = new Vector3d(animation.px(), animation.py(), animation.pz());
-        final var sub = AnimationService.bodyOf(level, animation.body());
-        if (sub != null && sub.logicalPose() != null) {
-            final Vector3d world = sub.logicalPose().transformPosition(local, new Vector3d());
-            if (Double.isFinite(world.x) && Double.isFinite(world.y) && Double.isFinite(world.z)) {
-                return BlockPos.containing(world.x, world.y, world.z);
-            }
+    private static BlockPos worldLocation(final ServerLevel level,
+                                          final com.ovo.sablestopnow.part.PartInstance instance,
+                                          final Animation animation) {
+        final var point = AnimationService.instanceWorldPoint(
+                level, instance, animation.px(), animation.py(), animation.pz());
+        if (point != null && Double.isFinite(point.x) && Double.isFinite(point.y)
+                && Double.isFinite(point.z)) {
+            return BlockPos.containing(point.x, point.y, point.z);
         }
+        final Vector3d local = new Vector3d(animation.px(), animation.py(), animation.pz());
         return BlockPos.containing(local.x, local.y, local.z);
     }
 
@@ -508,19 +539,21 @@ public final class AnimationLink {
     // ================================================================
 
     @Nullable
-    private static Object coupleOf(final Animation animation) {
+    private static Object coupleOf(final Animation animation,
+                                   final com.ovo.sablestopnow.part.PartInstance instance) {
+        final String effectiveName = AnimationNames.channelName(animation, instance);
         final String key = animation.channelItem() + "|" + animation.channelItem2() + "|"
-                + animation.channelName();
+                + effectiveName;
         if (COUPLES.containsKey(key)) {
             return COUPLES.get(key);
         }
-        final ItemStack first = stack(animation.channelItem(), animation.channelName());
+        final ItemStack first = stack(animation.channelItem(), effectiveName);
         if (first == null) {
             COUPLES.put(key, null);
             return null;
         }
         final ItemStack second = animation.channelItem2().isEmpty()
-                ? first : stack(animation.channelItem2(), animation.channelName());
+                ? first : stack(animation.channelItem2(), effectiveName);
         if (second == null) {
             COUPLES.put(key, null);
             return null;

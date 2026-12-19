@@ -22,58 +22,62 @@ import java.util.UUID;
  */
 public final class SketchClientState {
 
-    private static final Map<ResourceLocation, List<Sketch>> BY_DIMENSION = new HashMap<>();
+    /**
+     * P2：零件库全局共享 —— 草图定义只存一份，不再按维度分桶。
+     * 维度参数保留在方法签名里仅为兼容旧调用点，实际忽略。
+     */
+    private static List<Sketch> ALL = List.of();
 
     private SketchClientState() {
     }
 
-    /** 收到一个维度的全量同步：整份替换。 */
+    /** 收到全局全量同步：整份替换。 */
     public static void accept(final ResourceLocation dimension, final CompoundTag data) {
         // 用与服务端**同一个**解码器（SketchData.load），坏记录逐条跳过。
         final long t0 = System.nanoTime();
         final SketchData parsed = SketchData.load(data, null);
-        BY_DIMENSION.put(dimension, List.copyOf(parsed.all().values()));
-        System.out.println("[load] sketches-parse dim=" + dimension + " n="
+        ALL = List.copyOf(parsed.all().values());
+        System.out.println("[load] sketches-parse (global, recvDim=" + dimension + ") n="
                 + parsed.all().size() + " ms=" + ((System.nanoTime() - t0) / 1_000_000L));
     }
 
     public static void clear() {
-        BY_DIMENSION.clear();
+        ALL = List.of();
     }
 
-    /** 某个维度的全部草图。 */
+    /** 全部草图定义（全局，忽略维度）。 */
     public static List<Sketch> in(final ResourceLocation dimension) {
-        return BY_DIMENSION.getOrDefault(dimension, List.of());
+        return ALL;
     }
 
-    /** 当前维度的全部草图（渲染与设计树用）。 */
+    /** 当前可见的全部草图定义（全局）。 */
     public static List<Sketch> current(final Level level) {
-        return in(level.dimension().location());
+        return ALL;
     }
 
-    /**
-     * 某个维度里属于某个结构的草图。
-     *
-     * <p>维度键版本才是主体（{@code Level} 那个只是糖），这样状态本身不依赖 {@code Level}，
-     * 离线自检不需要造一个世界出来。
-     */
-    public static List<Sketch> ofBody(final ResourceLocation dimension, final UUID body) {
+    /** 某个零件定义（旧参数名 body）上的草图。 */
+    public static List<Sketch> ofPart(final UUID partId) {
         final List<Sketch> out = new ArrayList<>();
-        for (final Sketch sketch : in(dimension)) {
-            if (sketch.body().equals(body)) {
+        for (final Sketch sketch : ALL) {
+            if (sketch.body().equals(partId)) {
                 out.add(sketch);
             }
         }
         return out;
     }
 
-    public static List<Sketch> ofBody(final Level level, final UUID body) {
-        return ofBody(level.dimension().location(), body);
+    /** 兼容旧调用名。 */
+    public static List<Sketch> ofBody(final ResourceLocation dimension, final UUID body) {
+        return ofPart(body);
     }
 
-    /** 按 id 找一张草图（编辑时用）。 */
+    public static List<Sketch> ofBody(final Level level, final UUID body) {
+        return ofPart(body);
+    }
+
+    /** 按 id 找一张草图（全局）。 */
     public static Sketch byId(final ResourceLocation dimension, final UUID id) {
-        for (final Sketch sketch : in(dimension)) {
+        for (final Sketch sketch : ALL) {
             if (sketch.id().equals(id)) {
                 return sketch;
             }
@@ -85,17 +89,13 @@ public final class SketchClientState {
         return byId(level.dimension().location(), id);
     }
 
-    /** 所有维度里的草图总数（自检/日志用）。 */
+    /** 全部草图定义总数（自检/日志用）。 */
     public static int total() {
-        int n = 0;
-        for (final List<Sketch> list : BY_DIMENSION.values()) {
-            n += list.size();
-        }
-        return n;
+        return ALL.size();
     }
 
     /** 只读快照，测试用。 */
-    public static Map<ResourceLocation, List<Sketch>> snapshot() {
-        return Collections.unmodifiableMap(BY_DIMENSION);
+    public static List<Sketch> snapshot() {
+        return Collections.unmodifiableList(ALL);
     }
 }

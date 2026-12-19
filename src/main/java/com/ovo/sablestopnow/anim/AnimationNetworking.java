@@ -83,7 +83,7 @@ public final class AnimationNetworking {
 
     // ============ 客户端 → 服务端：手动动作 ============
 
-    public record AnimActionPayload(UUID id, int action, double value)
+    public record AnimActionPayload(UUID instanceId, UUID id, int action, double value)
             implements CustomPacketPayload {
 
         public static final Type<AnimActionPayload> TYPE =
@@ -91,6 +91,7 @@ public final class AnimationNetworking {
 
         public static final StreamCodec<RegistryFriendlyByteBuf, AnimActionPayload> CODEC =
                 StreamCodec.composite(
+                        UUIDUtil.STREAM_CODEC, AnimActionPayload::instanceId,
                         UUIDUtil.STREAM_CODEC, AnimActionPayload::id,
                         ByteBufCodecs.VAR_INT, AnimActionPayload::action,
                         ByteBufCodecs.DOUBLE, AnimActionPayload::value,
@@ -101,7 +102,7 @@ public final class AnimationNetworking {
                     || !(context.level() instanceof final ServerLevel level)) {
                 return;
             }
-            AnimationService.manual(level, player, this.id, this.action, this.value);
+            AnimationService.manual(level, player, this.instanceId, this.id, this.action, this.value);
         }
 
         @Override
@@ -137,7 +138,7 @@ public final class AnimationNetworking {
 
     // ============ 服务端 → 客户端：运行期 t ============
 
-    public record AnimStatePayload(UUID id, double t, int output, boolean running,
+    public record AnimStatePayload(UUID instanceId, UUID id, double t, int output, boolean running,
                                    double rx, double ry, double rz,
                                    double tx, double ty, double tz)
             implements CustomPacketPayload {
@@ -145,10 +146,11 @@ public final class AnimationNetworking {
         public static final Type<AnimStatePayload> TYPE =
                 new Type<>(ResourceLocation.fromNamespaceAndPath(SablestopNow.MOD_ID, "anim_state"));
 
-        // StreamCodec.composite 最多 6 个字段；这里 10 个，手写。
+        // StreamCodec.composite 最多 6 个字段；这里 11 个，手写。
         public static final StreamCodec<RegistryFriendlyByteBuf, AnimStatePayload> CODEC =
                 StreamCodec.of(
                         (buf, p) -> {
+                            UUIDUtil.STREAM_CODEC.encode(buf, p.instanceId);
                             UUIDUtil.STREAM_CODEC.encode(buf, p.id);
                             buf.writeDouble(p.t);
                             buf.writeVarInt(p.output);
@@ -162,13 +164,14 @@ public final class AnimationNetworking {
                         },
                         buf -> new AnimStatePayload(
                                 UUIDUtil.STREAM_CODEC.decode(buf),
+                                UUIDUtil.STREAM_CODEC.decode(buf),
                                 buf.readDouble(), buf.readVarInt(), buf.readBoolean(),
                                 buf.readDouble(), buf.readDouble(), buf.readDouble(),
                                 buf.readDouble(), buf.readDouble(), buf.readDouble()));
 
         private void handle(final PacketContext context) {
-            AnimationClientState.setState(this.id, this.t, this.output, this.running,
-                    new AnimationPose(this.rx, this.ry, this.rz,
+            AnimationClientState.setState(this.instanceId, this.id, this.t, this.output,
+                    this.running, new AnimationPose(this.rx, this.ry, this.rz,
                             this.tx, this.ty, this.tz));
         }
 
@@ -200,8 +203,9 @@ public final class AnimationNetworking {
                 new CompoundTag(), up ? CMD_UP : CMD_DOWN, id));
     }
 
-    public static void sendAction(final UUID id, final int action, final double value) {
-        VeilPacketManager.server().sendPacket(new AnimActionPayload(id, action, value));
+    public static void sendAction(final UUID instanceId, final UUID id,
+                                  final int action, final double value) {
+        VeilPacketManager.server().sendPacket(new AnimActionPayload(instanceId, id, action, value));
     }
 
     // ============ 服务端广播 ============
@@ -216,9 +220,8 @@ public final class AnimationNetworking {
             return;
         }
         for (final ServerLevel target : server.getAllLevels()) {
-            final SyncAnimationsPayload payload = new SyncAnimationsPayload(
-                    target.dimension().location(),
-                    snapshotData(level), snapshotStates(level));
+            // 定义是全局的；运行期状态按目标维度自己的实例表生成。
+            final SyncAnimationsPayload payload = snapshot(target);
             for (final ServerPlayer player : target.players()) {
                 VeilPacketManager.player(player).sendPacket(payload);
             }
@@ -226,7 +229,7 @@ public final class AnimationNetworking {
     }
 
     public static void sendAllTo(final ServerPlayer player) {
-        for (final ServerLevel level : player.server.getAllLevels()) {
+        if (player.level() instanceof final ServerLevel level) {
             VeilPacketManager.player(player).sendPacket(snapshot(level));
         }
     }
@@ -237,12 +240,14 @@ public final class AnimationNetworking {
         }
     }
 
-    /** 运行期状态：只发给同维度玩家。 */
-    public static void broadcastState(final ServerLevel level, final Animation animation,
+    /** 运行期状态：只发给同维度玩家（按实例区分）。 */
+    public static void broadcastState(final ServerLevel level,
+                                      final com.ovo.sablestopnow.part.PartInstance instance,
+                                      final Animation animation,
                                       final AnimationRuntime runtime) {
         final AnimationPose pose = runtime.pose();
         final AnimStatePayload payload = new AnimStatePayload(
-                animation.id(), runtime.t(), runtime.output(), runtime.running(),
+                instance.id(), animation.id(), runtime.t(), runtime.output(), runtime.running(),
                 pose.rx(), pose.ry(), pose.rz(), pose.tx(), pose.ty(), pose.tz());
         for (final ServerPlayer player : level.players()) {
             VeilPacketManager.player(player).sendPacket(payload);
@@ -260,21 +265,28 @@ public final class AnimationNetworking {
 
     private static CompoundTag snapshotStates(final ServerLevel level) {
         final AnimationData data = AnimationData.get(level);
+        final var instanceData = com.ovo.sablestopnow.part.PartInstanceData.get(level);
         final CompoundTag states = new CompoundTag();
         final ListTag list = new ListTag();
-        for (final Animation animation : data.all().values()) {
-            final AnimationRuntime runtime = AnimationService.runtime(level, animation.id());
-            final CompoundTag e = new CompoundTag();
-            e.put("id", NbtUtils.createUUID(animation.id()));
-            e.putDouble("t", runtime == null ? animation.savedT() : runtime.t());
-            final AnimationPose pose = runtime == null ? AnimationPose.ZERO : runtime.pose();
-            e.putDouble("rx", pose.rx());
-            e.putDouble("ry", pose.ry());
-            e.putDouble("rz", pose.rz());
-            e.putDouble("tx", pose.tx());
-            e.putDouble("ty", pose.ty());
-            e.putDouble("tz", pose.tz());
-            list.add(e);
+        for (final com.ovo.sablestopnow.part.PartInstance instance : instanceData.all().values()) {
+            for (final Animation animation : data.ofPart(instance.partId())) {
+                final AnimationRuntime runtime =
+                        AnimationService.runtime(level, instance.id(), animation.id());
+                final CompoundTag e = new CompoundTag();
+                e.put("instance", NbtUtils.createUUID(instance.id()));
+                e.put("id", NbtUtils.createUUID(animation.id()));
+                e.putDouble("t", runtime == null
+                        ? instanceData.animationState(instance.id(), animation.id(),
+                                animation.savedT()) : runtime.t());
+                final AnimationPose pose = runtime == null ? AnimationPose.ZERO : runtime.pose();
+                e.putDouble("rx", pose.rx());
+                e.putDouble("ry", pose.ry());
+                e.putDouble("rz", pose.rz());
+                e.putDouble("tx", pose.tx());
+                e.putDouble("ty", pose.ty());
+                e.putDouble("tz", pose.tz());
+                list.add(e);
+            }
         }
         states.put("states", list);
         return states;

@@ -4,8 +4,14 @@
 // 需要 Minecraft NBT/SavedData 与 JOML 类，走完整 classpath。
 // 最后一行固定输出 PART_DATA_CHECK=OK checks=N failures=0 供 verify-all.ps1 grep。
 
+import com.ovo.sablestopnow.anim.Animation;
 import com.ovo.sablestopnow.anim.AnimationData;
+import com.ovo.sablestopnow.anim.AnimationInput;
+import com.ovo.sablestopnow.anim.AnimationMath;
+import com.ovo.sablestopnow.anim.AnimationMode;
+import com.ovo.sablestopnow.anim.AnimationNames;
 import com.ovo.sablestopnow.geom.BodyFaceRef;
+import com.ovo.sablestopnow.part.CollisionKey;
 import com.ovo.sablestopnow.part.InstanceTransform;
 import com.ovo.sablestopnow.part.PartDefinition;
 import com.ovo.sablestopnow.part.PartDefinitionData;
@@ -70,6 +76,7 @@ public final class PartDataCheck {
         testStaleBodies();
         testValidation();
         testMigrationMerge();
+        testInstanceKeysAndCommunicationNames();
 
         System.out.println("=== " + checks + " checks, " + failures + " failures ===");
         System.out.println("PART_DATA_CHECK=" + (failures == 0 ? "OK" : "FAIL")
@@ -377,6 +384,57 @@ public final class PartDataCheck {
                 new PartDefinitionData(), new PartInstanceData());
         check(globalSolids2.all().containsKey(cross.id()), "cross-ref legacy data preserved");
         check(!crossSummary.crossRefs().isEmpty(), "cross-ref migration reports warning");
+    }
+
+    private static Animation sampleAnimation(final UUID partId, final String ccName,
+                                             final String channelName, final int nameNo) {
+        return new Animation(UUID.randomUUID(), partId, nameNo, 0, List.of(),
+                0, 0, 0, AnimationMath.IDENTITY_FRAME,
+                0, 0, 0, 0, 0, 0,
+                0, 0, 0, 0, 0, 0,
+                1, 1, 1, 0.5, 0.5, 0.5, 0.5, 0, 1,
+                AnimationMode.PULSE, AnimationInput.MANUAL, false,
+                "", "", channelName, List.of(), List.of(), true, 0.0, ccName);
+    }
+
+    private static void testInstanceKeysAndCommunicationNames() {
+        final UUID body = UUID.randomUUID();
+        final UUID part = UUID.randomUUID();
+        final PartInstance instance1 = PartInstance.root(UUID.randomUUID(), part, body,
+                1, "A", InstanceTransform.IDENTITY, 0);
+        final PartInstance instance2 = PartInstance.root(UUID.randomUUID(), part, body,
+                2, "B", InstanceTransform.IDENTITY, 1);
+        final Animation animation = sampleAnimation(part, "door", "ctrl", 1);
+
+        check("door#1".equals(AnimationNames.ccName(animation, instance1)),
+                "cc effective name instance 1");
+        check("door#2".equals(AnimationNames.ccName(animation, instance2)),
+                "cc effective name instance 2");
+        check("ctrl#1".equals(AnimationNames.channelName(animation, instance1)),
+                "channel effective name instance 1");
+        check("ctrl#2".equals(AnimationNames.channelName(animation, instance2)),
+                "channel effective name instance 2");
+        final Animation blank = sampleAnimation(part, "", "", 3);
+        check("anim_3#1".equals(AnimationNames.ccName(blank, instance1)),
+                "blank cc name uses anim_<nameNo> base");
+        check("#1".equals(AnimationNames.channelName(blank, instance1)),
+                "blank channel name gets #instanceNo suffix");
+
+        final UUID feature = UUID.randomUUID();
+        final CollisionKey k1 = new CollisionKey(body, instance1.id(), feature);
+        final CollisionKey k2 = new CollisionKey(body, instance2.id(), feature);
+        check(!k1.equals(k2), "same feature across instances has distinct collision key");
+        check(k1.hashCode() != k2.hashCode() || !k1.equals(k2),
+                "collision key hash/equality distinguishes instances");
+        final java.util.HashSet<CollisionKey> keys = new java.util.HashSet<>();
+        keys.add(k1);
+        keys.add(k2);
+        check(keys.size() == 2, "hash set keeps both instance collision keys");
+        final com.ovo.sablestopnow.anim.AnimationKey a1 =
+                new com.ovo.sablestopnow.anim.AnimationKey(instance1.id(), animation.id());
+        final com.ovo.sablestopnow.anim.AnimationKey a2 =
+                new com.ovo.sablestopnow.anim.AnimationKey(instance2.id(), animation.id());
+        check(!a1.equals(a2), "animation runtime key distinguishes instances");
     }
 
     private static boolean defaultNameMatches(final String name, final UUID id) {

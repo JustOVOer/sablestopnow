@@ -20,8 +20,13 @@ public final class PartCompat {
             return null;
         }
         final PartDefinitionData definitions = PartDefinitionData.get(level);
+        final boolean existed = definitions.byId(owner) != null;
         final PartDefinition definition = definitions.computeIfAbsent(owner, PartDefinition.defaultName(owner));
-        PartInstanceData.get(level).ensureDefaultInstance(owner, owner, definition.name());
+        // 只有旧路径首次创建定义时才补默认实例；已有定义（包括 P2+ 的新定义）
+        // 绝不能按 owner 当成 body 自动生成实例。
+        if (!existed) {
+            PartInstanceData.get(level).ensureDefaultInstance(owner, owner, definition.name());
+        }
         return definition;
     }
 }

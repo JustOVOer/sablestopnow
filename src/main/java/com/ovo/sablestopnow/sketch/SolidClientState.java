@@ -24,23 +24,24 @@ import java.util.concurrent.Executors;
  */
 public final class SolidClientState {
 
-    private static final Map<ResourceLocation, List<Solid>> BY_DIMENSION = new HashMap<>();
+    /** P2：全局零件定义集合（不按维度分桶）。 */
+    private static List<Solid> ALL = List.of();
 
     private SolidClientState() {
     }
 
-    /** 收到一个维度的全量同步：整份替换。 */
+    /** 收到全局全量同步：整份替换。 */
     public static void accept(final ResourceLocation dimension, final CompoundTag data) {
         // 用与服务端**同一个**解码器（SolidData.load），坏记录逐条跳过。
         final long t0 = System.nanoTime();
         final SolidData parsed = SolidData.load(data, null);
-        BY_DIMENSION.put(dimension, List.copyOf(parsed.all().values()));
-        System.out.println("[load] solids-parse dim=" + dimension + " n="
+        ALL = List.copyOf(parsed.all().values());
+        System.out.println("[load] solids-parse (global, recvDim=" + dimension + ") n="
                 + parsed.all().size() + " ms=" + ((System.nanoTime() - t0) / 1_000_000L));
     }
 
     public static synchronized void clear() {
-        BY_DIMENSION.clear();
+        ALL = List.of();
         placedSig = "";
         placedCache = List.of();
         BODY_CACHE.clear();
@@ -67,8 +68,8 @@ public final class SolidClientState {
         if (dimension == null || solidId == null || screenTag == null) {
             return;
         }
-        final List<Solid> old = BY_DIMENSION.get(dimension);
-        if (old == null) {
+        final List<Solid> old = ALL;
+        if (old.isEmpty()) {
             return;
         }
         final Screen screen = Screen.load(screenTag);
@@ -86,34 +87,39 @@ public final class SolidClientState {
                 return;
             }
             next.set(i, solid.withShape(text.withScreen(screen)));
-            BY_DIMENSION.put(dimension, List.copyOf(next));
+            ALL = List.copyOf(next);
             return;
         }
     }
 
-    /** 某个维度的全部实体。 */
+    /** 全部实体定义（全局，忽略维度）。 */
     public static List<Solid> in(final ResourceLocation dimension) {
-        return BY_DIMENSION.getOrDefault(dimension, List.of());
+        return ALL;
     }
 
-    /** 当前维度的全部实体。 */
+    /** 全部实体定义（全局）。 */
     public static List<Solid> current(final Level level) {
-        return in(level.dimension().location());
+        return ALL;
     }
 
-    /** 某个维度里属于某个结构的实体（设计树按结构分组）。 */
-    public static List<Solid> ofBody(final ResourceLocation dimension, final UUID body) {
+    /** 某个零件定义上的全部实体。 */
+    public static List<Solid> ofPart(final UUID partId) {
         final List<Solid> out = new ArrayList<>();
-        for (final Solid solid : in(dimension)) {
-            if (solid.body().equals(body)) {
+        for (final Solid solid : ALL) {
+            if (solid.body().equals(partId)) {
                 out.add(solid);
             }
         }
         return out;
     }
 
+    /** 兼容旧调用名。 */
+    public static List<Solid> ofBody(final ResourceLocation dimension, final UUID body) {
+        return ofPart(body);
+    }
+
     public static List<Solid> ofBody(final Level level, final UUID body) {
-        return ofBody(level.dimension().location(), body);
+        return ofPart(body);
     }
 
     /**
@@ -157,7 +163,7 @@ public final class SolidClientState {
     }
 
     /** 一次求值计划。 */
-    private record Plan(ResourceLocation dimension, String sig, List<BodyInput> bodies,
+    private record Plan(String sig, List<BodyInput> bodies,
                         List<Solid> allSolids, List<Sketch> sketches,
                         boolean crossBody, List<UUID> dirty) {
     }
@@ -183,13 +189,13 @@ public final class SolidClientState {
     }
 
     public static synchronized List<Solid.Placed> placed(final ResourceLocation dimension) {
-        final List<Solid> solids = in(dimension);
+        final List<Solid> solids = ALL;
         final List<Sketch> sketches = SketchClientState.in(dimension);
         // 同步包没换过列表 ⇒ 内容不可能变。直接返回，避免每帧拼全量草图文案。
-        if (dimension.equals(lastDimension) && solids == lastSolids && sketches == lastSketches) {
+        if (solids == lastSolids && sketches == lastSketches) {
             return placedCache;
         }
-        final Plan plan = plan(dimension, solids, sketches);
+        final Plan plan = plan(solids, sketches);
         lastDimension = dimension;
         lastSolids = solids;
         lastSketches = sketches;
@@ -202,7 +208,7 @@ public final class SolidClientState {
         final Map<UUID, List<Solid.Placed>> stable = new HashMap<>();
         final List<UUID> dirty = new ArrayList<>();
         for (final BodyInput bi : plan.bodies()) {
-            final String key = bodyKey(dimension, bi.body());
+            final String key = bodyKey(bi.body());
             final BodyCache cached = BODY_CACHE.get(key);
             if (!plan.crossBody() && cached != null
                     && cached.geomSig().equals(bi.geomSig())) {
@@ -219,7 +225,7 @@ public final class SolidClientState {
             final List<Solid.Placed> out = new ArrayList<>();
             for (final BodyInput bi : plan.bodies()) {
                 final List<Solid.Placed> part = stable.getOrDefault(bi.body(), List.of());
-                next.put(bodyKey(dimension, bi.body()),
+                next.put(bodyKey(bi.body()),
                         new BodyCache(bi.geomSig(), bi.appearanceSig(), part));
                 out.addAll(part);
             }
@@ -231,9 +237,8 @@ public final class SolidClientState {
         return placedCache;
     }
 
-    /** 由当前镜像构造求值计划；签名只在这里算一次。 */
-    private static Plan plan(final ResourceLocation dimension, final List<Solid> solids,
-                             final List<Sketch> sketches) {
+    /** 由当前全局镜像构造求值计划；签名只在这里算一次。 */
+    private static Plan plan(final List<Solid> solids, final List<Sketch> sketches) {
         final java.util.LinkedHashMap<UUID, List<Solid>> groups = new java.util.LinkedHashMap<>();
         for (final Solid s : solids) {
             groups.computeIfAbsent(s.body(), k -> new ArrayList<>()).add(s);
@@ -245,7 +250,6 @@ public final class SolidClientState {
         final boolean crossBody = hasCrossBodyRefs(solids);
         final List<BodyInput> bodies = new ArrayList<>(groups.size());
         final StringBuilder sig = new StringBuilder(128);
-        sig.append(dimension).append('|');
         for (final Map.Entry<UUID, List<Solid>> e : groups.entrySet()) {
             final List<Solid> bodySolids = new ArrayList<>(e.getValue());
             bodySolids.sort(java.util.Comparator.comparingInt(Solid::index)
@@ -262,7 +266,7 @@ public final class SolidClientState {
                 dirty.add(bi.body());
             }
         }
-        return new Plan(dimension, sig.toString(), List.copyOf(bodies), solids, sketches,
+        return new Plan(sig.toString(), List.copyOf(bodies), solids, sketches,
                 crossBody, List.copyOf(dirty));
     }
 
@@ -324,8 +328,8 @@ public final class SolidClientState {
         return null;
     }
 
-    private static String bodyKey(final ResourceLocation dimension, final UUID body) {
-        return dimension + "#" + body;
+    private static String bodyKey(final UUID body) {
+        return body.toString();
     }
 
     private static void publish(final String sig, final Map<String, BodyCache> next,
@@ -375,7 +379,7 @@ public final class SolidClientState {
                 final List<Solid.Placed> part = dirty.contains(bi.body())
                         ? byBody.getOrDefault(bi.body(), List.of())
                         : stable.getOrDefault(bi.body(), List.of());
-                next.put(bodyKey(plan.dimension(), bi.body()),
+                next.put(bodyKey(bi.body()),
                         new BodyCache(bi.geomSig(), bi.appearanceSig(), part));
                 out.addAll(part);
             }
@@ -571,21 +575,22 @@ public final class SolidClientState {
     private static List<Solid.Placed> bodyViewSource;
     private static final Map<UUID, List<Solid.Placed>> BODY_VIEWS = new HashMap<>();
 
-    public static List<Solid.Placed> placedOfBody(final Level level, final UUID body) {
-        return placedOfBody(level.dimension().location(), body);
+    /** 某个零件定义的求值结果（定义局部系，全局共享）。 */
+    public static List<Solid.Placed> placedOfPart(final Level level, final UUID partId) {
+        return placedOfPart(level.dimension().location(), partId);
     }
 
-    public static synchronized List<Solid.Placed> placedOfBody(final ResourceLocation dimension,
-                                                               final UUID body) {
+    public static synchronized List<Solid.Placed> placedOfPart(final ResourceLocation dimension,
+                                                               final UUID partId) {
         final List<Solid.Placed> all = placed(dimension);
         if (all != bodyViewSource) {
             bodyViewSource = all;
             BODY_VIEWS.clear();
         }
-        if (body == null) {
+        if (partId == null) {
             return List.of();
         }
-        return BODY_VIEWS.computeIfAbsent(body, b -> {
+        return BODY_VIEWS.computeIfAbsent(partId, b -> {
             final List<Solid.Placed> out = new ArrayList<>();
             for (final Solid.Placed p : all) {
                 if (p != null && p.solid() != null && b.equals(p.solid().body())) {
@@ -594,6 +599,15 @@ public final class SolidClientState {
             }
             return List.copyOf(out);
         });
+    }
+
+    /** 兼容旧调用名；参数实际上是零件定义 id（旧数据里等于 body id）。 */
+    public static List<Solid.Placed> placedOfBody(final Level level, final UUID body) {
+        return placedOfPart(level, body);
+    }
+
+    public static List<Solid.Placed> placedOfBody(final ResourceLocation dimension, final UUID body) {
+        return placedOfPart(dimension, body);
     }
 
     /** 按 id 找一个实体（编辑/删除时用）。 */
@@ -610,17 +624,13 @@ public final class SolidClientState {
         return byId(level.dimension().location(), id);
     }
 
-    /** 所有维度里的实体总数（自检/日志用）。 */
+    /** 全局实体定义总数（自检/日志用）。 */
     public static int total() {
-        int n = 0;
-        for (final List<Solid> list : BY_DIMENSION.values()) {
-            n += list.size();
-        }
-        return n;
+        return ALL.size();
     }
 
     /** 只读快照，测试用。 */
-    public static Map<ResourceLocation, List<Solid>> snapshot() {
-        return Collections.unmodifiableMap(BY_DIMENSION);
+    public static List<Solid> snapshot() {
+        return Collections.unmodifiableList(ALL);
     }
 }

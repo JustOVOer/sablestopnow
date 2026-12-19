@@ -244,7 +244,8 @@ public final class SketchDataCheck {
                 overworld.save(new CompoundTag(), null));
 
         eq(com.ovo.sablestopnow.sketch.SketchClientState.in(dimA).size(), 1, "维度 A 收到 1 张");
-        eq(com.ovo.sablestopnow.sketch.SketchClientState.in(dimB).size(), 0, "维度 B 还是空的");
+        eq(com.ovo.sablestopnow.sketch.SketchClientState.in(dimB).size(), 1,
+                "P2 全局零件库：维度 B 也看到同一份定义");
         eq(com.ovo.sablestopnow.sketch.SketchClientState.total(), 1, "总数 1");
         check(com.ovo.sablestopnow.sketch.SketchClientState.byId(dimA, a.id()) != null,
                 "按 id 找得到");
@@ -259,6 +260,8 @@ public final class SketchDataCheck {
         eq(com.ovo.sablestopnow.sketch.SketchClientState.in(dimA).size(), 1, "整份替换而非追加");
         check(com.ovo.sablestopnow.sketch.SketchClientState.byId(dimA, b.id()) != null,
                 "替换后是新那张");
+        check(com.ovo.sablestopnow.sketch.SketchClientState.byId(dimB, b.id()) != null,
+                "全局镜像在另一个维度也能查到新那张");
         check(com.ovo.sablestopnow.sketch.SketchClientState.byId(dimA, a.id()) == null,
                 "旧那张已经不在了");
 
@@ -267,6 +270,7 @@ public final class SketchDataCheck {
         garbage.putString("sketches", "not a list");
         com.ovo.sablestopnow.sketch.SketchClientState.accept(dimB, garbage);
         eq(com.ovo.sablestopnow.sketch.SketchClientState.in(dimB).size(), 0, "坏包不产生草图");
+        eq(com.ovo.sablestopnow.sketch.SketchClientState.total(), 0, "全局镜像整份替换为空");
 
         com.ovo.sablestopnow.sketch.SketchClientState.clear();
         eq(com.ovo.sablestopnow.sketch.SketchClientState.total(), 0, "clear 之后清空");

@@ -31,32 +31,32 @@ public final class TriggerService {
     }
 
     public static void use(final ServerLevel level, final ServerPlayer player,
-                           final UUID triggerId) {
+                           final UUID instanceId, final UUID triggerId) {
         final Solid solid = SolidData.get(level).all().get(triggerId);
         final Solid.Shape.TriggerPoint tp = solid == null ? null : solid.trigger();
         if (tp == null) {
             return;
         }
-        final ServerSubLevelContainer container = SubLevelContainer.getContainer(level);
-        if (container == null) {
+        final var instanceData = com.ovo.sablestopnow.part.PartInstanceData.get(level);
+        com.ovo.sablestopnow.part.PartInstance instance = instanceData.byId(instanceId);
+        if (instance == null && !instanceData.legacyMigrated()
+                && instanceId != null && instanceId.equals(solid.body())) {
+            instance = com.ovo.sablestopnow.anim.AnimationService.legacyInstance(instanceId);
+        }
+        if (instance == null || !instance.partId().equals(solid.body())) {
             return;
         }
-        ServerSubLevel body = null;
-        for (final ServerSubLevel sub : container.getAllSubLevels()) {
-            if (sub.getUniqueId().equals(solid.body())) {
-                body = sub;
-                break;
-            }
-        }
+        final ServerSubLevel body = com.ovo.sablestopnow.anim.AnimationService
+                .bodyOf(level, instance.bodyId());
         if (body == null) {
             return;
         }
         double px = tp.ox();
         double py = tp.oy();
         double pz = tp.oz();
-        // P6：触发点随所属动画组移动 → 坐下位置也用动画后的局部点
+        // 触发点随所属动画组移动 → 坐下位置也用动画后的局部点
         final org.joml.Matrix4d anim =
-                com.ovo.sablestopnow.anim.AnimationService.triggerMatrix(level, triggerId);
+                com.ovo.sablestopnow.anim.AnimationService.triggerMatrix(level, instanceId, triggerId);
         if (anim != null) {
             final org.joml.Vector3d p = anim.transformPosition(
                     new org.joml.Vector3d(px, py, pz));
@@ -64,7 +64,11 @@ public final class TriggerService {
             py = p.y;
             pz = p.z;
         }
-        final Vec3 center = body.logicalPose().transformPosition(new Vec3(px, py, pz));
+        // 定义局部 → 实例变换 → body plot 局部 → 世界
+        final org.joml.Vector3d bodyLocal = instance.transform().apply(
+                new org.joml.Vector3d(px, py, pz));
+        final Vec3 center = body.logicalPose().transformPosition(
+                new Vec3(bodyLocal.x, bodyLocal.y, bodyLocal.z));
         // 可触及范围校验（+2 格余量：座位在圆内、玩家可能够到边缘）
         final double reach = player.blockInteractionRange() + 2.0;
         if (player.position().distanceTo(center) > reach) {

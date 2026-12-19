@@ -5,6 +5,8 @@ import com.mojang.blaze3d.vertex.VertexConsumer;
 import com.ovo.sablestopnow.SablestopNow;
 import com.ovo.sablestopnow.anim.AnimationMath;
 import com.ovo.sablestopnow.client.anim.AnimationRender;
+import com.ovo.sablestopnow.client.part.ClientPartInstances;
+import com.ovo.sablestopnow.part.PartInstance;
 import com.ovo.sablestopnow.sketch.Sketch;
 import com.ovo.sablestopnow.sketch.SketchClientState;
 import com.ovo.sablestopnow.sketch.SketchDof;
@@ -32,6 +34,7 @@ import org.joml.Matrix3d;
 import org.joml.Matrix4d;
 import org.joml.Vector3d;
 
+import java.util.ArrayList;
 import java.util.HashMap;
 import java.util.List;
 import java.util.Map;
@@ -62,6 +65,11 @@ public final class SketchRenderer {
 
     /** 一个按贴图合并的普通实体批次（RenderType 必须只建一次，否则 getBuffer 会新建 builder）。 */
     private record SolidBatch(MultiBufferSource.BufferSource source, VertexConsumer vc) {
+    }
+
+    /** 一次实例渲染：实例合成位姿 + 该实例引用的零件定义局部几何。 */
+    private record RenderInstance(Pose3dc pose, PartInstance instance,
+                                  List<Solid.Placed> placed) {
     }
 
     /** 圆/圆弧**圆心**的常驻标记色 ✓（与小点区分开 ✓ 见 C-2 用户要求）。 */
@@ -322,6 +330,7 @@ public final class SketchRenderer {
         }
         // ★ 需求：进入草图时**其它模型半透明 10%** ✓
         ghostAlpha = sketching ? 0.10f : 1.0f;
+        final float baseGhostAlpha = ghostAlpha;
         // 切割 CSG 诊断（只在变化时打一次 ✓）
         final String csgDiag = com.ovo.sablestopnow.sketch.Solid.lastCsgDiag;
         if (!csgDiag.equals(lastCsgDiagLogged)) {
@@ -341,6 +350,22 @@ public final class SketchRenderer {
         final Map<UUID, ClientSubLevel> byId = new HashMap<>();
         for (final ClientSubLevel sub : container.getAllSubLevels()) {
             byId.put(sub.getUniqueId(), sub);
+        }
+        // P2：按“物理结构 → 零件实例 → 定义几何”渲染；实例变换只进入合成位姿，不重跑 CSG。
+        final List<RenderInstance> renderInstances = new ArrayList<>();
+        for (final ClientSubLevel sub : container.getAllSubLevels()) {
+            if (sub.isRemoved() || sub.renderPose() == null) {
+                continue;
+            }
+            for (final PartInstance instance
+                    : ClientPartInstances.renderableOfBody(level, sub.getUniqueId())) {
+                final Pose3dc ipose = ClientPartInstances.pose(sub, instance);
+                if (ipose == null) {
+                    continue;
+                }
+                renderInstances.add(new RenderInstance(ipose, instance,
+                        SolidClientState.placedOfPart(level, instance.partId())));
+            }
         }
 
         final Camera camera = event.getCamera();
@@ -395,17 +420,17 @@ public final class SketchRenderer {
         //   带 CTM 边框/半透明 ghost 的实体仍走各自的 buffer（边框必须在它自己的实体之后提交）。
         final Map<net.minecraft.resources.ResourceLocation, SolidBatch> solidBatches = new HashMap<>();
         // 拉伸实体：从**轮廓**生成的棱柱线框（不是碰撞用的盒分解 —— 那会让圆看起来像一堆方块）。
-        for (final Solid.Placed placed : solids) {
-            final ClientSubLevel ssub = byId.get(placed.solid().body());
-            if (ssub == null) {
-                continue; // 结构还没同步过来 —— 跳过，不要当成"结构没了"
-            }
+        for (final RenderInstance ri : renderInstances) {
+            final Pose3dc sPose = ri.pose();
+            // 实例半透明/显隐只影响渲染（可见实例已由 renderableOfBody 过滤）。
+            ghostAlpha = ri.instance().translucent()
+                    ? Math.min(baseGhostAlpha, 0.5f) : baseGhostAlpha;
+            for (final Solid.Placed placed : ri.placed()) {
             // ★ 用户要求：编辑草图时，**这张草图对应的拉伸要隐藏** ✓
             //   （其它模型半透明 10% ✓；自己那个体挡住视线就没法画了 ✗）
             if (sketching && editingId != null && editingId.equals(placed.solid().sketchId())) {
                 continue;
             }
-            final Pose3dc sPose = ssub.renderPose();
             // 贴图：先按方块 id 取三张 sprite 子矩形（带缓存），取不到就只画线框。
             final com.ovo.sablestopnow.sketch.SolidAppearance look = placed.solid().appearance();
             final SolidTextureCache.Faces faces = look.hasTexture()
@@ -460,7 +485,8 @@ public final class SketchRenderer {
                                         ? net.minecraft.client.renderer.RenderType.entityTranslucent(repeatTex)
                                         : net.minecraft.client.renderer.RenderType.entityCutout(repeatTex));
                     }
-                    textured += drawTexturedSolid(vcRepeat, pose, cameraPos, sPose, placed, renderFaces,
+                    textured += drawTexturedSolid(vcRepeat, pose, cameraPos, sPose,
+                            ri.instance().id(), placed, renderFaces,
                             look.blocksPerTile(), repeatTex);
                     if (needsBorder) {
                         if (ctm != null) {
@@ -474,7 +500,8 @@ public final class SketchRenderer {
                             final VertexConsumer vcBorderV = bufV.getBuffer(
                                     net.minecraft.client.renderer.RenderType.entityCutoutNoCull(
                                             ctm.bandV()));
-                            drawTextureBorder(vcBorderH, vcBorderV, pose, cameraPos, sPose, placed,
+                            drawTextureBorder(vcBorderH, vcBorderV, pose, cameraPos, sPose,
+                                    ri.instance().id(), placed,
                                     faces, ctm.border(), look.blocksPerTile(),
                                     ctm.borderU(), ctm.borderV());
                             bufH.endBatch();
@@ -484,12 +511,14 @@ public final class SketchRenderer {
                             final VertexConsumer vcBorder = borderBuf.getBuffer(
                                     net.minecraft.client.renderer.RenderType.entityCutoutNoCull(
                                             packCtm.border()));
-                            drawTextureBorder(vcBorder, vcBorder, pose, cameraPos, sPose, placed,
+                            drawTextureBorder(vcBorder, vcBorder, pose, cameraPos, sPose,
+                                    ri.instance().id(), placed,
                                     faces, packCtm.border(), look.blocksPerTile(),
                                     packCtm.borderU(), packCtm.borderV());
                             borderBuf.endBatch();
                         } else {
-                            drawTextureBorder(vcRepeat, vcRepeat, pose, cameraPos, sPose, placed,
+                            drawTextureBorder(vcRepeat, vcRepeat, pose, cameraPos, sPose,
+                                    ri.instance().id(), placed,
                                     faces, null, look.blocksPerTile(), 0.0625f, 0.0625f);
                         }
                     }
@@ -497,18 +526,20 @@ public final class SketchRenderer {
                         own.endBatch();
                     }
                 } else {
-                    textured += drawTexturedSolid(vcTex, pose, cameraPos, sPose, placed, renderFaces,
+                    textured += drawTexturedSolid(vcTex, pose, cameraPos, sPose,
+                            ri.instance().id(), placed, renderFaces,
                             look.blocksPerTile(), null);
                     if (CTM_BORDERS_ENABLED
                             && (ctm != null || packCtm != null || look.connected())) {
-                        drawTextureBorder(vcTex, vcTex, pose, cameraPos, sPose, placed, faces,
+                        drawTextureBorder(vcTex, vcTex, pose, cameraPos, sPose,
+                                ri.instance().id(), placed, faces,
                                 null, look.blocksPerTile(), 0.0625f, 0.0625f);
                     }
                 }
             }
             if (vcDebug != null) {
                 debugLines += drawCollisionBoxes(vcDebug, pose, cameraPos, sPose,
-                        placed, sketches, DEBUG_BOX_COLOR);
+                        ri.instance().id(), placed, sketches, DEBUG_BOX_COLOR);
             }
             // ⚠ **有贴图时就不画线框**（用户 2026-10 的要求：方便观察贴图是否成功）。
             //   线框压在贴图上会让人看不清"到底贴上没有、贴得对不对"。
@@ -520,7 +551,7 @@ public final class SketchRenderer {
                 flushSolidBatches(solidBatches);
                 for (final Vector3d[] seg : placed.edges()) {
                     // 动画：线段用中点所在分量的矩阵（一条线不会跨两个分量）
-                    final Matrix4d segAnim = AnimationRender.forPoint(placed,
+                    final Matrix4d segAnim = AnimationRender.forPoint(ri.instance().id(), placed,
                             (seg[0].x + seg[1].x) * 0.5,
                             (seg[0].y + seg[1].y) * 0.5,
                             (seg[0].z + seg[1].z) * 0.5);
@@ -534,7 +565,9 @@ public final class SketchRenderer {
                     drawn++;
                 }
             }
+            }
         }
+        ghostAlpha = baseGhostAlpha;
         // 文字特征：贴在面上的多行文字（不是材料，单独画）
         // ⚠ 必须在实体批次 `texBuf.endBatch()` **之后**再画：否则文字先提交、
         // 模型后提交，深度上会被模型盖住（用户实测“文字仍被遮挡”）。
@@ -544,7 +577,7 @@ public final class SketchRenderer {
         if (dbgBuf != null) {
             dbgBuf.endBatch();
         }
-        drawn += drawTextFeatures(pose, cameraPos, level, byId);
+        drawn += drawTextFeatures(pose, cameraPos, level, renderInstances);
         // 两条独立管线各自收尾（它们用的是自己的 immediate 源，不会和上面的 buffers 互相影响）
         // ★ 用户要求：草图视图不再渲染基准面（编辑/选面阶段都隐藏）。
         //   基准面拾取仍由 PlanePick 工作，不依赖这里画出来的框。
@@ -686,19 +719,16 @@ public final class SketchRenderer {
         // ★ item 7：**基准面特征**画成半透明面片 + 描边 ✓
         // ★ 基准面特征在 placeAll 里被跳过（不是材料）⇒ 不能从 placed 里找，
         //   必须从**全部实体**里找，否则"创建了但看不见"（用户实测）✓
-        for (final Solid planeSolid : com.ovo.sablestopnow.sketch.SolidClientState.in(level.dimension().location())) {
-            if (com.ovo.sablestopnow.client.SketchClient.active()) {
-                break; // 草图视图内不画基准面
+        if (!com.ovo.sablestopnow.client.SketchClient.active()) {
+        for (final RenderInstance ri : renderInstances) {
+            for (final Solid planeSolid : SolidClientState.ofPart(ri.instance().partId())) {
+                if (!(planeSolid.shape() instanceof final Solid.Shape.Plane plane)) {
+                    continue;
+                }
+                drawn += drawPlaneFeature(vcq, pose, cameraPos, ri.pose(), plane, planeSolid.id());
+                pendingPlaneLabels.add(new Object[] {ri.pose(), plane, planeSolid.id()});
             }
-            if (!(planeSolid.shape() instanceof final Solid.Shape.Plane plane)) {
-                continue;
-            }
-            final ClientSubLevel psub = byId.get(planeSolid.body());
-            if (psub == null) {
-                continue;
-            }
-            drawn += drawPlaneFeature(vcq, pose, cameraPos, psub, plane, planeSolid.id());
-            pendingPlaneLabels.add(new Object[] {psub.renderPose(), plane, planeSolid.id()});
+        }
         }
         // ★ item 6：**树行悬停 ⇒ 高亮对应特征** ✓（橙色描边，不改选择集）
         if (!sketching && (com.ovo.sablestopnow.client.model.FeatureHighlight.id() != null
@@ -708,26 +738,24 @@ public final class SketchRenderer {
                     : com.ovo.sablestopnow.client.model.ModelUi.selectedSolid();
             final float[] hot = {1.00f, 0.48f, 0.10f};
             boolean highlighted = false;
-            for (final Solid.Placed placed : solids) {
-                if (hl == null || !hl.equals(placed.solid().id())) {
-                    continue;
-                }
-                highlighted = true;
-                final ClientSubLevel hsub = byId.get(placed.solid().body());
-                if (hsub == null) {
-                    continue;
-                }
-                final Pose3dc hp = hsub.renderPose();
-                final Vector3d hn = placed.planeNormal();
-                if (hn != null) {
-                    final org.joml.Vector3d w = hp.transformPosition(hn, new org.joml.Vector3d());
-                    final Vec3 up = new Vec3(w.x, w.y, w.z);
-                    quadUp = up.lengthSqr() < 1.0e-9 ? new Vec3(0, 1, 0) : up.normalize();
-                }
-                for (final Vector3d[] e : placed.edges()) {
-                    quadLine(vcq, pose, world(cameraPos, hp, e[0]), world(cameraPos, hp, e[1]),
-                            hot);
-                    drawn++;
+            for (final RenderInstance ri : renderInstances) {
+                for (final Solid.Placed placed : ri.placed()) {
+                    if (hl == null || !hl.equals(placed.solid().id())) {
+                        continue;
+                    }
+                    highlighted = true;
+                    final Pose3dc hp = ri.pose();
+                    final Vector3d hn = placed.planeNormal();
+                    if (hn != null) {
+                        final org.joml.Vector3d w = hp.transformPosition(hn, new org.joml.Vector3d());
+                        final Vec3 up = new Vec3(w.x, w.y, w.z);
+                        quadUp = up.lengthSqr() < 1.0e-9 ? new Vec3(0, 1, 0) : up.normalize();
+                    }
+                    for (final Vector3d[] e : placed.edges()) {
+                        quadLine(vcq, pose, world(cameraPos, hp, e[0]), world(cameraPos, hp, e[1]),
+                                hot);
+                        drawn++;
+                    }
                 }
             }
             // 切割/圆角本身不产生 Placed（它们只参与布尔），所以树行悬停时
@@ -735,9 +763,11 @@ public final class SketchRenderer {
             if (!highlighted) {
                 final Solid hs = SolidClientState.byId(level, hl);
                 if (hs != null) {
-                    final ClientSubLevel hsub = byId.get(hs.body());
-                    if (hsub != null) {
-                        final Pose3dc hp = hsub.renderPose();
+                    for (final RenderInstance ri : renderInstances) {
+                        if (!ri.instance().partId().equals(hs.body())) {
+                            continue;
+                        }
+                        final Pose3dc hp = ri.pose();
                         for (final Vector3d[] e : featureHighlightEdges(hs, level, sketches)) {
                             quadLine(vcq, pose, world(cameraPos, hp, e[0]),
                                     world(cameraPos, hp, e[1]), hot);
@@ -912,6 +942,7 @@ public final class SketchRenderer {
      */
     private static int drawTexturedSolid(final VertexConsumer vc, final PoseStack.Pose pose,
                                          final Vec3 cameraPos, final Pose3dc renderPose,
+                                         final UUID instanceId,
                                          final com.ovo.sablestopnow.sketch.Solid.Placed placed,
                                          final SolidTextureCache.Faces faces,
                                          final double blocksPerTile,
@@ -933,7 +964,7 @@ public final class SketchRenderer {
         }
         final java.util.List<com.ovo.sablestopnow.sketch.SolidMesh.Vertex> verts = mesh.vertices();
         final int[] idx = mesh.indices();
-        final org.joml.Quaterniondc rot = renderPose.orientation();
+        final boolean mirrored = ClientPartInstances.mirrored(renderPose);
         // ⚠⚠ **每 4 个顶点一个面**，不是 3 个。
         //   贴图用的 RenderType（entityCutoutNoCull）是 **QUADS 模式**，顶点流按 4 个一组消费；
         //   按 3 个喂会**错位**，表现是"每个四边形只有一个三角形被填上"（用户实测）。
@@ -941,16 +972,18 @@ public final class SketchRenderer {
         int face = 0;
         for (int i = 0; i + 3 < idx.length; i += 4, face++) {
             // 动画矩阵按**面**取（同一个特征可能被拆成多个连通分量）
-            final Matrix4d anim = AnimationRender.forFace(placed, face);
+            final Matrix4d anim = AnimationRender.forFace(instanceId, placed, face);
             final Matrix3d animN = anim == null ? null : AnimationMath.normalMatrix(anim);
             for (int k = 0; k < 4; k++) {
-                final com.ovo.sablestopnow.sketch.SolidMesh.Vertex v = verts.get(idx[i + k]);
+                // 镜像实例行列式为 -1：反转四边形绕序，否则 entityCutout 会把正面剔除。
+                final int kk = mirrored ? 3 - k : k;
+                final com.ovo.sablestopnow.sketch.SolidMesh.Vertex v = verts.get(idx[i + kk]);
                 final Vector3d local = anim == null ? v.position()
                         : anim.transformPosition(new Vector3d(v.position()));
                 final Vec3 p = world(cameraPos, renderPose, local);
                 final Vector3d localN = animN == null ? new Vector3d(v.normal())
                         : animN.transform(new Vector3d(v.normal())).normalize();
-                final Vector3d n = rot.transform(localN, new Vector3d());
+                final Vector3d n = renderPose.transformNormal(localN, new Vector3d()).normalize();
                 vc.addVertex(pose, (float) p.x, (float) p.y, (float) p.z)
                         .setColor(255, 255, 255, (int) (ghostAlpha * 255.0f))
                         .setUv((float) v.u(), (float) v.v())
@@ -990,6 +1023,7 @@ public final class SketchRenderer {
     private static void drawTextureBorder(final VertexConsumer vcH, final VertexConsumer vcV,
                                           final PoseStack.Pose pose,
                                           final Vec3 cameraPos, final Pose3dc renderPose,
+                                          final UUID instanceId,
                                           final com.ovo.sablestopnow.sketch.Solid.Placed placed,
                                           final SolidTextureCache.Faces faces,
                                           final net.minecraft.resources.ResourceLocation borderTexture,
@@ -1028,12 +1062,12 @@ public final class SketchRenderer {
                     width, bu, bv, borderTexture);
         }
         final com.ovo.sablestopnow.sketch.SolidUv.SpriteRect sprite = faces.side();
-        final org.joml.Quaterniondc rot = renderPose.orientation();
+        final boolean mirrored = ClientPartInstances.mirrored(renderPose);
         for (final com.ovo.sablestopnow.sketch.Features.Face face : graph.faces()) {
             for (final com.ovo.sablestopnow.sketch.CtmBorder.Strip strip
                     : com.ovo.sablestopnow.sketch.CtmBorder.stripsOf(face, width)) {
                 // 动画：一条边框属于某一个连通分量，按 strip 中点取矩阵
-                final Matrix4d anim = AnimationRender.forPoint(placed,
+                final Matrix4d anim = AnimationRender.forPoint(instanceId, placed,
                         (strip.outer0().x + strip.inner1().x) * 0.5,
                         (strip.outer0().y + strip.inner1().y) * 0.5,
                         (strip.outer0().z + strip.inner1().z) * 0.5);
@@ -1049,7 +1083,7 @@ public final class SketchRenderer {
                         stripPoint(strip.inner0().x, strip.inner0().y, strip.inner0().z, lift, anim));
                 final Vector3d localNormal = animN == null ? new Vector3d(strip.normal())
                         : animN.transform(new Vector3d(strip.normal())).normalize();
-                final Vector3d n = rot.transform(localNormal, new Vector3d());
+                final Vector3d n = renderPose.transformNormal(localNormal, new Vector3d()).normalize();
 
                 final float s0 = (float) (strip.along0() / per);
                 final float s1 = (float) (strip.along1() / per);
@@ -1094,9 +1128,10 @@ public final class SketchRenderer {
                 final VertexConsumer target =
                         (strip.side() == 0 || strip.side() == 2) ? vcH : vcV;
                 for (int k = 0; k < 4; k++) {
-                    target.addVertex(pose, (float) ps[k].x, (float) ps[k].y, (float) ps[k].z)
+                    final int kk = mirrored ? 3 - k : k;
+                    target.addVertex(pose, (float) ps[kk].x, (float) ps[kk].y, (float) ps[kk].z)
                             .setColor(255, 255, 255, (int) (ghostAlpha * 255.0f))
-                            .setUv(uv[k][0], uv[k][1])
+                            .setUv(uv[kk][0], uv[kk][1])
                             .setOverlay(net.minecraft.client.renderer.texture.OverlayTexture.NO_OVERLAY)
                             .setLight(FULL_BRIGHT)
                             .setNormal(pose, (float) n.x, (float) n.y, (float) n.z);
@@ -1134,6 +1169,7 @@ public final class SketchRenderer {
      */
     private static int drawCollisionBoxes(final VertexConsumer vc, final PoseStack.Pose pose,
                                           final Vec3 cameraPos, final Pose3dc renderPose,
+                                          final UUID instanceId,
                                           final Solid.Placed placed, final List<Sketch> sketches,
                                           final float[] color) {
         final Solid solid = placed.solid();
@@ -1143,7 +1179,7 @@ public final class SketchRenderer {
         int lines = 0;
         for (final com.ovo.sablestopnow.sketch.SolidCollision.OrientedBox box : boxes) {
             // 动画：整盒按盒心取分量矩阵（调试可视化，允许近似）
-            final Matrix4d boxAnim = AnimationRender.forPoint(placed,
+            final Matrix4d boxAnim = AnimationRender.forPoint(instanceId, placed,
                     box.centre().x, box.centre().y, box.centre().z);
             // 8 个角：中心 + 朝向 × (±hx, ±hy, ±hz)
             final Vec3[] corners = new Vec3[8];
@@ -3084,30 +3120,29 @@ public final class SketchRenderer {
      */
     private static int drawTextFeatures(final PoseStack.Pose pose, final Vec3 cameraPos,
                                         final Level level,
-                                        final Map<UUID, ClientSubLevel> byId) {
+                                        final List<RenderInstance> renderInstances) {
         final Minecraft mc = Minecraft.getInstance();
         final MultiBufferSource.BufferSource buf = mc.renderBuffers().bufferSource();
         int drawn = 0;
-        for (final Solid solid : SolidClientState.current(level)) {
+        for (final RenderInstance ri : renderInstances) {
+          final Pose3dc rp = ri.pose();
+          for (final Solid solid : SolidClientState.ofPart(ri.instance().partId())) {
             final Solid.Shape.Text t = solid.textShape();
             if (t == null) {
                 continue;
             }
-            final ClientSubLevel sub = byId.get(solid.body());
-            if (sub == null || sub.renderPose() == null) {
-                continue;
-            }
-            final Pose3dc rp = sub.renderPose();
             // 先按文字所在**连通分量**匹配；旧 attachedTexts 可能把同一特征
             // 的 A/B 两个分量混在一起（只含 B 的动画会错误地带动 A 上的文字）。
             org.joml.Matrix4d anim =
-                    com.ovo.sablestopnow.anim.AnimationClientState.attachedMatrixForText(solid);
+                    com.ovo.sablestopnow.anim.AnimationClientState.attachedMatrixForText(
+                            ri.instance().id(), solid);
             if (anim == null) {
-                anim = com.ovo.sablestopnow.anim.AnimationClientState.attachedMatrix(solid.id(), false);
+                anim = com.ovo.sablestopnow.anim.AnimationClientState.attachedMatrix(
+                        ri.instance().id(), solid.id(), false);
             }
             if (anim == null && t.sourceSolid() != null) {
                 anim = com.ovo.sablestopnow.anim.AnimationClientState
-                        .attachedMatrixForFeature(t.sourceSolid());
+                        .attachedMatrixForFeature(ri.instance().id(), t.sourceSolid());
             }
             final Vector3d o = new Vector3d(t.ox(), t.oy(), t.oz());
             final Vector3d u = new Vector3d(t.ux(), t.uy(), t.uz());
@@ -3171,6 +3206,7 @@ public final class SketchRenderer {
                 }
             }
             drawn++;
+          }
         }
         buf.endBatch();
         return drawn;
@@ -3339,9 +3375,8 @@ public final class SketchRenderer {
 
     /** 高亮一个基准面特征（橙色方框）✓ */
     private static int drawPlaneHighlight(final VertexConsumer vcq, final PoseStack.Pose pose,
-                                          final Vec3 cameraPos, final ClientSubLevel sub,
+                                          final Vec3 cameraPos, final Pose3dc rp,
                                           final Solid.Shape.Plane plane) {
-        final Pose3dc rp = sub.renderPose();
         final org.joml.Vector3d n = new org.joml.Vector3d(plane.nx(), plane.ny(), plane.nz())
                 .normalize();
         quadUp = new Vec3(n.x, n.y, n.z).normalize();
@@ -3516,10 +3551,9 @@ public final class SketchRenderer {
         return 1;
     }
     private static int drawPlaneFeature(final VertexConsumer vcq, final PoseStack.Pose pose,
-                                        final Vec3 cameraPos, final ClientSubLevel sub,
+                                        final Vec3 cameraPos, final Pose3dc rp,
                                         final Solid.Shape.Plane plane,
                                         final java.util.UUID solidId) {
-        final Pose3dc rp = sub.renderPose();
         final org.joml.Vector3d n = new org.joml.Vector3d(plane.nx(), plane.ny(), plane.nz())
                 .normalize();
         quadUp = new Vec3(n.x, n.y, n.z).normalize();

@@ -1,5 +1,7 @@
 package com.ovo.sablestopnow.client.model;
 
+import com.ovo.sablestopnow.client.part.ClientPartInstances;
+import com.ovo.sablestopnow.part.PartInstance;
 import com.ovo.sablestopnow.sketch.Features;
 import com.ovo.sablestopnow.sketch.Solid;
 import com.ovo.sablestopnow.sketch.SolidClientState;
@@ -59,7 +61,8 @@ public final class FeatureHover {
     public record Hit(UUID body, UUID solidId, Features.Face face, Kind kind, int index,
                       Vector3d localHit, Vector3d localCenter, Vector3d localNormal, Vector3d localU,
                       List<Vec3[]> worldTris, List<Vec3[]> worldSegs, List<Vec3> worldVerts,
-                      List<Vec3[]> hotSegs, double distance) {
+                      List<Vec3[]> hotSegs, double distance,
+                      UUID instanceId, UUID partId) {
     }
 
     @Nullable
@@ -84,8 +87,7 @@ public final class FeatureHover {
         if (!(SubLevelContainer.getContainer(level) instanceof final ClientSubLevelContainer container)) {
             return;
         }
-        final List<Solid.Placed> placed = SolidClientState.placed(level);
-        if (placed.isEmpty()) {
+        if (SolidClientState.in(level.dimension().location()).isEmpty()) {
             return;
         }
         final Vec3 from = ModelCamera.rayOrigin(mc);
@@ -97,30 +99,37 @@ public final class FeatureHover {
         double bestT = Double.MAX_VALUE;
         Hit best = null;
         for (final ClientSubLevel sub : container.getAllSubLevels()) {
-            final Pose3dc pose = sub.renderPose();
-            if (pose == null) {
+            final Pose3dc bodyPose = sub.renderPose();
+            if (bodyPose == null) {
                 continue;
             }
             final UUID bodyId = sub.getUniqueId();
-            final Vector3d localFrom = pose.transformPositionInverse(
-                    new Vector3d(from.x, from.y, from.z), new Vector3d());
-            final Vector3d farWorld = new Vector3d(from.x + dir.x * 512.0,
-                    from.y + dir.y * 512.0, from.z + dir.z * 512.0);
-            final Vector3d localFar = pose.transformPositionInverse(farWorld, new Vector3d());
-            final Vector3d localDir = localFar.sub(localFrom).normalize();
-            for (final Solid.Placed p : placed) {
-                if (!bodyId.equals(p.solid().body())) {
+            for (final PartInstance instance
+                    : ClientPartInstances.renderableOfBody(level, bodyId)) {
+                final List<Solid.Placed> placed =
+                        SolidClientState.placedOfPart(level, instance.partId());
+                if (placed.isEmpty()) {
                     continue;
                 }
-                final Features.Graph graph = Features.of(p);
-                for (final Features.Face face : graph.faces()) {
-                    // ★ 曲面也要能**整体高亮** ✓（用户实测"曲面没有整体高亮"✗）
-                    //   能不能当基准面由 chooseModelFace 再判 ✓（那里只认 planar ✓）
-                    for (final Vector3d[] tri : face.triangles()) {
-                        final double t = rayTriangle(localFrom, localDir, tri[0], tri[1], tri[2]);
-                        if (t > 0 && t < bestT) {
-                            bestT = t;
-                            best = makeHit(bodyId, p.solid().id(), face, pose, localFrom, localDir, from, t);
+                final Pose3dc pose = ClientPartInstances.pose(bodyPose, instance);
+                final Vector3d localFrom = pose.transformPositionInverse(
+                        new Vector3d(from.x, from.y, from.z), new Vector3d());
+                final Vector3d farWorld = new Vector3d(from.x + dir.x * 512.0,
+                        from.y + dir.y * 512.0, from.z + dir.z * 512.0);
+                final Vector3d localFar = pose.transformPositionInverse(farWorld, new Vector3d());
+                final Vector3d localDir = localFar.sub(localFrom).normalize();
+                for (final Solid.Placed p : placed) {
+                    final Features.Graph graph = Features.of(p);
+                    for (final Features.Face face : graph.faces()) {
+                        // ★ 曲面也要能**整体高亮** ✓（用户实测"曲面没有整体高亮"✗）
+                        //   能不能当基准面由 chooseModelFace 再判 ✓（那里只认 planar ✓）
+                        for (final Vector3d[] tri : face.triangles()) {
+                            final double t = rayTriangle(localFrom, localDir, tri[0], tri[1], tri[2]);
+                            if (t > 0 && t < bestT) {
+                                bestT = t;
+                                best = makeHit(bodyId, instance.id(), instance.partId(),
+                                        p.solid().id(), face, pose, localFrom, localDir, from, t);
+                            }
                         }
                     }
                 }
@@ -130,7 +139,8 @@ public final class FeatureHover {
     }
 
     /** 命中后的分类（点 → 棱 → 面）与世界坐标缓存 ✓。 */
-    private static Hit makeHit(final UUID bodyId, final UUID solidId, final Features.Face face, final Pose3dc pose,
+    private static Hit makeHit(final UUID bodyId, final UUID instanceId, final UUID partId,
+                               final UUID solidId, final Features.Face face, final Pose3dc pose,
                                final Vector3d localFrom, final Vector3d localDir, final Vec3 from,
                                final double t) {
         final Vector3d localHit = localFrom.fma(t, localDir, new Vector3d());
@@ -222,7 +232,7 @@ public final class FeatureHover {
         }
         return new Hit(bodyId, solidId, face, kind, kind == Kind.VERTEX ? vertIndex : edgeIndex,
                 new Vector3d(localHit), new Vector3d(face.origin()), normal, axisU,
-                worldTris, worldSegs, worldVerts, hotSegs, dist);
+                worldTris, worldSegs, worldVerts, hotSegs, dist, instanceId, partId);
     }
 
     private static Vec3 toWorld(final Pose3dc pose, final Vector3d local) {

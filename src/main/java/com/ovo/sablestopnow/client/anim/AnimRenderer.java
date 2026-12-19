@@ -8,6 +8,9 @@ import com.ovo.sablestopnow.anim.ModelGroups;
 import com.ovo.sablestopnow.client.model.BoxPick;
 import com.ovo.sablestopnow.client.model.FeatureHover;
 import com.ovo.sablestopnow.client.model.ModelMode;
+import com.ovo.sablestopnow.client.part.ClientPartInstances;
+import com.ovo.sablestopnow.part.PartClientState;
+import com.ovo.sablestopnow.part.PartInstance;
 import com.ovo.sablestopnow.sketch.Solid;
 import com.ovo.sablestopnow.sketch.SolidClientState;
 import dev.ryanhcode.sable.companion.math.Pose3dc;
@@ -63,9 +66,8 @@ public final class AnimRenderer {
         if (ModelMode.isOn()) {
             if (AnimUi.isEditing()) {
                 final UUID body = AnimUi.editedBody();
-                final ClientSubLevel sub = body == null ? null : BoxPick.sub(level, body);
-                if (body != null && sub != null && sub.renderPose() != null) {
-                    final Pose3dc pose = sub.renderPose();
+                final Pose3dc pose = poseForPart(level, body);
+                if (body != null && pose != null) {
                     drawGizmo(vc, ps, cam, pose);
                     drawSelectedGroups(vc, ps, cam, pose, level, body);
                     drawState2Ghost(vc, ps, cam, pose, level, body);
@@ -76,12 +78,15 @@ public final class AnimRenderer {
         } else {
             // 正常游玩：高亮命中的可手动动画 + 拖拽轨迹
             final UUID active = AnimClient.activeId();
-            if (active != null) {
-                drew |= drawActiveHighlight(vc, ps, cam, level, active,
+            final UUID activeInstance = AnimClient.activeInstanceId();
+            if (active != null && activeInstance != null) {
+                drew |= drawActiveHighlight(vc, ps, cam, level, activeInstance, active,
                         AnimClient.activeComponent());
             }
-            if (AnimClient.dragging() && AnimClient.dragId() != null) {
-                drew |= drawDragTrajectory(vc, ps, cam, level, AnimClient.dragId(),
+            if (AnimClient.dragging() && AnimClient.dragId() != null
+                    && AnimClient.dragInstanceId() != null) {
+                drew |= drawDragTrajectory(vc, ps, cam, level, AnimClient.dragInstanceId(),
+                        AnimClient.dragPartId(), AnimClient.dragId(),
                         AnimClient.dragComponent(), AnimClient.dragGrab());
             }
         }
@@ -94,25 +99,28 @@ public final class AnimRenderer {
 
     private static boolean drawActiveHighlight(final VertexConsumer vc, final PoseStack.Pose ps,
                                                final Vec3 cam, final Level level,
-                                               final UUID animationId, final int component) {
+                                               final UUID instanceId, final UUID animationId,
+                                               final int component) {
         final Animation animation = AnimationClientState.byId(animationId);
         if (animation == null || component < 0) {
             return false;
         }
-        final ClientSubLevel sub = BoxPick.sub(level, animation.body());
-        if (sub == null || sub.renderPose() == null) {
+        final Pose3dc pose = poseForInstance(level, instanceId);
+        if (pose == null) {
             return false;
         }
-        final Pose3dc pose = sub.renderPose();
+        final PartInstance instance = PartClientState.instance(
+                level.dimension().location(), instanceId);
+        final UUID partId = instance != null ? instance.partId() : animation.body();
         final Matrix4d m = AnimationRenderSource.componentMatrix(
-                animation.body(), component, animationId,
-                AnimationClientState.t(animationId));
+                instanceId, partId, component, animationId,
+                AnimationClientState.t(instanceId, animationId));
         if (m == null) {
             return false;
         }
         final ModelGroups.Body groups = ModelGroups.cached(
-                SolidClientState.placedOfBody(level, animation.body()));
-        for (final Solid.Placed placed : SolidClientState.placedOfBody(level, animation.body())) {
+                SolidClientState.placedOfPart(level, partId));
+        for (final Solid.Placed placed : SolidClientState.placedOfPart(level, partId)) {
             final List<Vector3d[]> edges = placed.edges();
             if (edges == null) {
                 continue;
@@ -135,6 +143,7 @@ public final class AnimRenderer {
 
     private static boolean drawDragTrajectory(final VertexConsumer vc, final PoseStack.Pose ps,
                                               final Vec3 cam, final Level level,
+                                              final UUID instanceId, final UUID partId,
                                               final UUID animationId, final int component,
                                               final Vector3d grab) {
         if (grab == null) {
@@ -144,16 +153,19 @@ public final class AnimRenderer {
         if (animation == null) {
             return false;
         }
-        final ClientSubLevel sub = BoxPick.sub(level, animation.body());
-        if (sub == null || sub.renderPose() == null) {
+        final Pose3dc pose = poseForInstance(level, instanceId);
+        if (pose == null) {
             return false;
         }
-        final Pose3dc pose = sub.renderPose();
+        final PartInstance inst = PartClientState.instance(
+                level.dimension().location(), instanceId);
+        final UUID resolvedPart = inst != null ? inst.partId()
+                : (partId != null ? partId : animation.body());
         Vec3 previous = null;
         for (int i = 0; i <= 32; i++) {
             final double t = i / 32.0;
             final Matrix4d m = AnimationRenderSource.componentMatrix(
-                    animation.body(), component, animationId, t);
+                    instanceId, resolvedPart, component, animationId, t);
             if (m == null) {
                 continue;
             }
@@ -165,8 +177,8 @@ public final class AnimRenderer {
             previous = p;
         }
         final Matrix4d currentM = AnimationRenderSource.componentMatrix(
-                animation.body(), component, animationId,
-                AnimationClientState.t(animationId));
+                instanceId, resolvedPart, component, animationId,
+                AnimationClientState.t(instanceId, animationId));
         if (currentM == null) {
             return true;
         }
@@ -271,8 +283,11 @@ public final class AnimRenderer {
     private static void drawHoveredFace(final VertexConsumer vc, final PoseStack.Pose ps,
                                         final Vec3 cam, final UUID body) {
         final FeatureHover.Hit hit = FeatureHover.get();
-        if (hit == null || hit.kind() != FeatureHover.Kind.FACE
-                || hit.body() == null || !hit.body().equals(body)) {
+        if (hit == null || hit.kind() != FeatureHover.Kind.FACE) {
+            return;
+        }
+        if ((hit.body() == null || !hit.body().equals(body))
+                && (hit.partId() == null || !hit.partId().equals(body))) {
             return;
         }
         for (final Vec3[] seg : hit.worldSegs()) {
@@ -285,6 +300,44 @@ public final class AnimRenderer {
     }
 
     // ================================================================
+
+    @org.jetbrains.annotations.Nullable
+    private static Pose3dc poseForInstance(final Level level, final UUID instanceId) {
+        final PartInstance instance = PartClientState.instance(
+                level.dimension().location(), instanceId);
+        if (instance != null) {
+            final ClientSubLevel sub = BoxPick.sub(level, instance.bodyId());
+            if (sub == null || sub.renderPose() == null) {
+                return null;
+            }
+            return ClientPartInstances.pose(sub.renderPose(), instance);
+        }
+        // 旧单实例兜底：instanceId 曾经等于 body id。
+        final ClientSubLevel sub = BoxPick.sub(level, instanceId);
+        return sub == null ? null : sub.renderPose();
+    }
+
+    /** 模型编辑模式（定义局部预览）：取该定义在当前维度的第一个可见实例位姿。 */
+    @org.jetbrains.annotations.Nullable
+    private static Pose3dc poseForPart(final Level level, final UUID partId) {
+        if (partId == null) {
+            return null;
+        }
+        final var instances = PartClientState.instancesOfPart(
+                level.dimension().location(), partId);
+        for (final PartInstance instance : instances) {
+            if (!instance.visible()) {
+                continue;
+            }
+            final ClientSubLevel sub = BoxPick.sub(level, instance.bodyId());
+            if (sub != null && sub.renderPose() != null) {
+                return ClientPartInstances.pose(sub.renderPose(), instance);
+            }
+        }
+        // 尚未收到实例同步/旧数据兜底
+        final ClientSubLevel sub = BoxPick.sub(level, partId);
+        return sub == null ? null : sub.renderPose();
+    }
 
     private static Vec3 world(final Vec3 cam, final Pose3dc pose, final Vector3d local) {
         final Vector3d p = pose.transformPosition(local, new Vector3d());

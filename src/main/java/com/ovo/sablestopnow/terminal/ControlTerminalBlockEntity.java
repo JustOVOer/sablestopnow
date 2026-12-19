@@ -96,13 +96,31 @@ public class ControlTerminalBlockEntity extends BlockEntity {
         // tick / 第一次 getSize / 右键都会继续尝试绑定屏幕。
     }
 
+    /** 该 body 是否拥有这个零件定义（兼容旧数据：无实例时 partId==body）。 */
+    private static boolean bodyOwnsPart(final ServerLevel level, final UUID body,
+                                        final UUID partId) {
+        if (body == null || partId == null) {
+            return false;
+        }
+        if (partId.equals(body) && AnimationService.instancesOf(level, body).isEmpty()) {
+            return true;
+        }
+        for (final com.ovo.sablestopnow.part.PartInstance instance
+                : AnimationService.instancesOf(level, body)) {
+            if (instance.partId().equals(partId)) {
+                return true;
+            }
+        }
+        return false;
+    }
+
     /** 绑定一个文字特征并把它变成屏幕；已有画布则沿用。 */
     public boolean bindScreen(final UUID id) {
         if (body == null || id == null || !(level instanceof final ServerLevel serverLevel)) {
             return false;
         }
         final Solid solid = SolidData.get(serverLevel).all().get(id);
-        if (solid == null || !solid.body().equals(body)) {
+        if (solid == null || !bodyOwnsPart(serverLevel, body, solid.body())) {
             return false;
         }
         final Solid.Shape.Text text = solid.textShape();
@@ -191,35 +209,51 @@ public class ControlTerminalBlockEntity extends BlockEntity {
         // 跨 body 搜索：终端自动绑定的 body 可能是相邻/拆出的另一个子结构，
         // 而文字特征在真正的那块结构上。用户按 screen_9 / nearest 找屏幕时，
         // 只要文字在 64 格内就应该能找到，并把终端 body 校正过去。
+        UUID bestBody = null;
         for (final Solid solid : data.all().values()) {
             final Solid.Shape.Text text = solid.textShape();
             if (text == null) {
                 continue;
             }
-            // 文字坐标和终端坐标可能在**同一 plot 空间**（终端在结构上），
-            // 也可能终端在世界、文字在 plot（终端在结构外）。两种距离都算，取近的。
+            // 旧单实例兼容：definition id == body id。
+            final ServerSubLevel legacySub = AnimationService.bodyOf(level, solid.body());
             final double dLocal = center.distanceToSqr(text.ox(), text.oy(), text.oz());
             double dWorld = Double.MAX_VALUE;
-            final ServerSubLevel sub = subs.computeIfAbsent(solid.body(),
-                    b -> AnimationService.bodyOf(level, b));
-            if (sub != null && sub.logicalPose() != null) {
-                final Vector3d p = sub.logicalPose().transformPosition(
+            UUID owningBody = legacySub == null ? null : solid.body();
+            if (legacySub != null && legacySub.logicalPose() != null) {
+                final Vector3d p = legacySub.logicalPose().transformPosition(
                         new Vector3d(text.ox(), text.oy(), text.oz()), new Vector3d());
                 dWorld = center.distanceToSqr(p.x, p.y, p.z);
             }
+            // P2：遍历引用该定义的实例，按实例世界位置比较。
+            for (final com.ovo.sablestopnow.part.PartInstance instance
+                    : com.ovo.sablestopnow.part.PartInstanceData.get(level)
+                            .instancesOfPart(solid.body())) {
+                final Vec3 wp = AnimationService.instanceWorldPoint(level, instance,
+                        text.ox(), text.oy(), text.oz());
+                if (wp == null) {
+                    continue;
+                }
+                final double dw = center.distanceToSqr(wp);
+                if (dw < dWorld) {
+                    dWorld = dw;
+                    owningBody = instance.bodyId();
+                }
+            }
             final double d = Math.min(dLocal, dWorld);
-            if (d <= bestDistance) {
+            if (owningBody != null && d <= bestDistance) {
                 bestDistance = d;
                 best = solid;
+                bestBody = owningBody;
             }
         }
         if (best == null) {
             return false;
         }
-        if (body == null || !body.equals(best.body())) {
+        if (bestBody != null && (body == null || !body.equals(bestBody))) {
             SablestopNow.LOGGER.info("[terminal] nearest screen on body {} (terminal body={})",
-                    best.body().toString().substring(0, 8), shortBody());
-            bindBody(best.body());
+                    bestBody.toString().substring(0, 8), shortBody());
+            bindBody(bestBody);
         }
         return bindScreen(best.id());
     }
@@ -229,7 +263,8 @@ public class ControlTerminalBlockEntity extends BlockEntity {
             return false;
         }
         final Solid solid = SolidData.get(serverLevel).all().get(id);
-        return solid != null && solid.body().equals(expectedBody) && solid.textShape() != null;
+        return solid != null && solid.textShape() != null
+                && bodyOwnsPart(serverLevel, expectedBody, solid.body());
     }
 
     // ============ 画布 ============

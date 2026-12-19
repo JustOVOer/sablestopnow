@@ -6,6 +6,10 @@ import com.ovo.sablestopnow.sketch.SketchData;
 import com.ovo.sablestopnow.sketch.Solid;
 import com.ovo.sablestopnow.sketch.SolidCollision;
 import com.ovo.sablestopnow.sketch.SolidData;
+import com.ovo.sablestopnow.part.CollisionKey;
+import com.ovo.sablestopnow.part.InstanceTransform;
+import com.ovo.sablestopnow.part.PartInstance;
+import com.ovo.sablestopnow.part.PartInstanceData;
 
 import dev.ryanhcode.sable.api.physics.PhysicsPipeline;
 import dev.ryanhcode.sable.api.physics.constraint.FixedConstraintConfiguration;
@@ -20,6 +24,7 @@ import dev.ryanhcode.sable.sublevel.system.SubLevelPhysicsSystem;
 import net.minecraft.resources.ResourceLocation;
 import net.minecraft.server.MinecraftServer;
 import net.minecraft.server.level.ServerLevel;
+import org.joml.Matrix3d;
 import org.joml.Quaterniond;
 import org.joml.Vector3d;
 
@@ -151,13 +156,14 @@ public final class SolidCollisionService {
                 if (sub == null) {
                     // 结构还没加载；ensureCollisions 下一轮会再入队。
                     clear(dirty.level(), dirty.body());
+                    VoxelCollisionService.clearBody(dirty.level(), dirty.body());
                     forget(dirty.level(), dirty.body());
                     continue;
                 }
-            final List<Solid> solids = SolidData.get(dirty.level()).ofBody(dirty.body());
-            if (solids.isEmpty()) {
-                // 实体被删光：必须清掉旧碰撞，否则空气里会留下挡路的壳。
+            if (!hasAnyCollisionContent(dirty.level(), dirty.body())) {
+                // 实体/实例被删光：必须清掉旧碰撞，否则空气里会留下挡路的壳。
                 clear(dirty.level(), dirty.body());
+                VoxelCollisionService.clearBody(dirty.level(), dirty.body());
                 forget(dirty.level(), dirty.body());
                 SELF_HEALED.add(dirty.body());
                 continue;
@@ -207,30 +213,69 @@ public final class SolidCollisionService {
      * <p>用存档序列化器（和网络/落盘同一份）做精确比较；包含碰撞配置。
      * 不用 {@code hashCode()}：这里要的是“是否完全一样”，碰撞代价远低于误判。
      */
-    private static String bodyStamp(final ServerLevel level, final UUID bodyId) {
-        final List<Solid> solids = new ArrayList<>(SolidData.get(level).ofBody(bodyId));
-        solids.sort((a, b) -> {
-            final int byIndex = Integer.compare(a.index(), b.index());
-            return byIndex != 0 ? byIndex : a.id().compareTo(b.id());
-        });
-        final StringBuilder sb = new StringBuilder(256);
-        for (final Solid solid : solids) {
-            sb.append(SolidData.writeSolid(solid)).append('\n');
+    /** 一个 body 上的实例列表（P2：碰撞按实例求和；迁移后的旧数据有一个默认实例）。 */
+    private static List<PartInstance> instancesOf(final ServerLevel level, final UUID bodyId) {
+        if (level == null || bodyId == null) {
+            return List.of();
         }
+        final PartInstanceData instanceData = PartInstanceData.get(level);
+        final List<PartInstance> instances = instanceData.instancesOfBody(bodyId);
+        if (!instances.isEmpty()) {
+            return instances;
+        }
+        // 兼容测试/尚未迁移的旧数据：若迁移标记还没置位，按旧单实例解释。
+        if (!instanceData.legacyMigrated() && !SolidData.get(level).ofPart(bodyId).isEmpty()) {
+            return List.of(PartInstance.root(bodyId, bodyId, bodyId, 1, "Legacy",
+                    InstanceTransform.IDENTITY, 0));
+        }
+        return List.of();
+    }
+
+    private static boolean hasAnyCollisionContent(final ServerLevel level, final UUID bodyId) {
+        for (final PartInstance instance : instancesOf(level, bodyId)) {
+            if (!SolidData.get(level).ofPart(instance.partId()).isEmpty()) {
+                return true;
+            }
+        }
+        return false;
+    }
+
+    /**
+     * 一个 body 的内容指纹（P2：包含实例列表、实例变换、定义特征/草图与碰撞配置）。
+     */
+    private static String bodyStamp(final ServerLevel level, final UUID bodyId) {
+        final List<PartInstance> instances = instancesOf(level, bodyId);
+        final StringBuilder sb = new StringBuilder(256);
         final var allSketches = SketchData.get(level).all();
-        final java.util.Set<UUID> seen = new java.util.HashSet<>();
-        for (final Solid solid : solids) {
-            if (solid.shape() instanceof Solid.Shape.Plane
-                    || solid.shape() instanceof Solid.Shape.TriggerPoint
-                    || solid.shape() instanceof Solid.Shape.Text) {
+        final java.util.Set<UUID> seenParts = new java.util.HashSet<>();
+        for (final PartInstance instance : instances) {
+            sb.append("inst=").append(instance.id()).append(':').append(instance.partId())
+                    .append(':').append(instance.transform().save()).append('\n');
+            if (!seenParts.add(instance.partId())) {
                 continue;
             }
-            if (!seen.add(solid.sketchId())) {
-                continue;
+            final List<Solid> solids = new ArrayList<>(SolidData.get(level).ofPart(instance.partId()));
+            solids.sort((a, b) -> {
+                final int byIndex = Integer.compare(a.index(), b.index());
+                return byIndex != 0 ? byIndex : a.id().compareTo(b.id());
+            });
+            for (final Solid solid : solids) {
+                sb.append(SolidData.writeSolid(solid)).append('\n');
             }
-            final Sketch sketch = allSketches.get(solid.sketchId());
-            if (sketch != null) {
-                sb.append(SketchData.writeSketch(sketch)).append('\n');
+            final java.util.Set<UUID> seenSketches = new java.util.HashSet<>();
+            for (final Solid solid : solids) {
+                if (solid.shape() instanceof Solid.Shape.Plane
+                        || solid.shape() instanceof Solid.Shape.TriggerPoint
+                        || solid.shape() instanceof Solid.Shape.Text) {
+                    continue;
+                }
+                if (!seenSketches.add(solid.sketchId())) {
+                    continue;
+                }
+                final Sketch sketch = allSketches.get(solid.sketchId());
+                if (sketch != null) {
+                    sb.append(SketchData.writeSketch(sketch)).append('\n');
+                }
             }
         }
         sb.append("cfg=").append(DENSITY)
@@ -283,19 +328,20 @@ public final class SolidCollisionService {
         if (!SELF_HEAL_ENABLED || level == null) {
             return;
         }
-        for (final Solid solid : SolidData.get(level).all().values()) {
-            final UUID body = solid.body();
+        if (!(SubLevelContainer.getContainer(level)
+                instanceof final ServerSubLevelContainer container)) {
+            return;
+        }
+        for (final ServerSubLevel sub : container.getAllSubLevels()) {
+            if (sub == null || sub.isRemoved()) {
+                continue;
+            }
+            final UUID body = sub.getUniqueId();
             // ★ 地面补丁：与"自愈的一次性记录"**无关** ✓ —— 它必须**每轮刷新** ✓
             //   （实体在动 ⇒ 补丁要跟着走 ✓；放在下面那个 continue 之后就会被永远跳过 ✗✓）
-            final ServerSubLevel patchSub = find(level, body);
-            if (patchSub != null) {
-                GroundPatchService.update(level, body, patchSub);
-            }
+            GroundPatchService.update(level, body, sub);
             if (SELF_HEALED.contains(body)) {
                 continue; // 这个 body 这次运行已经补过了 ✓
-            }
-            if (patchSub == null) {
-                continue; // 结构还没加载 —— 下次再来 ✓（**不要**标记成已处理 ✗）
             }
             // ★ 不再在这里直接重建：入队后由 tick 预算处理。
             //   进世界时多个 body 同时补建会把一整个 tick 卡住（实测 2.2 秒落后）。
@@ -341,8 +387,9 @@ public final class SolidCollisionService {
                                            final ServerSubLevel sub) {
         clear(level, bodyId);
 
-        final List<Solid> solids = SolidData.get(level).ofBody(bodyId);
-        if (solids.isEmpty()) {
+        final List<PartInstance> instances = instancesOf(level, bodyId);
+        if (instances.isEmpty()) {
+            VoxelCollisionService.clearBody(level, bodyId);
             return false;
         }
         final SubLevelPhysicsSystem system = SubLevelPhysicsSystem.get(level);
@@ -357,50 +404,59 @@ public final class SolidCollisionService {
         final long t0 = System.nanoTime();
         int boxPathCount = 0;
         boolean any = false;
-        // ⚠ 先清掉**已经没有实体对应的**体素装置（实体被删掉了）。
-        //   实体被删时它已不在 solids 里，只能按"活着的 id 集合"反查 ——
-        //   否则旧装置会留下：既泄漏，又留下**看不见却挡路的残留碰撞**。
-        VoxelCollisionService.clearOrphans(level, bodyId, solids);
-        for (final Solid solid : solids) {
-            final Sketch sketch = solid.resolve(sketches);
-            // ⚠ **曲面走体素碰撞体**（用户 2026-10 定的方案）：
-            //   曲面用盒子近似要很多盒子，而每个盒子都是"刚体 + 弹簧"，
-            //   每个都进求解器迭代 → 大量卡顿（实测半径 1 球的旋转体要 132 个盒子）。
-            //   体素路径是"一个碰撞体喂 N 个盒子"，没有刚体/约束/求解器开销。
-            //   **平面实体仍走盒子路**：那更省，而且没有阶梯误差。
-            if (VoxelCollisionService.usesVoxelPath(solid, sketch)) {
-                if (VoxelCollisionService.rebuild(level, bodyId, sub, solid, sketch) > 0) {
-                    any = true;
+        final List<CollisionKey> liveKeys = new ArrayList<>();
+        for (final PartInstance instance : instances) {
+            for (final Solid liveSolid : SolidData.get(level).ofPart(instance.partId())) {
+                liveKeys.add(new CollisionKey(bodyId, instance.id(), liveSolid.id()));
+            }
+        }
+        // ⚠ 先清掉**已经没有实例/实体对应的**体素装置（被删掉的特征或实例）。
+        VoxelCollisionService.clearOrphans(level, bodyId, liveKeys);
+        for (final PartInstance instance : instances) {
+            final List<Solid> solids = SolidData.get(level).ofPart(instance.partId());
+            for (final Solid solid : solids) {
+                final Sketch sketch = solid.resolve(sketches);
+                // ⚠ **曲面走体素碰撞体**（用户 2026-10 定的方案）：
+                //   曲面用盒子近似要很多盒子，而每个盒子都是"刚体 + 弹簧"，
+                //   每个都进求解器迭代 → 大量卡顿（实测半径 1 球的旋转体要 132 个盒子）。
+                //   体素路径是"一个碰撞体喂 N 个盒子"，没有刚体/约束/求解器开销。
+                //   **平面实体仍走盒子路**：那更省，而且没有阶梯误差。
+                if (VoxelCollisionService.usesVoxelPath(solid, sketch)) {
+                    if (VoxelCollisionService.rebuild(level, bodyId, instance, sub,
+                            solid, sketch) > 0) {
+                        any = true;
+                    }
+                    continue; // 不再给它建盒子刚体 —— 两套同时存在会互相打架
                 }
-                continue; // 不再给它建盒子刚体 —— 两套同时存在会互相打架
-            }
-            // ⚠ 走**实体自己的**碰撞几何（拉伸是轴对齐盒、旋转是分楔 OBB），
-            // 不要在这里按拉伸去算 —— 那样旋转体会拿到空表，悄悄没有碰撞。
-            final List<SolidCollision.OrientedBox> specs = solid.orientedBoxes(sketch);
-            if (specs.isEmpty()) {
-                continue; // 草图没同步过来 / 轮廓不闭合 / 轴选得退化
-            }
-            // ⚠ 质量基准必须是**实体真实体积**，不是"盒子体积之和"。
-            // 棱盒是相互重叠的壳，之和远大于真实体积 → 质量被高估 → 手杖推不动
-            //（用户实测："拖动含模型的物理结构有强烈阻滞感"）。
-            double trueVolume = solid.volume(sketch);
-            if (Double.isNaN(trueVolume)) {
-                // 轴穿过轮廓 → 帕普斯不适用，退回盒子和（近似但有界）
-                trueVolume = SolidCollision.orientedVolume(specs);
-            }
-            if (trueVolume <= 1.0e-12) {
-                trueVolume = SolidCollision.orientedVolume(specs);
-            }
-            final double totalMass = trueVolume * DENSITY;
-            final double boxVolumeSum = SolidCollision.orientedVolume(specs);
-            for (final SolidCollision.OrientedBox spec : specs) {
-                // 按各盒体积**占比**分摊（盒子是分解，不是独立物体；每个都算满会重复计入）
-                final double mass = boxVolumeSum <= 1.0e-12 ? 0.0
-                        : totalMass * (spec.volume() / boxVolumeSum);
-                final Tracked t = attach(system, pipeline, sub, subPose, spec, mass);
-                if (t != null) {
-                    built.add(t);
-                    boxPathCount++;
+                // ⚠ 走**实体自己的**碰撞几何（拉伸是轴对齐盒、旋转是分楔 OBB），
+                // 不要在这里按拉伸去算 —— 那样旋转体会拿到空表，悄悄没有碰撞。
+                final List<SolidCollision.OrientedBox> rawSpecs = solid.orientedBoxes(sketch);
+                if (rawSpecs.isEmpty()) {
+                    continue; // 草图没同步过来 / 轮廓不闭合 / 轴选得退化
+                }
+                final List<SolidCollision.OrientedBox> specs = new ArrayList<>(rawSpecs.size());
+                for (final SolidCollision.OrientedBox raw : rawSpecs) {
+                    specs.add(transformBox(raw, instance.transform()));
+                }
+                // ⚠ 质量基准必须是**实体真实体积**，不是"盒子体积之和"。
+                double trueVolume = solid.volume(sketch);
+                if (Double.isNaN(trueVolume)) {
+                    trueVolume = SolidCollision.orientedVolume(specs);
+                }
+                if (trueVolume <= 1.0e-12) {
+                    trueVolume = SolidCollision.orientedVolume(specs);
+                }
+                final double totalMass = trueVolume * DENSITY;
+                final double boxVolumeSum = SolidCollision.orientedVolume(specs);
+                for (final SolidCollision.OrientedBox spec : specs) {
+                    // 按各盒体积**占比**分摊（盒子是分解，不是独立物体；每个都算满会重复计入）
+                    final double mass = boxVolumeSum <= 1.0e-12 ? 0.0
+                            : totalMass * (spec.volume() / boxVolumeSum);
+                    final Tracked t = attach(system, pipeline, sub, subPose, spec, mass);
+                    if (t != null) {
+                        built.add(t);
+                        boxPathCount++;
+                    }
                 }
             }
         }
@@ -412,6 +468,30 @@ public final class SolidCollisionService {
             any = true;
         }
         return any;
+    }
+
+    /** 把定义局部的 OBB 通过实例变换变到 body plot 局部（含镜像时翻转一个轴保持右手系）。 */
+    private static SolidCollision.OrientedBox transformBox(final SolidCollision.OrientedBox spec,
+                                                           final InstanceTransform transform) {
+        if (transform == null || transform.isIdentity()) {
+            return spec;
+        }
+        final Vector3d centre = transform.apply(spec.centre());
+        final Matrix3d instRot = new Matrix3d().rotation(
+                new Quaterniond(transform.qx(), transform.qy(),
+                        transform.qz(), transform.qw()));
+        final Matrix3d specRot = new Matrix3d().rotation(spec.rotation());
+        final Matrix3d mirror = new Matrix3d().m00(-1.0);
+        Matrix3d linear = new Matrix3d(instRot);
+        if (transform.mirrored()) {
+            linear.mul(mirror);
+        }
+        linear.mul(specRot);
+        if (transform.mirrored()) {
+            linear.mul(mirror);
+        }
+        final Quaterniond q = linear.getNormalizedRotation(new Quaterniond());
+        return new SolidCollision.OrientedBox(centre, new Vector3d(spec.halfExtents()), q);
     }
 
     /** 建一个盒子刚体并焊到子结构上（支持任意朝向的盒子）。 */

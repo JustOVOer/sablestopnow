@@ -3,31 +3,29 @@ package com.ovo.sablestopnow.client.anim;
 import com.ovo.sablestopnow.SablestopNow;
 import com.ovo.sablestopnow.anim.Animation;
 import com.ovo.sablestopnow.anim.AnimationClientState;
+import com.ovo.sablestopnow.anim.AnimationKey;
 import com.ovo.sablestopnow.anim.ModelGroups;
+import com.ovo.sablestopnow.part.PartClientState;
+import com.ovo.sablestopnow.part.PartInstance;
 import com.ovo.sablestopnow.sketch.Solid;
 import com.ovo.sablestopnow.sketch.SolidClientState;
 import net.minecraft.client.Minecraft;
+import net.minecraft.resources.ResourceLocation;
 import org.jetbrains.annotations.Nullable;
 import org.joml.Matrix4d;
 
 import java.util.HashMap;
-import java.util.List;
 import java.util.Map;
 import java.util.UUID;
 
 /**
- * 把动画系统接到 {@link AnimationRender} 上：按**模型组**给每个面/点取复合矩阵。
- *
- * <p>两层缓存：
- * <ul>
- *   <li>分组：按 `SolidClientState.placedOfBody` 的**列表实例**缓存；几何不变就一直复用。</li>
- *   <li>矩阵：每帧一份（{@link #beginFrame()} 清空），由所有包含该分量的动画按 order 复合。</li>
- * </ul>
+ * 把动画系统接到 {@link AnimationRender} 上：按实例取矩阵，定义分组缓存共享。
  */
 public final class AnimationRenderSource implements AnimationRender.Source {
 
+    /** instanceId -> 每分量复合矩阵（每帧清空）。 */
     private final Map<UUID, Matrix4d[]> frameCache = new HashMap<>();
-    private final java.util.Set<UUID> loggedInvalid = new java.util.HashSet<>();
+    private final java.util.Set<AnimationKey> loggedInvalid = new java.util.HashSet<>();
 
     @Override
     public void beginFrame() {
@@ -36,12 +34,13 @@ public final class AnimationRenderSource implements AnimationRender.Source {
 
     @Override
     @Nullable
-    public Matrix4d forFace(final Solid.Placed placed, final int faceIndex) {
-        if (placed == null || placed.solid() == null) {
+    public Matrix4d forFace(@Nullable final UUID instanceId, final Solid.Placed placed,
+                            final int faceIndex) {
+        if (instanceId == null || placed == null || placed.solid() == null) {
             return null;
         }
-        final UUID body = placed.solid().body();
-        final ModelGroups.Body groups = groupsOf(body);
+        final UUID partId = placed.solid().body();
+        final ModelGroups.Body groups = groupsOf(partId);
         if (groups == null) {
             return null;
         }
@@ -49,22 +48,22 @@ public final class AnimationRenderSource implements AnimationRender.Source {
         if (component < 0) {
             return null;
         }
-        // 模型视图：默认状态1，只有正在编辑的动画走预览；正常游玩走运行期 t
         if (com.ovo.sablestopnow.client.model.ModelMode.isOn()) {
-            return AnimUi.previewMatrix(body, component);
+            // 预览矩阵在定义局部空间；所有引用同一实例的渲染都适用。
+            return AnimUi.previewMatrix(partId, component);
         }
-        return matricesOf(body, groups)[component];
+        return matricesOf(instanceId, partId, groups)[component];
     }
 
     @Override
     @Nullable
-    public Matrix4d forPoint(final Solid.Placed placed, final double x, final double y,
-                             final double z) {
-        if (placed == null || placed.solid() == null) {
+    public Matrix4d forPoint(@Nullable final UUID instanceId, final Solid.Placed placed,
+                             final double x, final double y, final double z) {
+        if (instanceId == null || placed == null || placed.solid() == null) {
             return null;
         }
-        final UUID body = placed.solid().body();
-        final ModelGroups.Body groups = groupsOf(body);
+        final UUID partId = placed.solid().body();
+        final ModelGroups.Body groups = groupsOf(partId);
         if (groups == null) {
             return null;
         }
@@ -74,34 +73,35 @@ public final class AnimationRenderSource implements AnimationRender.Source {
             return null;
         }
         if (com.ovo.sablestopnow.client.model.ModelMode.isOn()) {
-            return AnimUi.previewMatrix(body, component);
+            return AnimUi.previewMatrix(partId, component);
         }
-        return matricesOf(body, groups)[component];
+        return matricesOf(instanceId, partId, groups)[component];
     }
 
     // ================================================================
 
     @Nullable
-    private ModelGroups.Body groupsOf(final UUID body) {
+    private ModelGroups.Body groupsOf(final UUID partId) {
         final Minecraft mc = Minecraft.getInstance();
         if (mc.level == null) {
             return null;
         }
-        return ModelGroups.cached(SolidClientState.placedOfBody(mc.level, body));
+        return ModelGroups.cached(SolidClientState.placedOfPart(mc.level, partId));
     }
 
-    private Matrix4d[] matricesOf(final UUID body, final ModelGroups.Body groups) {
-        final Matrix4d[] cached = this.frameCache.get(body);
-        if (cached != null) {
+    private Matrix4d[] matricesOf(final UUID instanceId, final UUID partId,
+                                  final ModelGroups.Body groups) {
+        final Matrix4d[] cached = this.frameCache.get(instanceId);
+        if (cached != null && cached.length == groups.componentCount()) {
             return cached;
         }
         final Matrix4d[] out = new Matrix4d[groups.componentCount()];
         final Minecraft mc = Minecraft.getInstance();
         if (mc.level == null) {
-            this.frameCache.put(body, out);
+            this.frameCache.put(instanceId, out);
             return out;
         }
-        for (final Animation animation : AnimationClientState.ofBody(body)) {
+        for (final Animation animation : AnimationClientState.ofPart(partId)) {
             if (!animation.valid() || animation.groups().isEmpty()) {
                 continue;
             }
@@ -116,23 +116,22 @@ public final class AnimationRenderSource implements AnimationRender.Source {
                 }
             }
             if (missing) {
-                if (this.loggedInvalid.add(animation.id())) {
-                    SablestopNow.LOGGER.warn("[anim-invalidate] id={} body={} groups={}/{}",
+                if (this.loggedInvalid.add(new AnimationKey(instanceId, animation.id()))) {
+                    SablestopNow.LOGGER.warn("[anim-invalidate] id={} instance={} groups={}/{}",
                             animation.id().toString().substring(0, 8),
-                            body.toString().substring(0, 8), match.length, countValid(match));
+                            instanceId.toString().substring(0, 8), match.length, countValid(match));
                 }
                 continue;
             }
             if (!any) {
                 continue;
             }
-            // CC 任意模式没有 t=0 的单位阵优化：姿态可能非零。
-            final Matrix4d m = AnimationClientState.matrixOf(animation);
+            final Matrix4d m = AnimationClientState.matrixOf(instanceId, animation);
             for (final int id : match) {
                 out[id] = out[id] == null ? new Matrix4d(m) : new Matrix4d(m).mul(out[id]);
             }
         }
-        this.frameCache.put(body, out);
+        this.frameCache.put(instanceId, out);
         return out;
     }
 
@@ -147,17 +146,16 @@ public final class AnimationRenderSource implements AnimationRender.Source {
     }
 
     /**
-     * 某个分量的**复合矩阵**（所有影响它的动画按 order 叠加）。
-     * 用于高亮/轨迹/幽灵：只拿当前动画自己的矩阵会落在错误位置
-     * （B 同时被上下两个动画影响时，会看到“原来的地方还有一个线框”）。
+     * 某个实例某分量的复合矩阵（定义局部空间）。
      *
-     * @param overrideId 只把该动画替换成 overrideT（编辑/拖拽时用），其余动画用运行期 t
+     * @param overrideId 只把该动画替换成 overrideT，其余动画用运行期 t
      */
     @Nullable
-    public static Matrix4d componentMatrix(final UUID body, final int component,
+    public static Matrix4d componentMatrix(final UUID instanceId, final UUID partId,
+                                           final int component,
                                            @Nullable final UUID overrideId,
                                            final double overrideT) {
-        if (body == null || component < 0) {
+        if (instanceId == null || partId == null || component < 0) {
             return null;
         }
         final Minecraft mc = Minecraft.getInstance();
@@ -165,13 +163,13 @@ public final class AnimationRenderSource implements AnimationRender.Source {
             return null;
         }
         final ModelGroups.Body groups = ModelGroups.cached(
-                SolidClientState.placedOfBody(mc.level, body));
+                SolidClientState.placedOfPart(mc.level, partId));
         if (component >= groups.componentCount()) {
             return null;
         }
         Matrix4d out = null;
         boolean affected = false;
-        for (final Animation animation : AnimationClientState.ofBody(body)) {
+        for (final Animation animation : AnimationClientState.ofPart(partId)) {
             if (!animation.valid() || animation.groups().isEmpty()) {
                 continue;
             }
@@ -192,11 +190,37 @@ public final class AnimationRenderSource implements AnimationRender.Source {
             final boolean override = overrideId != null && overrideId.equals(animation.id());
             final Matrix4d m = override
                     ? animation.matrixAt(overrideT)
-                    : AnimationClientState.matrixOf(animation);
+                    : AnimationClientState.matrixOf(instanceId, animation);
             out = out == null ? new Matrix4d(m) : new Matrix4d(m).mul(out);
         }
-        // 所有影响该分量的动画都在状态1（t≈0）时矩阵是单位阵，但分量仍然
-        // **可以被右键/高亮**；返回 null 会让命中/线框直接放弃。
         return out == null && affected ? new Matrix4d() : out;
+    }
+
+    /** 旧签名：仅当该定义在当前维度只有一个可见实例时兼容使用。 */
+    @Nullable
+    public static Matrix4d componentMatrix(final UUID partId, final int component,
+                                           @Nullable final UUID overrideId,
+                                           final double overrideT) {
+        final Minecraft mc = Minecraft.getInstance();
+        if (mc.level == null || partId == null) {
+            return null;
+        }
+        final ResourceLocation dim = mc.level.dimension().location();
+        final java.util.List<PartInstance> instances = PartClientState.instancesOfPart(dim, partId);
+        if (instances.isEmpty()) {
+            return componentMatrix(partId, partId, component, overrideId, overrideT);
+        }
+        PartInstance only = null;
+        int count = 0;
+        for (final PartInstance instance : instances) {
+            if (instance.visible()) {
+                only = instance;
+                count++;
+            }
+        }
+        if (count != 1) {
+            return null;
+        }
+        return componentMatrix(only.id(), partId, component, overrideId, overrideT);
     }
 }

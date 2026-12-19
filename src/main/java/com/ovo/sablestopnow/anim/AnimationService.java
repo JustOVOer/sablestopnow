@@ -1,6 +1,10 @@
 package com.ovo.sablestopnow.anim;
 
 import com.ovo.sablestopnow.SablestopNow;
+import com.ovo.sablestopnow.part.PartDefinitionData;
+import com.ovo.sablestopnow.part.PartInstance;
+import com.ovo.sablestopnow.part.PartInstanceData;
+import com.ovo.sablestopnow.sketch.SolidData;
 import dev.ryanhcode.sable.api.sublevel.ServerSubLevelContainer;
 import dev.ryanhcode.sable.api.sublevel.SubLevelContainer;
 import dev.ryanhcode.sable.sublevel.ServerSubLevel;
@@ -10,117 +14,194 @@ import net.minecraft.server.level.ServerPlayer;
 import net.minecraft.world.phys.Vec3;
 import org.jetbrains.annotations.Nullable;
 
+import java.util.ArrayList;
 import java.util.HashMap;
+import java.util.List;
 import java.util.Map;
 import java.util.UUID;
 
 /**
- * 动画的服务端运行期：每个维度一份 {@link AnimationRuntime}，每 tick 推进 + 广播。
- *
- * <p>服务端权威：手动动作、红石输入、触发点位置都以这里为准；客户端只做平滑显示。
+ * 动画的服务端运行期：定义全局共享，运行期按 {@code (instanceId, animationId)} 独立。
  */
 public final class AnimationService {
 
     private static final Map<net.minecraft.resources.ResourceLocation,
-            Map<UUID, AnimationRuntime>> RUNTIMES = new HashMap<>();
+            Map<AnimationKey, AnimationRuntime>> RUNTIMES = new HashMap<>();
 
     private AnimationService() {
     }
 
-    // ================================================================
-    // 运行期
-    // ================================================================
+    public static Map<AnimationKey, AnimationRuntime> runtimeMap(final ServerLevel level) {
+        return RUNTIMES.computeIfAbsent(level.dimension().location(), k -> new HashMap<>());
+    }
 
-    /** 取（必要时创建）某个动画的运行期状态；动画不存在返回 null。 */
-    public static AnimationRuntime runtime(final ServerLevel level, final UUID id) {
-        final Animation animation = AnimationData.get(level).byId(id);
+    /** 某维度里的全部实例（不要求 body 已加载）。 */
+    public static List<PartInstance> instancesInLevel(final ServerLevel level) {
+        return new ArrayList<>(PartInstanceData.get(level).all().values());
+    }
+
+    /** 某 body 的实例；兼容尚未迁移/测试环境的旧单实例解释。 */
+    public static List<PartInstance> instancesOf(final ServerLevel level, final UUID bodyId) {
+        if (level == null || bodyId == null) {
+            return List.of();
+        }
+        final PartInstanceData data = PartInstanceData.get(level);
+        final List<PartInstance> list = data.instancesOfBody(bodyId);
+        if (!list.isEmpty()) {
+            return list;
+        }
+        if (!data.legacyMigrated() && !SolidData.get(level).ofPart(bodyId).isEmpty()) {
+            return List.of(legacyInstance(bodyId));
+        }
+        return List.of();
+    }
+
+    public static PartInstance legacyInstance(final UUID bodyId) {
+        return PartInstance.root(bodyId, bodyId, bodyId, 1, "Legacy",
+                com.ovo.sablestopnow.part.InstanceTransform.IDENTITY, 0);
+    }
+
+    /** 取（必要时创建）某个实例的某个动画运行期；不存在/不属于该定义返回 null。 */
+    @Nullable
+    public static AnimationRuntime runtime(final ServerLevel level, final UUID instanceId,
+                                           final UUID animationId) {
+        if (level == null || instanceId == null || animationId == null) {
+            return null;
+        }
+        final Animation animation = AnimationData.get(level).byId(animationId);
         if (animation == null) {
             return null;
         }
-        final Map<UUID, AnimationRuntime> map = RUNTIMES.computeIfAbsent(
-                level.dimension().location(), k -> new HashMap<>());
-        AnimationRuntime runtime = map.get(id);
+        final PartInstanceData instanceData = PartInstanceData.get(level);
+        PartInstance instance = instanceData.byId(instanceId);
+        if (instance == null && !instanceData.legacyMigrated() && instanceId.equals(animation.body())) {
+            instance = legacyInstance(instanceId);
+        }
+        if (instance == null || !instance.partId().equals(animation.body())) {
+            return null;
+        }
+        final AnimationKey key = new AnimationKey(instanceId, animationId);
+        final Map<AnimationKey, AnimationRuntime> map = runtimeMap(level);
+        AnimationRuntime runtime = map.get(key);
         if (runtime == null) {
-            runtime = new AnimationRuntime(animation);
-            map.put(id, runtime);
+            double initialT = animation.savedT();
+            if (animation.mode() != AnimationMode.PULSE
+                    && animation.mode() != AnimationMode.CC) {
+                initialT = instanceData.animationState(instanceId, animationId, animation.savedT());
+            }
+            runtime = new AnimationRuntime(animation, initialT);
+            map.put(key, runtime);
+        } else if (runtime.animation() != animation) {
+            runtime = new AnimationRuntime(animation, runtime.t(), runtime.pose());
+            map.put(key, runtime);
         }
         return runtime;
     }
 
-    /** 每 tick：推进 + 变化时广播 + 低频写回 savedT。 */
+    /** 旧单实例兼容入口（仅当该定义在当前维度恰好只有一个实例时返回）。 */
+    @Nullable
+    public static AnimationRuntime runtime(final ServerLevel level, final UUID animationId) {
+        final Animation animation = AnimationData.get(level).byId(animationId);
+        if (animation == null) {
+            return null;
+        }
+        PartInstance found = null;
+        int count = 0;
+        for (final PartInstance instance : instancesInLevel(level)) {
+            if (instance.partId().equals(animation.body())) {
+                if (bodyOf(level, instance.bodyId()) == null) {
+                    continue;
+                }
+                found = instance;
+                count++;
+            }
+        }
+        if (count != 1) {
+            return null;
+        }
+        return runtime(level, found.id(), animationId);
+    }
+
+    /** 每 tick：按实例推进 + 变化时广播 + 低频写回各实例状态。 */
     public static void tick(final ServerLevel level) {
         final AnimationData data = AnimationData.get(level);
+        final PartInstanceData instanceData = PartInstanceData.get(level);
+        final Map<AnimationKey, AnimationRuntime> map = runtimeMap(level);
+        map.keySet().removeIf(key -> {
+            final Animation a = data.byId(key.animationId());
+            final PartInstance inst = instanceData.byId(key.instanceId());
+            if (a == null) {
+                return true;
+            }
+            if (inst == null) {
+                return !instanceData.legacyMigrated() && key.instanceId().equals(a.body());
+            }
+            return !inst.partId().equals(a.body());
+        });
         if (data.all().isEmpty()) {
-            // 删光动画后也要把 Create 网络里的输出代理摘掉
             AnimationLink.tick(level);
             return;
         }
-        final Map<UUID, AnimationRuntime> map = RUNTIMES.computeIfAbsent(
-                level.dimension().location(), k -> new HashMap<>());
-        map.keySet().removeIf(id -> !data.all().containsKey(id));
 
         final long now = level.getGameTime();
-        for (final Animation animation : data.all().values()) {
-            // P1 全局库：定义在别的维度/未放置时不在本维度运行（旧数据 owner==body，仍保持旧行为）。
-            if (bodyOf(level, animation.body()) == null) {
+        for (final PartInstance instance : instanceData.all().values()) {
+            if (bodyOf(level, instance.bodyId()) == null) {
                 continue;
             }
-            AnimationRuntime runtime = map.get(animation.id());
-            if (runtime == null) {
-                runtime = new AnimationRuntime(animation);
-                map.put(animation.id(), runtime);
-            } else if (runtime.animation() != animation) {
-                // 参数被更新：保留当前进度/CC 姿态，重建（不跳回状态1）
-                runtime = new AnimationRuntime(animation, runtime.t(), runtime.pose());
-                map.put(animation.id(), runtime);
-            }
-            if (!animation.valid()) {
-                continue;
-            }
-            final double previousT = runtime.t();
-            final AnimationRuntime.Phase previousPhase = runtime.phase();
-            final long previousEnd = runtime.endTick();
-            final AnimationPose previousPose = runtime.pose();
-            final int signal = linkSignal(level, animation);
-            runtime.tick(now, signal);
-            final boolean changed = runtime.phase() != previousPhase
-                    || runtime.endTick() != previousEnd
-                    || !runtime.pose().equals(previousPose)
-                    || Math.abs(runtime.t() - previousT) > 1.0e-9;
-            if (changed) {
-                AnimationNetworking.broadcastState(level, animation, runtime);
+            for (final Animation animation : data.ofPart(instance.partId())) {
+                final AnimationRuntime runtime = runtime(level, instance.id(), animation.id());
+                if (runtime == null || !animation.valid()) {
+                    continue;
+                }
+                final double previousT = runtime.t();
+                final AnimationRuntime.Phase previousPhase = runtime.phase();
+                final long previousEnd = runtime.endTick();
+                final AnimationPose previousPose = runtime.pose();
+                final int signal = linkSignal(level, instance, animation);
+                runtime.tick(now, signal);
+                final boolean changed = runtime.phase() != previousPhase
+                        || runtime.endTick() != previousEnd
+                        || !runtime.pose().equals(previousPose)
+                        || Math.abs(runtime.t() - previousT) > 1.0e-9;
+                if (changed) {
+                    AnimationNetworking.broadcastState(level, instance, animation, runtime);
+                }
             }
         }
 
-        // 切换/模拟的当前位置低频写回（脉冲恒为 0；运行中不写，避免打断）
+        // 切换/模拟的当前位置低频写回实例状态（脉冲/CC 不写；运行中不写，避免打断）
         if (now % 20L == 0L) {
-            for (final Animation animation : data.all().values()) {
-                if (animation.mode() == AnimationMode.PULSE
-                        || animation.mode() == AnimationMode.CC) {
+            for (final PartInstance instance : instanceData.all().values()) {
+                if (bodyOf(level, instance.bodyId()) == null) {
                     continue;
                 }
-                if (bodyOf(level, animation.body()) == null) {
-                    continue;
-                }
-                final AnimationRuntime runtime = map.get(animation.id());
-                if (runtime == null || runtime.running()) {
-                    continue;
-                }
-                if (Math.abs(runtime.t() - animation.savedT()) > 0.01) {
-                    data.put(animation.withSavedT(runtime.t()));
+                for (final Animation animation : data.ofPart(instance.partId())) {
+                    if (animation.mode() == AnimationMode.PULSE
+                            || animation.mode() == AnimationMode.CC) {
+                        continue;
+                    }
+                    final AnimationRuntime runtime =
+                            map.get(new AnimationKey(instance.id(), animation.id()));
+                    if (runtime == null || runtime.running()) {
+                        continue;
+                    }
+                    final double stored = instanceData.animationState(
+                            instance.id(), animation.id(), animation.savedT());
+                    if (Math.abs(runtime.t() - stored) > 0.01) {
+                        instanceData.setAnimationState(instance.id(), animation.id(), runtime.t());
+                    }
                 }
             }
         }
-        // Create 无线红石输出（输入在 linkSignal 里按动画读取）
+        // Create 无线红石输出（输入在 linkSignal 里按实例读取）
         AnimationLink.tick(level);
     }
 
     /** 数据变化（新建/改参数/删除）后调用：清掉不存在的运行期，广播全量。 */
     public static void onDataChanged(final ServerLevel level) {
         final AnimationData data = AnimationData.get(level);
-        final Map<UUID, AnimationRuntime> map = RUNTIMES.get(level.dimension().location());
-        if (map != null) {
-            map.keySet().removeIf(id -> !data.all().containsKey(id));
+        for (final Map<AnimationKey, AnimationRuntime> map : RUNTIMES.values()) {
+            map.keySet().removeIf(key -> data.byId(key.animationId()) == null);
         }
         AnimationNetworking.broadcast(level);
     }
@@ -157,20 +238,22 @@ public final class AnimationService {
                     stored = decoded.withNameNo(data.nextNameNo(decoded.body()))
                             .withOrder(data.nextOrder(decoded.body()));
                 }
+                final boolean hadDefinition = PartDefinitionData.get(level).byId(stored.body()) != null;
                 data.put(stored);
                 com.ovo.sablestopnow.part.PartCompat.ensureOwner(level, stored.body());
-                com.ovo.sablestopnow.part.PartNetworking.broadcastDefinitions(level);
-                com.ovo.sablestopnow.part.PartNetworking.broadcastInstances(level);
-                SablestopNow.LOGGER.info("[anim] save id={} body={} groups={} total={}",
+                if (!hadDefinition) {
+                    com.ovo.sablestopnow.part.PartNetworking.broadcastDefinitions(level);
+                    com.ovo.sablestopnow.part.PartNetworking.broadcastInstances(level);
+                }
+                SablestopNow.LOGGER.info("[anim] save id={} part={} groups={} total={}",
                         shortId(stored.id()), shortId(stored.body()), stored.groups().size(),
                         data.all().size());
                 onDataChanged(level);
             }
             case AnimationNetworking.CMD_DELETE -> {
                 if (data.remove(id)) {
-                    final Map<UUID, AnimationRuntime> map = RUNTIMES.get(level.dimension().location());
-                    if (map != null) {
-                        map.remove(id);
+                    for (final Map<AnimationKey, AnimationRuntime> map : RUNTIMES.values()) {
+                        map.keySet().removeIf(key -> key.animationId().equals(id));
                     }
                     onDataChanged(level);
                     SablestopNow.LOGGER.info("[anim] delete id={} total={}",
@@ -195,30 +278,39 @@ public final class AnimationService {
     // ================================================================
 
     public static void manual(final ServerLevel level, final ServerPlayer player,
-                              final UUID id, final int action, final double value) {
-        final Animation animation = AnimationData.get(level).byId(id);
+                              final UUID instanceId, final UUID animationId,
+                              final int action, final double value) {
+        final Animation animation = AnimationData.get(level).byId(animationId);
         if (animation == null || !animation.valid()) {
-            SablestopNow.LOGGER.debug("[anim-reject] missing/invalid id={}", shortId(id));
+            SablestopNow.LOGGER.debug("[anim-reject] missing/invalid id={}", shortId(animationId));
             return;
         }
         if (animation.input() != AnimationInput.MANUAL) {
-            SablestopNow.LOGGER.debug("[anim-reject] not manual id={}", shortId(id));
+            SablestopNow.LOGGER.debug("[anim-reject] not manual id={}", shortId(animationId));
             return;
         }
-        final ServerSubLevel sub = bodyOf(level, animation.body());
+        final PartInstance instance = instanceOf(level, instanceId);
+        if (instance == null || !instance.partId().equals(animation.body())) {
+            SablestopNow.LOGGER.debug("[anim-reject] missing instance id={}", shortId(instanceId));
+            return;
+        }
+        final ServerSubLevel sub = bodyOf(level, instance.bodyId());
         if (sub == null) {
-            SablestopNow.LOGGER.debug("[anim-reject] no body id={}", shortId(animation.body()));
+            SablestopNow.LOGGER.debug("[anim-reject] no body id={}", shortId(instance.bodyId()));
             return;
         }
-        final Vec3 pivot = sub.logicalPose().transformPosition(
-                new Vec3(animation.px(), animation.py(), animation.pz()));
+        final Vec3 pivot = instanceWorldPoint(level, instance,
+                animation.px(), animation.py(), animation.pz());
+        if (pivot == null) {
+            return;
+        }
         final double reach = player.blockInteractionRange() + 8.0;
         if (player.position().distanceTo(pivot) > reach) {
             SablestopNow.LOGGER.debug("[anim-reject] too far d={}",
                     String.format(java.util.Locale.ROOT, "%.2f", player.position().distanceTo(pivot)));
             return;
         }
-        final AnimationRuntime runtime = runtime(level, id);
+        final AnimationRuntime runtime = runtime(level, instanceId, animationId);
         if (runtime == null) {
             return;
         }
@@ -231,33 +323,38 @@ public final class AnimationService {
                 return;
             }
         }
-        AnimationNetworking.broadcastState(level, animation, runtime);
+        AnimationNetworking.broadcastState(level, instance, animation, runtime);
     }
 
     // ================================================================
     // 工具
     // ================================================================
 
-    /** 该动画的红石信号（Create 无线红石；不可用时 0）。 */
-    public static int linkSignal(final ServerLevel level, final Animation animation) {
-        return AnimationLink.signal(level, animation);
+    /** 该实例该动画的红石信号（Create 无线红石；不可用时 0）。 */
+    public static int linkSignal(final ServerLevel level, final PartInstance instance,
+                                 final Animation animation) {
+        return AnimationLink.signal(level, instance, animation);
     }
 
     /**
-     * 某个触发点被哪些有效动画引用 → 复合矩阵（按 order 从下往上应用）。
-     * 服务端坐下位置用；不需要几何标注。
+     * 某个实例的触发点被哪些有效动画引用 → 复合矩阵（定义局部，按 order 从下往上应用）。
      */
     @Nullable
-    public static org.joml.Matrix4d triggerMatrix(final ServerLevel level, final UUID triggerId) {
+    public static org.joml.Matrix4d triggerMatrix(final ServerLevel level, final UUID instanceId,
+                                                  final UUID triggerId) {
+        final PartInstance instance = instanceOf(level, instanceId);
+        if (instance == null) {
+            return null;
+        }
         final AnimationData data = AnimationData.get(level);
-        final java.util.List<Animation> list = new java.util.ArrayList<>(data.all().values());
+        final List<Animation> list = new ArrayList<>(data.ofPart(instance.partId()));
         list.sort(java.util.Comparator.comparingInt(Animation::order));
         org.joml.Matrix4d out = null;
         for (final Animation animation : list) {
             if (!animation.valid() || !animation.attachedTriggers().contains(triggerId)) {
                 continue;
             }
-            final AnimationRuntime runtime = runtime(level, animation.id());
+            final AnimationRuntime runtime = runtime(level, instanceId, animation.id());
             if (runtime == null) {
                 continue;
             }
@@ -269,7 +366,44 @@ public final class AnimationService {
         return out;
     }
 
-    public static ServerSubLevel bodyOf(final ServerLevel level, final UUID body) {        if (body == null || !(SubLevelContainer.getContainer(level) instanceof final ServerSubLevelContainer container)) {
+    @Nullable
+    public static PartInstance instanceOf(final ServerLevel level, final UUID instanceId) {
+        if (level == null || instanceId == null) {
+            return null;
+        }
+        final PartInstance inst = PartInstanceData.get(level).byId(instanceId);
+        if (inst != null) {
+            return inst;
+        }
+        if (!PartInstanceData.get(level).legacyMigrated()) {
+            return legacyInstance(instanceId);
+        }
+        return null;
+    }
+
+    /**
+     * 定义局部点 → 世界坐标：先应用实例变换，再应用 body 位姿。
+     */
+    @Nullable
+    public static Vec3 instanceWorldPoint(final ServerLevel level, final PartInstance instance,
+                                          final double lx, final double ly, final double lz) {
+        if (level == null || instance == null) {
+            return null;
+        }
+        final ServerSubLevel sub = bodyOf(level, instance.bodyId());
+        if (sub == null || sub.logicalPose() == null) {
+            return null;
+        }
+        final org.joml.Vector3d bodyLocal = instance.transform().apply(
+                new org.joml.Vector3d(lx, ly, lz));
+        final org.joml.Vector3d world = sub.logicalPose().transformPosition(bodyLocal,
+                new org.joml.Vector3d());
+        return new Vec3(world.x, world.y, world.z);
+    }
+
+    public static ServerSubLevel bodyOf(final ServerLevel level, final UUID body) {
+        if (body == null || !(SubLevelContainer.getContainer(level)
+                instanceof final ServerSubLevelContainer container)) {
             return null;
         }
         for (final ServerSubLevel sub : container.getAllSubLevels()) {

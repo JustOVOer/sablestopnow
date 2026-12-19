@@ -1,5 +1,8 @@
 package com.ovo.sablestopnow.client.model;
 
+import com.ovo.sablestopnow.client.part.ClientPartInstances;
+import com.ovo.sablestopnow.part.PartClientState;
+import com.ovo.sablestopnow.part.PartInstance;
 import com.ovo.sablestopnow.sketch.Solid;
 import com.ovo.sablestopnow.sketch.SolidClientState;
 import net.minecraft.client.Minecraft;
@@ -27,9 +30,10 @@ public final class BoxPick {
     private BoxPick() {
     }
 
-    /** 一次盒子命中 ✓ */
+    /** 一次盒子命中 ✓（body=物理结构；instanceId/partId 指向具体零件实例与定义）。 */
     public record Hit(UUID body, Vector3dc worldPoint, Vector3dc worldNormal,
-                      double[] localBox, int axis, boolean positive) {
+                      double[] localBox, int axis, boolean positive,
+                      UUID instanceId, UUID partId) {
     }
 
     /**
@@ -43,8 +47,7 @@ public final class BoxPick {
         }
         final Level level = mc.level;
         final var container = net.minecraft.client.Minecraft.getInstance().level;
-        final List<Solid.Placed> placed = SolidClientState.placed(level);
-        if (placed.isEmpty()) {
+        if (SolidClientState.in(level.dimension().location()).isEmpty()) {
             return null;
         }
         final var from = ModelCamera.rayOrigin(mc);
@@ -63,37 +66,46 @@ public final class BoxPick {
         }
         Hit best = null;
         double bestT = Double.MAX_VALUE;
-        for (final Solid.Placed p : placed) {
-            final dev.ryanhcode.sable.sublevel.ClientSubLevel sub =
-                    byId.get(p.solid().body());
+        for (final var entry : byId.entrySet()) {
+            final UUID bodyId = entry.getKey();
+            final var sub = entry.getValue();
             if (sub == null || sub.renderPose() == null) {
                 continue;
             }
-            final var pose = sub.renderPose();
-            final Vector3d localFrom = pose.transformPositionInverse(
-                    new Vector3d(from.x, from.y, from.z), new Vector3d());
-            final Vector3d localFar = pose.transformPositionInverse(
-                    new Vector3d(from.x + dir.x * 512.0, from.y + dir.y * 512.0,
-                            from.z + dir.z * 512.0), new Vector3d());
-            final Vector3d localDir = localFar.sub(localFrom).normalize();
-            for (final double[] b : p.boxes()) {
-                final double[] t = rayBox(localFrom, localDir, b);
-                if (t == null || t[0] <= 0 || t[0] >= bestT) {
+            for (final PartInstance instance
+                    : ClientPartInstances.renderableOfBody(level, bodyId)) {
+                final List<Solid.Placed> placed =
+                        SolidClientState.placedOfPart(level, instance.partId());
+                if (placed.isEmpty()) {
                     continue;
                 }
-                bestT = t[0];
-                final int axis = (int) t[1];
-                final boolean positive = t[2] > 0;
-                final Vector3d localPoint = localFrom.fma(t[0], localDir, new Vector3d());
-                final Vector3d localNormal = new Vector3d();
-                localNormal.setComponent(axis, positive ? 1 : -1);
-                // 法线：局部 -> 世界（用位置差求方向，避免依赖 transformNormal 的 API 差异）
-                final Vector3d o0 = pose.transformPosition(new Vector3d(0, 0, 0), new Vector3d());
-                final Vector3d n1 = pose.transformPosition(new Vector3d(localNormal),
-                        new Vector3d()).sub(o0).normalize();
-                final Vector3d wp = pose.transformPosition(new Vector3d(localPoint),
-                        new Vector3d());
-                best = new Hit(p.solid().body(), wp, n1, b, axis, positive);
+                final var pose = ClientPartInstances.pose(sub.renderPose(), instance);
+                final Vector3d localFrom = pose.transformPositionInverse(
+                        new Vector3d(from.x, from.y, from.z), new Vector3d());
+                final Vector3d localFar = pose.transformPositionInverse(
+                        new Vector3d(from.x + dir.x * 512.0, from.y + dir.y * 512.0,
+                                from.z + dir.z * 512.0), new Vector3d());
+                final Vector3d localDir = localFar.sub(localFrom).normalize();
+                for (final Solid.Placed p : placed) {
+                    for (final double[] b : p.boxes()) {
+                        final double[] t = rayBox(localFrom, localDir, b);
+                        if (t == null || t[0] <= 0 || t[0] >= bestT) {
+                            continue;
+                        }
+                        bestT = t[0];
+                        final int axis = (int) t[1];
+                        final boolean positive = t[2] > 0;
+                        final Vector3d localPoint = localFrom.fma(t[0], localDir, new Vector3d());
+                        final Vector3d localNormal = new Vector3d();
+                        localNormal.setComponent(axis, positive ? 1 : -1);
+                        final Vector3d n1 = pose.transformNormal(localNormal,
+                                new Vector3d()).normalize();
+                        final Vector3d wp = pose.transformPosition(new Vector3d(localPoint),
+                                new Vector3d());
+                        best = new Hit(bodyId, wp, n1, b, axis, positive,
+                                instance.id(), instance.partId());
+                    }
+                }
             }
         }
         return best;
@@ -185,11 +197,26 @@ public final class BoxPick {
     public static double[] toLocal(final net.minecraft.world.level.Level level,
                                    final UUID body, final Vector3dc worldPoint,
                                    final Vector3dc worldNormal) {
+        return toLocal(level, body, null, worldPoint, worldNormal);
+    }
+
+    /** 带实例上下文的坐标换算（world → 定义局部）。 */
+    public static double[] toLocal(final net.minecraft.world.level.Level level,
+                                   final UUID body, final UUID instanceId,
+                                   final Vector3dc worldPoint,
+                                   final Vector3dc worldNormal) {
         final var sub = sub(level, body);
         if (sub == null || sub.renderPose() == null) {
             return null;
         }
-        final var pose = sub.renderPose();
+        var pose = sub.renderPose();
+        if (instanceId != null && level != null) {
+            final PartInstance instance = PartClientState.instance(
+                    level.dimension().location(), instanceId);
+            if (instance != null) {
+                pose = ClientPartInstances.pose(pose, instance);
+            }
+        }
         final org.joml.Vector3d lp = pose.transformPositionInverse(
                 new org.joml.Vector3d(worldPoint), new org.joml.Vector3d());
         final org.joml.Vector3d o0 = pose.transformPositionInverse(new org.joml.Vector3d(0, 0, 0),

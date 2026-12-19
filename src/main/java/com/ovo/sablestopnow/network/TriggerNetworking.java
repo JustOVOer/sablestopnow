@@ -32,12 +32,13 @@ public final class TriggerNetworking {
                 (payload, context) -> payload.handle(context));
     }
 
-    /** 客户端：请求对某个触发点执行它的功能（服务端仍会校验距离/视线）。 */
-    public static void send(final UUID triggerId) {
-        VeilPacketManager.server().sendPacket(new TriggerUsePayload(triggerId));
+    /** 客户端：请求对某个实例的触发点执行它的功能（服务端仍会校验距离/视线）。 */
+    public static void send(final UUID instanceId, final UUID triggerId) {
+        VeilPacketManager.server().sendPacket(new TriggerUsePayload(instanceId, triggerId));
     }
 
-    public record TriggerUsePayload(UUID triggerId) implements CustomPacketPayload {
+    public record TriggerUsePayload(UUID instanceId, UUID triggerId)
+            implements CustomPacketPayload {
 
         public static final Type<TriggerUsePayload> TYPE =
                 new Type<>(ResourceLocation.fromNamespaceAndPath(SablestopNow.MOD_ID,
@@ -45,6 +46,7 @@ public final class TriggerNetworking {
 
         public static final StreamCodec<RegistryFriendlyByteBuf, TriggerUsePayload> CODEC =
                 StreamCodec.composite(
+                        UUIDUtil.STREAM_CODEC, TriggerUsePayload::instanceId,
                         UUIDUtil.STREAM_CODEC, TriggerUsePayload::triggerId,
                         TriggerUsePayload::new);
 
@@ -53,7 +55,8 @@ public final class TriggerNetworking {
                     || !(context.level() instanceof final ServerLevel level)) {
                 return;
             }
-            com.ovo.sablestopnow.server.TriggerService.use(level, player, this.triggerId);
+            com.ovo.sablestopnow.server.TriggerService.use(level, player,
+                    this.instanceId, this.triggerId);
         }
 
         @Override

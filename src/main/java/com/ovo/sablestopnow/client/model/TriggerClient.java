@@ -51,6 +51,8 @@ public final class TriggerClient {
     /** 命中的触发点（null = 视线没命中任何触发点）。 */
     @Nullable
     private static UUID activeId;
+    @Nullable
+    private static UUID activeInstanceId;
     /** 命中方式：半径（圆）/ 面。两者可同时为真。 */
     private static boolean activeByRadius;
     private static boolean activeByFace;
@@ -67,6 +69,11 @@ public final class TriggerClient {
     @Nullable
     public static UUID activeId() {
         return activeId;
+    }
+
+    @Nullable
+    public static UUID activeInstanceId() {
+        return activeInstanceId;
     }
 
     /** 0..1 的展开进度（没激活时 0）。 */
@@ -97,23 +104,34 @@ public final class TriggerClient {
         final Vec3 eye = player.getEyePosition(1.0f);
         final Vec3 look = player.getLookAngle();
         UUID best = null;
+        UUID bestInstance = null;
         double bestT = Double.MAX_VALUE;
         boolean bestRadius = false;
         boolean bestFace = false;
         List<double[]> bestSegs = List.of();
-        for (final Solid solid : SolidClientState.current(level)) {
-            final Solid.Shape.TriggerPoint tp = solid.trigger();
-            if (tp == null) {
+        final var container = dev.ryanhcode.sable.api.sublevel.SubLevelContainer.getContainer(level);
+        if (!(container instanceof final dev.ryanhcode.sable.api.sublevel.ClientSubLevelContainer c)) {
+            clearActive();
+            return;
+        }
+        for (final ClientSubLevel sub : c.getAllSubLevels()) {
+            if (sub.isRemoved() || sub.renderPose() == null) {
                 continue;
             }
-            final ClientSubLevel sub = BoxPick.sub(level, solid.body());
-            if (sub == null || sub.renderPose() == null) {
-                continue;
-            }
-            final Pose3dc pose = sub.renderPose();
-            final org.joml.Matrix4d anim =
-                    com.ovo.sablestopnow.anim.AnimationClientState.attachedMatrix(solid.id(), true);
-            final Vec3 center = toWorld(pose, anim, tp.ox(), tp.oy(), tp.oz());
+            for (final com.ovo.sablestopnow.part.PartInstance instance
+                    : com.ovo.sablestopnow.client.part.ClientPartInstances
+                            .renderableOfBody(level, sub.getUniqueId())) {
+              final Pose3dc pose = com.ovo.sablestopnow.client.part.ClientPartInstances
+                      .pose(sub.renderPose(), instance);
+              for (final Solid solid : SolidClientState.ofPart(instance.partId())) {
+                final Solid.Shape.TriggerPoint tp = solid.trigger();
+                if (tp == null) {
+                    continue;
+                }
+                final org.joml.Matrix4d anim =
+                        com.ovo.sablestopnow.anim.AnimationClientState.attachedMatrix(
+                                instance.id(), solid.id(), true);
+                final Vec3 center = toWorld(pose, anim, tp.ox(), tp.oy(), tp.oz());
             // 粗筛：玩家得够得着（面可能很大，给 6 格余量）
             if (player.position().distanceTo(center) > reach + Math.max(tp.radius(), 6.0)) {
                 continue;
@@ -122,9 +140,9 @@ public final class TriggerClient {
             double tMin = Double.MAX_VALUE;
             if (tp.radiusOn()) {
                 final Vector3d localN = new Vector3d(tp.nx(), tp.ny(), tp.nz());
-                final Vector3d n = pose.orientation().transform(
+                final Vector3d n = pose.transformNormal(
                         com.ovo.sablestopnow.anim.AnimationMath.transformNormal(anim, localN),
-                        new Vector3d());
+                        new Vector3d()).normalize();
                 final double denom = look.x * n.x + look.y * n.y + look.z * n.z;
                 if (Math.abs(denom) > 1.0e-6) {
                     final double t = ((center.x - eye.x) * n.x + (center.y - eye.y) * n.y
@@ -142,7 +160,8 @@ public final class TriggerClient {
             boolean hitFace = false;
             List<double[]> faceSegs = List.of();
             if (tp.faceOn() && tp.sourceSolid() != null) {
-                final Features.Face face = faceOf(level, solid.body(), tp.sourceSolid(), tp.sourceFace(), tp);
+                final Features.Face face = faceOf(level, instance.partId(),
+                        tp.sourceSolid(), tp.sourceFace(), tp);
                 if (FIRST_FACE_LOG.add(solid.id())) {
                     SablestopNow.LOGGER.info("[trigger] face-mode trigger={} src={} faceId={} found={}",
                             solid.index(), tp.sourceSolid(), tp.sourceFace(),
@@ -169,15 +188,19 @@ public final class TriggerClient {
             }
             bestT = tMin;
             best = solid.id();
+            bestInstance = instance.id();
             bestRadius = hitRadius;
             bestFace = hitFace;
             bestSegs = faceSegs;
+              }
+            }
         }
         if (best == null) {
             clearActive();
         } else {
-            if (!best.equals(activeId)) {
+            if (!best.equals(activeId) || !java.util.Objects.equals(bestInstance, activeInstanceId)) {
                 activeId = best;
+                activeInstanceId = bestInstance;
                 activeSince = System.currentTimeMillis();
             }
             activeByRadius = bestRadius;
@@ -188,13 +211,15 @@ public final class TriggerClient {
         final boolean useDown = mc.options.keyUse.isDown();
         final boolean useEdge = useDown && !useWasDown;
         useWasDown = useDown;
-        if (useEdge && activeId != null && mc.screen == null && !ModelMode.isOn()) {
-            com.ovo.sablestopnow.network.TriggerNetworking.send(activeId);
+        if (useEdge && activeId != null && activeInstanceId != null
+                && mc.screen == null && !ModelMode.isOn()) {
+            com.ovo.sablestopnow.network.TriggerNetworking.send(activeInstanceId, activeId);
         }
     }
 
     private static void clearActive() {
         activeId = null;
+        activeInstanceId = null;
         activeByRadius = false;
         activeByFace = false;
         activeFaceSegs = List.of();
@@ -462,41 +487,52 @@ public final class TriggerClient {
                 net.minecraft.client.renderer.RenderType.lines());
         final boolean editing = ModelMode.isOn();
         final double anim = expandProgress();
-        for (final Solid solid : SolidClientState.current(level)) {
-            final Solid.Shape.TriggerPoint tp = solid.trigger();
-            if (tp == null) {
-                continue;
-            }
-            final boolean active = solid.id().equals(activeId);
-            // 编辑时全画（白色、静态）；正常游玩只画命中的那一个
-            if (!editing && !active) {
-                continue;
-            }
-            final ClientSubLevel sub = BoxPick.sub(level, solid.body());
-            if (sub == null || sub.renderPose() == null) {
-                continue;
-            }
-            final Pose3dc rp = sub.renderPose();
-            final org.joml.Matrix4d animM =
-                    com.ovo.sablestopnow.anim.AnimationClientState.attachedMatrix(solid.id(), true);
-            // 半径模式（或编辑时）：圆的展开动画
-            if (editing || activeByRadius || !activeByFace) {
-                final double grow = active ? 0.35 + 0.65 * anim : 1.0;
-                final double r = Math.max(0.02, tp.radius() * grow);
-                final int a = active ? (int) (80 + 175 * anim) : 200;
-                drawCircle(vc, pose, cam, rp, tp, r, 1.0f, 1.0f, 1.0f, a, animM);
-                drawCross(vc, pose, cam, rp, tp, 0.12, 1.0f, 1.0f, 1.0f, a, animM);
-            }
-            // 面内触发：白色高亮这个面的边缘
-            if (active && activeByFace) {
-                final int alpha = (int) (120 + 135 * anim);
-                for (final double[] seg : activeFaceSegs) {
-                    if (seg == null || seg.length < 6) {
-                        continue;
+        if (dev.ryanhcode.sable.api.sublevel.SubLevelContainer.getContainer(level)
+                instanceof final dev.ryanhcode.sable.api.sublevel.ClientSubLevelContainer c) {
+            for (final ClientSubLevel sub : c.getAllSubLevels()) {
+                if (sub.isRemoved() || sub.renderPose() == null) {
+                    continue;
+                }
+                for (final com.ovo.sablestopnow.part.PartInstance instance
+                        : com.ovo.sablestopnow.client.part.ClientPartInstances
+                                .renderableOfBody(level, sub.getUniqueId())) {
+                    final Pose3dc rp = com.ovo.sablestopnow.client.part.ClientPartInstances
+                            .pose(sub.renderPose(), instance);
+                    for (final Solid solid : SolidClientState.ofPart(instance.partId())) {
+                        final Solid.Shape.TriggerPoint tp = solid.trigger();
+                        if (tp == null) {
+                            continue;
+                        }
+                        final boolean active = solid.id().equals(activeId)
+                                && java.util.Objects.equals(instance.id(), activeInstanceId);
+                        // 编辑时全画（白色、静态）；正常游玩只画命中的那一个
+                        if (!editing && !active) {
+                            continue;
+                        }
+                        final org.joml.Matrix4d animM =
+                                com.ovo.sablestopnow.anim.AnimationClientState.attachedMatrix(
+                                        instance.id(), solid.id(), true);
+                        // 半径模式（或编辑时）：圆的展开动画
+                        if (editing || activeByRadius || !activeByFace) {
+                            final double grow = active ? 0.35 + 0.65 * anim : 1.0;
+                            final double r = Math.max(0.02, tp.radius() * grow);
+                            final int a = active ? (int) (80 + 175 * anim) : 200;
+                            drawCircle(vc, pose, cam, rp, tp, r, 1.0f, 1.0f, 1.0f, a, animM);
+                            drawCross(vc, pose, cam, rp, tp, 0.12, 1.0f, 1.0f, 1.0f, a, animM);
+                        }
+                        // 面内触发：白色高亮这个面的边缘
+                        if (active && activeByFace) {
+                            final int alpha = (int) (120 + 135 * anim);
+                            for (final double[] seg : activeFaceSegs) {
+                                if (seg == null || seg.length < 6) {
+                                    continue;
+                                }
+                                final Vec3 a = toWorld(rp, animM, seg[0], seg[1], seg[2]);
+                                final Vec3 b = toWorld(rp, animM, seg[3], seg[4], seg[5]);
+                                addLine(vc, pose, cam, a, b, 1.0f, 1.0f, 1.0f, alpha);
+                            }
+                        }
                     }
-                    final Vec3 a = toWorld(rp, animM, seg[0], seg[1], seg[2]);
-                    final Vec3 b = toWorld(rp, animM, seg[3], seg[4], seg[5]);
-                    addLine(vc, pose, cam, a, b, 1.0f, 1.0f, 1.0f, alpha);
                 }
             }
         }
@@ -558,7 +594,7 @@ public final class TriggerClient {
         final Vec3 c = toWorld(rp, anim, tp.ox(), tp.oy(), tp.oz());
         final Vector3d localN = com.ovo.sablestopnow.anim.AnimationMath.transformNormal(
                 anim, new Vector3d(tp.nx(), tp.ny(), tp.nz()));
-        final Vector3d n = rp.orientation().transform(localN, new Vector3d());
+        final Vector3d n = rp.transformNormal(localN, new Vector3d()).normalize();
         final Vec3 nn = new Vec3(n.x, n.y, n.z);
         addLine(vc, pose, cam, c.add(nn.scale(-t)), c.add(nn.scale(t)), red, green, blue, alpha);
         final Vec3 u = new Vec3(0, 1, 0).cross(nn);

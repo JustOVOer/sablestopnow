@@ -75,6 +75,17 @@
 | 23 | 树箭头用均匀粗细的直线 | `TreeView.Chevron` 改用 `UiVector.line` 画两条抗锯齿线段（1px 均匀），随 open 进度旋转。 |
 | 24 | 左栏滑动只动内容元素，不动整栏 | 左栏 body 的直接子元素写 `renderOffsetX`；面板、title、底部完成/取消固定不动。 |
 
+### 0.3.1 上边栏 tab 3D 动图（2026-12-20，P5 期间）
+
+| 项 | 要求/实现 |
+|---|---|
+| 需求 | NextStage 请注意 #1：上边栏 tab 动图画 3D，导出时 1px 线条，尺寸 36px；1px 指**屏幕像素**不是逻辑像素。 |
+| 资源 | `tools/gen_tab_icons.py` 为 5 个 tab（零件/装配体/模型/视图/调试）生成 24 帧 × 36×36 横向 sprite sheet；3D 线框场景逐帧透视旋转；无抗锯齿、线宽 1px。 |
+| 明暗两版 | `textures/gui/tab/<id>.png`（未选中蓝底亮线稿）与 `<id>_active.png`（选中米白底深色线稿）。 |
+| 渲染 | `Tabs.Tab.iconSheet/iconSheetActive` + `Tabs.iconFrameIndex` 乒乓播放（与 `Button` 一致：悬停播放，移开显示最后一帧完成态）；`UiDraw.crisp` 最近邻；36px 帧绘制为 18 逻辑像素（GUI scale 2 下 = 36 屏幕像素，100% 1:1，1px 源线 = 1 屏幕像素）。 |
+| 布局 | tab 行高 15→20，`TOP_H` 78→84；tab 宽度自动加图标宽度；未选中/选中 tab 图标随 active 切 sheet。 |
+| 验证 | `gradlew build --offline` 成功；`verify-all` PASS（类型检查/GUI lint/outline/lang/mixin/PartDataCheck 307）；`tools/gen_tab_icons.py` 自带尺寸/透明/边距断言；实机视觉待用户回归。 |
+
 
 ### 0.4 第二轮配色补充
 
@@ -305,7 +316,7 @@ otherwise              -> button_normal.png
 | 2026-12-12 | 本轮提交 | 第四轮：图元互斥切换、辅助线开关、树箭头旋转动画、左栏滑出/滑入、tab 固定左下角 | `gradlew build` 成功；`verify-all` PASS |
 | 2026-12-12 | 本轮提交 | 第五轮：树箭头改为 7×4 原生贴图；左栏滑动先重建再应用偏移，消除“抽搐弹出” | `gradlew build` 成功；`verify-all` PASS |
 | 2026-12-12 | 本轮提交 | 第六轮：滑出 80ms/速度 30、树展开 22；`leftPanelInitialized` 修复“编辑菜单无动画” | `gradlew build` 成功；`verify-all` PASS |
-|  |  |  |  |
+| 2026-12-20 | 本轮提交 | 上边栏 tab 3D 动图：5 个 tab 各 2 套 36×36×24 帧线稿（亮/暗），悬停乒乓；`TOP_H=84`、tab 高 20；资源生成脚本 `tools/gen_tab_icons.py` | `gradlew build --offline` 成功；`verify-all` PASS |
 
 > 追加规则：每完成一步就加一行；不要删除旧行。
 
@@ -318,4 +329,4 @@ otherwise              -> button_normal.png
 3. 逻辑改动是红线：只允许改 `render/measure` 和视觉字段；命中、布局、状态机不动。
 4. 按钮的“按下下沉”只改绘制矩形，不改 `x/y/w/h`；扫光不要重写。
 5. 树根行必须绕过 `TreeView` 的 scissor 先画背景，否则左伸 5px 会被裁掉。
-6. 顶栏高度从 66 改 78 后，检查 HUD/侧栏/小窗口避让。
+6. 顶栏高度从 66→78→84（P5 tab 动图 18 逻辑像素 + 20px tab 行）后，检查 HUD/侧栏/小窗口避让。

@@ -86,6 +86,16 @@
 | 布局 | tab 行高 15→20，`TOP_H` 78→84；tab 宽度自动加图标宽度；未选中/选中 tab 图标随 active 切 sheet。 |
 | 验证 | `gradlew build --offline` 成功；`verify-all` PASS（类型检查/GUI lint/outline/lang/mixin/PartDataCheck 307）；`tools/gen_tab_icons.py` 自带尺寸/透明/边距断言；实机视觉待用户回归。 |
 
+### 0.3.2 实机反馈第一轮修复（2026-12-20，用户 #1/#4/#5）
+
+| 项 | 要求/实现 |
+|---|---|
+| 零件/装配体功能键统一动图 | 上边栏零件 tab（新建零件/零件库/收藏夹/放置/退出编辑）与装配体 tab（配合/放置/实例/克隆/阵列/镜像）改用 `ModelUi.animatedFunctionButton`：与模型 tab 特征键同款 36×44 竖向键、18 逻辑像素图标、36×36×24 帧、悬停播放、`< >` 翻页。 |
+| 新动图资源 | `tools/gen_function_icons.py` 生成 `textures/gui/function/*.png` 共 7 张 3D 线稿 sheet（part_new/part_library/part_favorites/part_place/part_exit/mate/instance_props）；克隆/阵列/镜像复用 feature 目录已有 24 帧 sheet。 |
+| 独立功能入口 | 点击 tab 只切页并显示“请点击上方功能入口”；`PartUi.Function` / `AssemblyUi.Function` 保存当前功能，按键点击后才由左栏构建对应面板；库/收藏夹/新建/配合/实例/克隆/阵列/镜像拆分独立；`ModelUi.forceRefreshTop` 刷新选中态；右键/树入口显式设置功能。 |
+| 树首子项刷新 | `TreeView.RowWidget.rebind` 同步缩进与 `chevron.visible`；`ModelUi` 记录 `TREE_WAS_LEAF`，叶节点第一次出现子项自动展开，修复创建首个特征后无展开键/需重进问题。 |
+| 验证 | `gradlew build --offline` 成功；`verify-all` PASS（lang 1223/1223 未定义 0）；零件空间天空/原点轴/悬停高亮详见零件系统文档 §0.0 实机反馈修复节；待用户复测。 |
+
 
 ### 0.4 第二轮配色补充
 

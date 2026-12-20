@@ -264,6 +264,13 @@ public final class ModelUi {
                     ModelMode.setTool(ModelTools.NONE);
                 }
             }
+            // 用户点击 tab 只切换标签；零件/装配体左栏不自动铺开功能，
+            // 必须点上边栏独立的动图功能键（用户反馈 #5）。
+            if (ModelTools.TAB_PART.equals(id)) {
+                com.ovo.sablestopnow.client.part.PartUi.resetFunction();
+            } else if (ModelTools.TAB_ASSEMBLY.equals(id)) {
+                com.ovo.sablestopnow.client.part.AssemblyUi.resetFunction();
+            }
             buildTop();
             refreshLeftPanel();
         };
@@ -445,6 +452,29 @@ public final class ModelUi {
      * 24 帧 × 36×36 的横向 sprite sheet（严格 1px 线宽版本）。
      * 动画只在悬停时播放（见 {@code Button.update}），移开回到第一帧。
      */
+    /**
+     * 通用上边栏动图功能键（与模型 tab 特征键同款：36×44 竖键、18 逻辑像素图标、
+     * 悬停播放 24 帧 3D 线稿；零件/装配体 tab 的功能入口统一走这里）。
+     *
+     * @param assetPath 相对 {@code textures/gui/} 的 png 路径，例如 {@code function/mate.png}
+     */
+    public static Button animatedFunctionButton(final String labelKey, final String assetPath,
+                                                final Runnable action, @Nullable final String hintKey,
+                                                final boolean toggled) {
+        final Button button = new Button(Component.translatable(labelKey), action);
+        button.vertical();
+        button.size(36, 44);
+        button.iconSize(18);
+        button.gap = 2;
+        button.sheet(net.minecraft.resources.ResourceLocation.fromNamespaceAndPath(
+                "sablestopnow", "textures/gui/" + assetPath), 36, 36, 24, 12);
+        if (hintKey != null) {
+            button.tooltipKey(hintKey);
+        }
+        button.toggled = toggled;
+        return button;
+    }
+
     private static Button featureIconButton(final String labelKey, @Nullable final String textureId,
                                             final Runnable action, @Nullable final String hintKey,
                                             final boolean toggled) {
@@ -1472,6 +1502,7 @@ public final class ModelUi {
                             com.ovo.sablestopnow.part.AssemblyMateClientState.byId(
                                     mcMate.level.dimension().location(), mateData.mateId());
                     if (mate != null) {
+                        com.ovo.sablestopnow.client.part.AssemblyUi.openMates();
                         if (mateData.index()) {
                             com.ovo.sablestopnow.client.part.AssemblyMateUi
                                     .setHighlightedMate(mate.id());
@@ -5347,19 +5378,29 @@ public final class ModelUi {
 
     /** 每个节点的展开状态（key → 是否展开），跨树重建保留。 */
     private static final Map<String, Boolean> TREE_EXPANDED = new HashMap<>();
+    /** 上一次建树时该节点是否没有子项（用于检测「空文件夹第一次拿到子项」）。 */
+    private static final Map<String, Boolean> TREE_WAS_LEAF = new HashMap<>();
 
     private static void rememberExpansion(final List<TreeView.TreeItem> items) {
         for (final TreeView.TreeItem item : items) {
             TREE_EXPANDED.put(item.key, item.expanded);
+            TREE_WAS_LEAF.put(item.key, item.children.isEmpty());
             rememberExpansion(item.children);
         }
     }
 
     private static void applyRememberedExpansion(final List<TreeView.TreeItem> items) {
         for (final TreeView.TreeItem item : items) {
-            final Boolean remembered = TREE_EXPANDED.get(item.key);
-            if (remembered != null) {
-                item.expanded = remembered;
+            final Boolean wasLeaf = TREE_WAS_LEAF.get(item.key);
+            if (wasLeaf != null && wasLeaf && !item.children.isEmpty()) {
+                // 原来是空文件夹，第一次拿到子项：自动展开，避免新特征藏在折叠节点里。
+                item.expanded = true;
+                TREE_EXPANDED.put(item.key, true);
+            } else {
+                final Boolean remembered = TREE_EXPANDED.get(item.key);
+                if (remembered != null) {
+                    item.expanded = remembered;
+                }
             }
             // ★ 重建时把展开动画**直接吸附到目标值** ✓
             //   否则新 TreeItem 的 open 动画从 1.0 重新出发 ⇒ 每次重建都"抽一下"
@@ -6382,6 +6423,11 @@ public final class ModelUi {
     public static void forceRefreshLeft() {
         lastLeftSignature = null;
         refreshLeftPanel();
+    }
+
+    /** 立刻重建上边栏（功能入口的选中态变化时用）。 */
+    public static void forceRefreshTop() {
+        buildTop();
     }
 
     /** 退出动画编辑/提交后清掉树行的选中高亮，避免“看起来还在编辑”。 */

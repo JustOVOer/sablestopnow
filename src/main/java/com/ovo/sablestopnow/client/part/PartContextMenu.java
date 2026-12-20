@@ -158,6 +158,7 @@ public final class PartContextMenu {
                 () -> PartPlacement.start(inst.partId(), bodyId)));
         menu.add(MenuList.Entry.of("part.menu.add_mate", () -> {
             ModelMode.selectModel(inst.bodyId());
+            AssemblyUi.openMates();
             ModelUi.switchTab(ModelTools.TAB_ASSEMBLY);
             AssemblyMateUi.setHighlightedMate(null);
             ModelUi.forceRefreshLeft();

@@ -143,6 +143,7 @@ public final class AssemblyMateUi {
         if (mate == null) {
             return;
         }
+        AssemblyUi.openMates();
         active = true;
         draftKind = mate.kind();
         draftBodyId = mate.bodyId();

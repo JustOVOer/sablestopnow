@@ -331,7 +331,7 @@ public final class SketchRenderer {
         //   以前普通游戏里也每帧构建所有实体的 Features 特征图（大模型/40k 多边形
         //   镜像体在进世界时就会被完整分桶合并 ⇒ 加载明显变慢、平时也占 CPU）。
         //   模型模式的按钮/树/草图都在 ModelMode 内，普通游戏不需要这份数据。
-        if (!sketching && !partSpace && com.ovo.sablestopnow.client.model.ModelMode.isOn()) {
+        if (!sketching && com.ovo.sablestopnow.client.model.ModelMode.isOn()) {
             com.ovo.sablestopnow.client.model.FeatureHover.update(mc);
             com.ovo.sablestopnow.client.model.PlanePick.update(mc);
         } else {
@@ -350,7 +350,7 @@ public final class SketchRenderer {
         // 不能因为「没有草图」就提前返回：选面阶段恰恰是一张草图都还没有的时候，
         // 那三块基准板必须画出来，否则玩家看不到该点哪里。
         if (sketches.isEmpty() && !SketchClient.active() && solids.isEmpty()
-                && !PartPlacement.active()) {
+                && !PartPlacement.active() && !partSpace) {
             return;
         }
         final Map<UUID, ClientSubLevel> byId = new HashMap<>();
@@ -620,6 +620,10 @@ public final class SketchRenderer {
         if (!partSpace && PartPlacement.active() && PartPlacement.hasValidHit()) {
             drawn += drawPlacementGuides(vcq, pose, cameraPos, byId);
         }
+        // P3.1：零件编辑空间显示原点与 XYZ 坐标轴。
+        if (partSpace) {
+            drawn += drawPartSpaceAxes(vcq, pose, cameraPos, partSpaceDef);
+        }
         // 文字特征：贴在面上的多行文字（不是材料，单独画）
         // ⚠ 必须在实体批次 `texBuf.endBatch()` **之后**再画：否则文字先提交、
         // 模型后提交，深度上会被模型盖住（用户实测“文字仍被遮挡”）。
@@ -884,6 +888,9 @@ public final class SketchRenderer {
             pendingTexts.clear();
             drawn += drawPlaneLabels(pose, cameraPos, mc);
             pendingPlaneLabels.clear();
+            if (partSpace) {
+                drawn += drawPartSpaceAxisLabels(pose, cameraPos, camera, mc, partSpaceDef);
+            }
             // ★ 诊断：确认细条真的写进缓冲并被 flush（"还是 1px" 时用来判断是哪一环断了）
             final String qdiag = "quads=" + quadsWritten;
             if (!qdiag.equals(lastQuadDiag)) {
@@ -931,6 +938,74 @@ public final class SketchRenderer {
             lines++;
         }
         return lines;
+    }
+
+    /** 零件编辑空间坐标轴长度：跟着定义尺寸走，空定义也有 1.5 格可见长度。 */
+    private static double partSpaceAxisLength(final UUID defId) {
+        if (defId == null) {
+            return 1.5;
+        }
+        final double[] box = SketchClient.definitionBounds(defId);
+        final double extent = Math.max(Math.max(box[3] - box[0], box[4] - box[1]),
+                box[5] - box[2]);
+        return Math.max(1.5, Math.min(16.0, extent * 0.75));
+    }
+
+    /** 零件编辑空间原点（白色小十字）+ X 红 / Y 绿 / Z 蓝三轴。 */
+    private static int drawPartSpaceAxes(final VertexConsumer vcq, final PoseStack.Pose pose,
+                                         final Vec3 cameraPos, final UUID defId) {
+        final double len = partSpaceAxisLength(defId);
+        final double half = Math.max(0.012, len * 0.015);
+        final Vec3 o = new Vec3(-cameraPos.x, -cameraPos.y, -cameraPos.z);
+        final float[][] colors = {
+                {1.00f, 0.25f, 0.25f}, {0.30f, 1.00f, 0.35f}, {0.30f, 0.55f, 1.00f}};
+        int n = 0;
+        for (int i = 0; i < 3; i++) {
+            final double dx = i == 0 ? len : 0;
+            final double dy = i == 1 ? len : 0;
+            final double dz = i == 2 ? len : 0;
+            quadLine(vcq, pose, o, new Vec3(o.x + dx, o.y + dy, o.z + dz),
+                    colors[i], half);
+            n++;
+        }
+        // 原点标记：白金色小十字，避免只有三条线交点看不清原点。
+        final float[] originColor = {1.00f, 0.92f, 0.65f};
+        final double s = Math.max(0.06, len * 0.06);
+        final double oh = Math.max(0.012, half * 0.9);
+        quadLine(vcq, pose, new Vec3(o.x - s, o.y, o.z), new Vec3(o.x + s, o.y, o.z),
+                originColor, oh);
+        quadLine(vcq, pose, new Vec3(o.x, o.y - s, o.z), new Vec3(o.x, o.y + s, o.z),
+                originColor, oh);
+        quadLine(vcq, pose, new Vec3(o.x, o.y, o.z - s), new Vec3(o.x, o.y, o.z + s),
+                originColor, oh);
+        return n + 3;
+    }
+
+    /** 零件编辑空间三轴末端的 X / Y / Z 标签（面向相机的世界文字）。 */
+    private static int drawPartSpaceAxisLabels(final PoseStack.Pose pose, final Vec3 cameraPos,
+                                               final Camera camera, final Minecraft mc,
+                                               final UUID defId) {
+        if (camera == null || mc == null) {
+            return 0;
+        }
+        final double len = partSpaceAxisLength(defId) + 0.14;
+        final String[] labels = {"X", "Y", "Z"};
+        final int[] colors = {0xFFFF6666, 0xFF66E070, 0xFF6699FF};
+        final MultiBufferSource.BufferSource texBuf = immediate(1 << 16);
+        for (int i = 0; i < 3; i++) {
+            final double x = i == 0 ? len : 0;
+            final double y = i == 1 ? len : 0;
+            final double z = i == 2 ? len : 0;
+            final org.joml.Matrix4f m = new org.joml.Matrix4f(pose.pose())
+                    .translate((float) (x - cameraPos.x), (float) (y - cameraPos.y),
+                            (float) (z - cameraPos.z))
+                    .rotate(camera.rotation())
+                    .scale(0.045f);
+            mc.font.drawInBatch(labels[i], 0.0f, 0.0f, colors[i], false, m, texBuf,
+                    net.minecraft.client.gui.Font.DisplayMode.SEE_THROUGH, 0, 0xF000F0);
+        }
+        texBuf.endBatch();
+        return 3;
     }
 
     /** 画三块基准板（选面阶段）。返回画出的线段数。 */

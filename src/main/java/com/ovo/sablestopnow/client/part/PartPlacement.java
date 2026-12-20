@@ -160,6 +160,7 @@ public final class PartPlacement {
         colliders = List.of();
         ModelMode.setTool(ModelTools.PLACE);
         ModelUi.forceRefreshTree();
+        ModelUi.forceRefreshTop();
         ModelUi.forceRefreshLeft();
     }
 
@@ -204,6 +205,7 @@ public final class PartPlacement {
         if (ModelTools.PLACE.equals(ModelMode.tool())) {
             ModelMode.setTool(ModelTools.NONE);
         }
+        ModelUi.forceRefreshTop();
         ModelUi.forceRefreshLeft();
         ModelUi.forceRefreshTree();
     }

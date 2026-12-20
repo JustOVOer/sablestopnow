@@ -84,15 +84,50 @@ public final class FeatureHover {
             return;
         }
         final Level level = mc.level;
+        final Vec3 from = ModelCamera.rayOrigin(mc);
+        final Vec3 dir = ModelCamera.rayDirection(mc);
+        if (from == null || dir == null) {
+            return;
+        }
+        // P3.1：零件编辑空间没有真实物理结构；定义几何以恒等位姿画在原点，
+        // 悬停拾取必须走同一条 ray → face 逻辑，否则进入零件空间后鼠标移上去没高亮。
+        if (com.ovo.sablestopnow.client.part.ClientPartEditContext.isPartSpace()) {
+            final UUID defId = com.ovo.sablestopnow.client.part.ClientPartEditContext.activeDefinition();
+            if (defId == null) {
+                return;
+            }
+            final List<Solid.Placed> placed = SolidClientState.placedOfPart(level, defId);
+            if (placed.isEmpty()) {
+                return;
+            }
+            final Pose3dc pose = com.ovo.sablestopnow.client.SketchClient.poseForRenderBody(null);
+            if (pose == null) {
+                return;
+            }
+            final Vector3d localFrom = new Vector3d(from.x, from.y, from.z);
+            final Vector3d localDir = new Vector3d(dir.x, dir.y, dir.z).normalize();
+            double bestT = Double.MAX_VALUE;
+            Hit best = null;
+            for (final Solid.Placed p : placed) {
+                final Features.Graph graph = Features.of(p);
+                for (final Features.Face face : graph.faces()) {
+                    for (final Vector3d[] tri : face.triangles()) {
+                        final double t = rayTriangle(localFrom, localDir, tri[0], tri[1], tri[2]);
+                        if (t > 0 && t < bestT) {
+                            bestT = t;
+                            best = makeHit(defId, defId, defId, p.solid().id(), face, pose,
+                                    localFrom, localDir, from, t);
+                        }
+                    }
+                }
+            }
+            hit = best;
+            return;
+        }
         if (!(SubLevelContainer.getContainer(level) instanceof final ClientSubLevelContainer container)) {
             return;
         }
         if (SolidClientState.in(level.dimension().location()).isEmpty()) {
-            return;
-        }
-        final Vec3 from = ModelCamera.rayOrigin(mc);
-        final Vec3 dir = ModelCamera.rayDirection(mc);
-        if (from == null || dir == null) {
             return;
         }
 

@@ -193,7 +193,7 @@ public class TreeView extends Container {
             // 展开状态、动画值都挂在 item 上，留着旧实例会出现「点了箭头不动」
             // （箭头里持有的是旧 item，而 update 读的是 row.item）。
             row.item = item;
-            row.widget.item = item;
+            row.widget.rebind(item);
         }
         // ⚠ 必须登记进 children：不然 Container 的渲染与命中都看不到这些行
         //（这正是「树有数据却一片空白、且点不动」的原因）。
@@ -408,25 +408,39 @@ public class TreeView extends Container {
         private final Anim hover = Anim.of(0.0).speed(22.0);
         /** 祖先展开程度（渲染时按它淡出）。 */
         public float rowOpen = 1.0f;
+        private final Widget spacer;
         private final Chevron chevron;
 
         RowWidget(@Nullable final TreeView ignored, final TreeItem item) {
             this.item = item;
             this.layout = Layouts.hbox(0, 1);
             this.clip = true;
-            final Widget spacer = new Widget() {
+            this.spacer = new Widget() {
                 @Override
                 public void render(final UiContext ctx, final GuiGraphics g) {
                 }
             };
-            spacer.prefW = Math.max(0, item.depth * indent);
-            spacer.prefH = FILL;
-            add(spacer);
+            this.spacer.prefW = Math.max(0, item.depth * indent);
+            this.spacer.prefH = FILL;
+            add(this.spacer);
             chevron = new Chevron();
             chevron.prefW = 8;
             chevron.prefH = FILL;
             add(chevron);
             chevron.visible = !item.leaf();
+        }
+
+        /**
+         * 复用行控件时重新绑定新的节点。
+         *
+         * <p>必须同步缩进和展开箭头可见性：以前只换了 {@code item}，arrow 是否可见仍是
+         * 建行时的快照 —— 空文件夹拿到第一个子项后没有展开键，必须退出重进才出现
+         * （用户反馈：新建第一个特征后右树看不到拉伸子项）。
+         */
+        void rebind(final TreeItem next) {
+            this.item = next;
+            this.spacer.prefW = Math.max(0, next.depth * indent);
+            this.chevron.visible = !next.leaf();
         }
 
         @Override

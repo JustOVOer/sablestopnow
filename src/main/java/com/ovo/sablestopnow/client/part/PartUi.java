@@ -36,8 +36,12 @@ import java.util.UUID;
  */
 public final class PartUi {
 
+    /** 零件 tab 上边栏功能入口（点击 tab 时不自动展开任何一项）。 */
+    public enum Function { NONE, NEW, LIBRARY, FAVORITES }
+
+    private static Function function = Function.NONE;
+    private static int functionPage;
     private static UUID selectedDefinition;
-    private static boolean libraryOpen = true;
     private static String draftName = "";
     private static String renameDraft = "";
     private static UUID renameDraftFor;
@@ -71,12 +75,28 @@ public final class PartUi {
     }
 
     public static void setLibraryOpen(final boolean open) {
-        libraryOpen = open;
+        if (open) {
+            function = Function.LIBRARY;
+        }
+    }
+
+    public static void selectFunction(@Nullable final Function next) {
+        function = next == null ? Function.NONE : next;
+        ModelUi.forceRefreshTop();
+        ModelUi.forceRefreshLeft();
+    }
+
+    public static void resetFunction() {
+        function = Function.NONE;
+    }
+
+    public static Function function() {
+        return function;
     }
 
     public static void requestRename(final UUID id) {
         selectDefinition(id);
-        libraryOpen = true;
+        function = Function.LIBRARY;
         renameDraftFor = null;
         setStatus("part.library.rename_hint", false);
         ModelUi.switchTab(com.ovo.sablestopnow.client.model.ModelTools.TAB_PART);
@@ -88,7 +108,7 @@ public final class PartUi {
         selectedFavorite = favoriteId;
         selectedFavoriteFor = definitionId;
         favoriteRenameFor = null;
-        libraryOpen = true;
+        function = Function.FAVORITES;
         ModelUi.forceRefreshLeft();
     }
 
@@ -98,30 +118,46 @@ public final class PartUi {
     }
 
     public static void buildTop(final Container row) {
-        row.add(new Button(Component.translatable("part.top.new"), () -> {
-            libraryOpen = true;
-            ModelUi.forceRefreshLeft();
-        }).tooltipKey("part.new.hint").width(Widget.FILL));
-        row.add(new Button(Component.translatable("part.top.library"), () -> {
-            libraryOpen = !libraryOpen;
-            ModelUi.forceRefreshLeft();
-        }).width(Widget.FILL));
-        if (selectedDefinition != null) {
-            row.add(new Button(Component.translatable("part.top.place"), () -> {
-                PartPlacement.start(selectedDefinition, null);
-                setStatus("part.placement.started", false);
-            }).width(Widget.FILL));
-        }
-        if (PartPlacement.active()) {
-            row.add(new Button(Component.translatable("part.placement.cancel"), PartPlacement::cancel)
-                    .width(Widget.FILL));
-        }
+        // 与模型 tab 特征键完全同款：36x44 竖向键、上动图下文字、< > 翻页。
+        final com.ovo.sablestopnow.client.gui.lib.PagedRow pager =
+                new com.ovo.sablestopnow.client.gui.lib.PagedRow(36, 44, 3, 14);
+        pager.page(functionPage);
+        pager.onPageChanged(p -> functionPage = p);
+        pager.addItem(ModelUi.animatedFunctionButton("part.top.new", "function/part_new.png",
+                () -> selectFunction(Function.NEW), "part.new.hint",
+                function == Function.NEW));
+        pager.addItem(ModelUi.animatedFunctionButton("part.top.library", "function/part_library.png",
+                () -> selectFunction(Function.LIBRARY), "part.library.hint",
+                function == Function.LIBRARY));
+        pager.addItem(ModelUi.animatedFunctionButton("part.top.favorites", "function/part_favorites.png",
+                () -> selectFunction(Function.FAVORITES), "part.favorites.hint",
+                function == Function.FAVORITES));
+        pager.addItem(ModelUi.animatedFunctionButton("part.top.place", "function/part_place.png",
+                () -> {
+                    if (PartPlacement.active()) {
+                        PartPlacement.cancel();
+                        ModelUi.forceRefreshTop();
+                        return;
+                    }
+                    if (selectedDefinition == null) {
+                        selectFunction(Function.LIBRARY);
+                        setStatus("part.placement.select_definition", true);
+                        ModelUi.forceRefreshLeft();
+                        return;
+                    }
+                    PartPlacement.start(selectedDefinition, null);
+                    setStatus("part.placement.started", false);
+                    ModelUi.forceRefreshTop();
+                    ModelUi.forceRefreshLeft();
+                }, "part.placement.button_hint", PartPlacement.active()));
         if (ClientPartEditContext.current().kind() != EditContext.Kind.NORMAL_WORLD) {
-            row.add(new Button(Component.translatable("part.top.exit"), () -> {
-                exitEditingContext();
-                ModelUi.forceRefreshLeft();
-            }).width(Widget.FILL));
+            pager.addItem(ModelUi.animatedFunctionButton("part.top.exit", "function/part_exit.png",
+                    () -> {
+                        exitEditingContext();
+                        ModelUi.forceRefreshLeft();
+                    }, "part.exit.hint", false));
         }
+        row.add(pager);
     }
 
     public static void exitEditingContext() {
@@ -137,6 +173,7 @@ public final class PartUi {
             }
             ModelUi.forceRefreshTree();
         }
+        ModelUi.forceRefreshTop();
         ModelUi.forceRefreshLeft();
     }
 
@@ -162,13 +199,25 @@ public final class PartUi {
             }, definition.name());
         }).color(0xFFB9C0EE));
         if (ctx.kind() != EditContext.Kind.NORMAL_WORLD) {
-            body.add(new Button(Component.translatable("part.context.exit"), () -> {
-                exitEditingContext();
-            }).width(Widget.FILL));
+            body.add(new Button(Component.translatable("part.context.exit"), PartUi::exitEditingContext)
+                    .width(Widget.FILL));
         }
         body.add(new Separator());
+        switch (function) {
+            case NEW -> buildNewPanel(body);
+            case LIBRARY -> buildLibraryPanel(body, level);
+            case FAVORITES -> buildFavoritesPanel(body, level);
+            case NONE -> body.add(new Label(Component.translatable("part.left.choose_function"))
+                    .color(0xFF8FA0D8).overflow(Label.Overflow.WRAP));
+        }
+        if (!lastStatus.isEmpty()) {
+            body.add(new Label(Component.translatable(lastStatus))
+                    .color(lastStatusError ? 0xFFFF6655 : 0xFF88DD99));
+        }
+    }
 
-        // ---- 新建零件 ----
+    /** 上边栏「新建零件」功能面板。 */
+    private static void buildNewPanel(final Container body) {
         body.add(new Label(Component.translatable("part.new.title")).color(0xFF8FA0D8));
         final TextField nameField = new TextField(draftName);
         nameField.maxLength(64);
@@ -207,48 +256,73 @@ public final class PartUi {
             setStatus("part.new.created_world", false);
             ModelUi.forceRefreshLeft();
         }).width(Widget.FILL));
+    }
 
-        // ---- 零件库 ----
-        body.add(new Separator());
+    /** 上边栏「零件库」功能面板。 */
+    private static void buildLibraryPanel(final Container body, final Level level) {
+        final EditContext ctx = ClientPartEditContext.current();
         body.add(new Label(Component.translatable("part.library.title")).color(0xFF8FA0D8));
-        if (!libraryOpen) {
-            body.add(new Button(Component.translatable("part.library.open"), () -> {
-                libraryOpen = true;
-                ModelUi.forceRefreshLeft();
-            }).width(Widget.FILL));
-        } else {
-            if (selectedDefinition == null) {
-                selectedDefinition = ctx.activeDefinition();
-            }
-            final List<PartDefinition> definitions = new ArrayList<>(PartClientState.definitions().values());
-            definitions.sort(Comparator.comparing(PartDefinition::name, String.CASE_INSENSITIVE_ORDER)
-                    .thenComparing(def -> def.id().toString()));
-            if (definitions.isEmpty()) {
-                body.add(new Label(Component.translatable("part.library.empty")).color(0xFF8FA0D8));
-            }
-            for (final PartDefinition definition : definitions) {
-                final int refs = PartClientState.referenceCount(definition.id());
-                final boolean selected = definition.id().equals(selectedDefinition);
-                final Button row = new Button(Component.literal(
-                        (selected ? "▶ " : "") + definition.name()
-                                + Component.translatable("part.library.count", refs).getString()),
-                        () -> {
-                            selectDefinition(definition.id());
-                            ModelUi.forceRefreshLeft();
-                        });
-                row.prefW = Widget.FILL;
-                row.secondaryAction = () -> PartContextMenu.openDefinition(definition.id(),
-                        com.ovo.sablestopnow.client.gui.lib.Ui.mouseX(),
-                        com.ovo.sablestopnow.client.gui.lib.Ui.mouseY());
-                body.add(row);
-                if (selected) {
-                    buildSelected(body, definition, level);
-                }
+        if (selectedDefinition == null) {
+            selectedDefinition = ctx.activeDefinition();
+        }
+        final List<PartDefinition> definitions = new ArrayList<>(PartClientState.definitions().values());
+        definitions.sort(Comparator.comparing(PartDefinition::name, String.CASE_INSENSITIVE_ORDER)
+                .thenComparing(def -> def.id().toString()));
+        if (definitions.isEmpty()) {
+            body.add(new Label(Component.translatable("part.library.empty")).color(0xFF8FA0D8));
+        }
+        for (final PartDefinition definition : definitions) {
+            final int refs = PartClientState.referenceCount(definition.id());
+            final boolean selected = definition.id().equals(selectedDefinition);
+            final Button row = new Button(Component.literal(
+                    (selected ? "▶ " : "") + definition.name()
+                            + Component.translatable("part.library.count", refs).getString()),
+                    () -> {
+                        selectDefinition(definition.id());
+                        ModelUi.forceRefreshLeft();
+                    });
+            row.prefW = Widget.FILL;
+            row.secondaryAction = () -> PartContextMenu.openDefinition(definition.id(),
+                    com.ovo.sablestopnow.client.gui.lib.Ui.mouseX(),
+                    com.ovo.sablestopnow.client.gui.lib.Ui.mouseY());
+            body.add(row);
+            if (selected) {
+                buildSelected(body, definition, level);
             }
         }
-        if (!lastStatus.isEmpty()) {
-            body.add(new Label(Component.translatable(lastStatus))
-                    .color(lastStatusError ? 0xFFFF6655 : 0xFF88DD99));
+    }
+
+    /** 上边栏「收藏夹」功能面板（独立的定义选择 + 收藏夹 CRUD）。 */
+    private static void buildFavoritesPanel(final Container body, final Level level) {
+        final EditContext ctx = ClientPartEditContext.current();
+        body.add(new Label(Component.translatable("part.favorites.title")).color(0xFF8FA0D8));
+        if (selectedDefinition == null) {
+            selectedDefinition = ctx.activeDefinition();
+        }
+        final List<PartDefinition> definitions = new ArrayList<>(PartClientState.definitions().values());
+        definitions.sort(Comparator.comparing(PartDefinition::name, String.CASE_INSENSITIVE_ORDER)
+                .thenComparing(def -> def.id().toString()));
+        if (definitions.isEmpty()) {
+            body.add(new Label(Component.translatable("part.library.empty")).color(0xFF8FA0D8));
+            return;
+        }
+        body.add(new Label(Component.translatable("part.favorites.pick_definition"))
+                .color(0xFFB9C0EE));
+        for (final PartDefinition definition : definitions) {
+            final boolean selected = definition.id().equals(selectedDefinition);
+            final Button row = new Button(Component.literal(
+                    (selected ? "▶ " : "") + definition.name()), () -> {
+                selectDefinition(definition.id());
+                ModelUi.forceRefreshLeft();
+            });
+            row.prefW = Widget.FILL;
+            body.add(row);
+        }
+        final PartDefinition selected = selectedDefinition == null ? null
+                : PartClientState.definition(selectedDefinition);
+        if (selected != null) {
+            body.add(new Separator());
+            buildFavorites(body, selected, level);
         }
     }
 
@@ -337,7 +411,6 @@ public final class PartUi {
             setStatus("part.placement.started", false);
             ModelUi.forceRefreshLeft();
         }).width(Widget.FILL));
-        buildFavorites(body, definition, level);
 
         final int refs = PartClientState.referenceCount(id);
         if (refs > 0) {
@@ -366,12 +439,12 @@ public final class PartUi {
         }
     }
 
-    /** 零件 tab 内的收藏夹 CRUD（定义级、只含特征；§5.9）。 */
+    /** 收藏夹 CRUD（定义级、只含特征；§5.9）。 */
     private static void buildFavorites(final Container body, final PartDefinition definition,
                                        final Level level) {
         final UUID defId = definition.id();
-        body.add(new Separator());
-        body.add(new Label(Component.translatable("part.favorites.title")).color(0xFF8FA0D8));
+        body.add(new Label(Component.translatable("part.favorites.selected_definition",
+                definition.name())).color(0xFFCFD8FF));
         if (definition.favorites().isEmpty()) {
             body.add(new Label(Component.translatable("part.tree.no_favorites"))
                     .color(0xFF8FA0D8));
@@ -494,7 +567,7 @@ public final class PartUi {
     /** 左栏重建指纹：定义列表、选中项、收藏夹内容、当前编辑上下文与引用数。 */
     public static String signature() {
         final StringBuilder sb = new StringBuilder();
-        sb.append(selectedDefinition).append('|').append(libraryOpen)
+        sb.append(selectedDefinition).append('|').append(function)
                 .append('|').append(lastStatus).append('|').append(lastStatusError)
                 .append('|').append(ClientPartEditContext.current())
                 .append('|').append(selectedFavorite).append('|').append(selectedFavoriteFor)

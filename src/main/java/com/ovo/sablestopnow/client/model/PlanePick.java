@@ -72,6 +72,46 @@ public final class PlanePick {
         if (from == null || dir == null) {
             return null;
         }
+        // P3.1：零件编辑空间基准面同样需要悬停高亮/点击，使用恒等位姿（定义局部=世界）。
+        if (com.ovo.sablestopnow.client.part.ClientPartEditContext.isPartSpace()) {
+            final UUID defId = com.ovo.sablestopnow.client.part.ClientPartEditContext.activeDefinition();
+            if (defId == null) {
+                return null;
+            }
+            final Vector3d localFrom = new Vector3d(from.x, from.y, from.z);
+            final Vector3d localDir = new Vector3d(dir.x, dir.y, dir.z).normalize();
+            Hit best = null;
+            double bestT = Double.MAX_VALUE;
+            for (final Solid sd : SolidClientState.ofPart(defId)) {
+                if (!(sd.shape() instanceof final Solid.Shape.Plane plane)) {
+                    continue;
+                }
+                final double[] o = plane.offsetOrigin();
+                final Vector3d origin = new Vector3d(o[0], o[1], o[2]);
+                final Vector3d normal = new Vector3d(plane.nx(), plane.ny(), plane.nz()).normalize();
+                final double denom = localDir.dot(normal);
+                if (Math.abs(denom) < 1.0e-6) {
+                    continue;
+                }
+                final double t = new Vector3d(origin).sub(localFrom).dot(normal) / denom;
+                if (t <= 0.0 || t >= bestT) {
+                    continue;
+                }
+                final Vector3d hit = new Vector3d(localFrom).fma(t, localDir);
+                final List<Vector3d> cs = plane.corners(1.0);
+                final Vector3d u = new Vector3d(cs.get(1)).sub(cs.get(0)).normalize();
+                final Vector3d v = new Vector3d(cs.get(3)).sub(cs.get(0)).normalize();
+                final Vector3d rel = new Vector3d(hit).sub(cs.get(0));
+                final double du = rel.dot(u);
+                final double dv = rel.dot(v);
+                if (du < -0.08 || du > 2.08 || dv < -0.08 || dv > 2.08) {
+                    continue;
+                }
+                bestT = t;
+                best = new Hit(defId, sd.id(), plane, hit, t, defId, defId);
+            }
+            return best;
+        }
         Hit best = null;
         double bestT = Double.MAX_VALUE;
         if (!(dev.ryanhcode.sable.api.sublevel.SubLevelContainer.getContainer(level)

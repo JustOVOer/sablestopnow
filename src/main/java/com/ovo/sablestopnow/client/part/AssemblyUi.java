@@ -36,6 +36,12 @@ import java.util.UUID;
  */
 public final class AssemblyUi {
 
+    /** 装配体 tab 上边栏功能入口（点击 tab 时不自动展开任何一项）。 */
+    public enum Function { NONE, MATES, INSTANCES, CLONE, PATTERN, MIRROR }
+
+    private static Function function = Function.NONE;
+    private static int functionPage;
+
     private static final Set<UUID> SELECTED_SOURCES = new LinkedHashSet<>();
     private static String lastStatus = "";
     private static boolean lastStatusError;
@@ -80,6 +86,33 @@ public final class AssemblyUi {
         lastStatusError = error;
     }
 
+    public static void selectFunction(@Nullable final Function next) {
+        function = next == null ? Function.NONE : next;
+        ModelUi.forceRefreshTop();
+        ModelUi.forceRefreshLeft();
+    }
+
+    public static void resetFunction() {
+        function = Function.NONE;
+    }
+
+    public static Function function() {
+        return function;
+    }
+
+    /** 仅供其它入口把左栏切到“配合”面板（不发刷新，由调用方统一刷新）。 */
+    public static void openMates() {
+        function = Function.MATES;
+    }
+
+    private static Function functionForKind(final PartOperation.Kind kind) {
+        return switch (kind) {
+            case CLONE -> Function.CLONE;
+            case PATTERN -> Function.PATTERN;
+            case MIRROR -> Function.MIRROR;
+        };
+    }
+
     /** 实例右键菜单入口：把该实例设为源并切到装配体 tab（参数可在左栏继续调整）。 */
     public static void prepareFromInstance(final PartInstance inst, final PartOperation.Kind kind) {
         if (inst == null || kind == null) {
@@ -94,6 +127,7 @@ public final class AssemblyUi {
             editingOperationId = null;
             resetDefaults(kind);
             setStatus("part.assembly.prefilled", false);
+            function = functionForKind(kind);
         }
         ModelUi.switchTab(com.ovo.sablestopnow.client.model.ModelTools.TAB_ASSEMBLY);
     }
@@ -128,13 +162,46 @@ public final class AssemblyUi {
     }
 
     public static void buildTop(final Container row) {
-        if (PartUi.selectedDefinition() != null) {
-            row.add(new Button(Component.translatable("part.assembly.place"), () -> {
-                PartPlacement.start(PartUi.selectedDefinition(), null);
-                setStatus("part.placement.started", false);
-            }).width(Widget.FILL));
-        }
-        row.add(new Label(Component.translatable("part.assembly.hint")).color(0xFFFFCC55));
+        // 与模型 tab 特征键完全同款：36x44 竖向键、上动图下文字、< > 翻页。
+        final com.ovo.sablestopnow.client.gui.lib.PagedRow pager =
+                new com.ovo.sablestopnow.client.gui.lib.PagedRow(36, 44, 3, 14);
+        pager.page(functionPage);
+        pager.onPageChanged(p -> functionPage = p);
+        pager.addItem(ModelUi.animatedFunctionButton("part.assembly.fn.mates", "function/mate.png",
+                () -> selectFunction(Function.MATES), "part.mate.filter_hint",
+                function == Function.MATES));
+        pager.addItem(ModelUi.animatedFunctionButton("part.assembly.fn.place", "function/part_place.png",
+                () -> {
+                    if (PartPlacement.active()) {
+                        PartPlacement.cancel();
+                        ModelUi.forceRefreshTop();
+                        ModelUi.forceRefreshLeft();
+                        return;
+                    }
+                    final UUID def = PartUi.selectedDefinition();
+                    if (def == null) {
+                        setStatus("part.assembly.place_no_definition", true);
+                        ModelUi.forceRefreshLeft();
+                        return;
+                    }
+                    PartPlacement.start(def, null);
+                    setStatus("part.placement.started", false);
+                    ModelUi.forceRefreshTop();
+                    ModelUi.forceRefreshLeft();
+                }, "part.assembly.fn.place.hint", PartPlacement.active()));
+        pager.addItem(ModelUi.animatedFunctionButton("part.assembly.fn.instances", "function/instance_props.png",
+                () -> selectFunction(Function.INSTANCES), "part.assembly.fn.instances.hint",
+                function == Function.INSTANCES));
+        pager.addItem(ModelUi.animatedFunctionButton("part.assembly.fn.clone", "feature/clone.png",
+                () -> selectFunction(Function.CLONE), "part.assembly.fn.clone.hint",
+                function == Function.CLONE));
+        pager.addItem(ModelUi.animatedFunctionButton("part.assembly.fn.pattern", "feature/pattern.png",
+                () -> selectFunction(Function.PATTERN), "part.assembly.fn.pattern.hint",
+                function == Function.PATTERN));
+        pager.addItem(ModelUi.animatedFunctionButton("part.assembly.fn.mirror", "feature/mirror.png",
+                () -> selectFunction(Function.MIRROR), "part.assembly.fn.mirror.hint",
+                function == Function.MIRROR));
+        row.add(pager);
     }
 
     public static void buildLeft(final Container body) {
@@ -159,16 +226,41 @@ public final class AssemblyUi {
             inspectedInstance = null;
         }
         body.add(new Label(Component.literal("body " + shortId(bodyId))).color(0xFF8FA0D8));
+        body.add(new Separator());
+        switch (function) {
+            case MATES -> AssemblyMateUi.buildLeft(body, bodyId);
+            case INSTANCES -> {
+                buildSourceList(body, instances);
+                final PartInstance inspected = inspectedFor(instances);
+                if (inspected != null) {
+                    buildInstanceProperties(body, inspected);
+                }
+                body.add(new Separator());
+                body.add(new Label(Component.translatable("part.assembly.ops")).color(0xFF8FA0D8));
+                buildOperationsList(body, dim, bodyId);
+            }
+            case CLONE -> buildOperationPanel(body, instances, PartOperation.Kind.CLONE);
+            case PATTERN -> buildOperationPanel(body, instances, PartOperation.Kind.PATTERN);
+            case MIRROR -> buildOperationPanel(body, instances, PartOperation.Kind.MIRROR);
+            case NONE -> {
+                if (AssemblyMateUi.active()) {
+                    AssemblyMateUi.buildLeft(body, bodyId);
+                } else {
+                    body.add(new Label(Component.translatable("part.assembly.left.choose_function"))
+                            .color(0xFF8FA0D8).overflow(Label.Overflow.WRAP));
+                }
+            }
+        }
+        if (!lastStatus.isEmpty()) {
+            body.add(new Label(Component.translatable(lastStatus))
+                    .color(lastStatusError ? 0xFFFF6655 : 0xFF88DD99));
+        }
+    }
+
+    /** 实例多选源列表（克隆/阵列/镜像和实例面板共用）。 */
+    private static void buildSourceList(final Container body, final List<PartInstance> instances) {
         body.add(new Label(() -> Component.translatable("part.assembly.selected_count",
                 SELECTED_SOURCES.size())).color(0xFFB9C0EE));
-        body.add(new Separator());
-
-        // ---- P5：新装配配合（类型 / 参数 / 两端 / 应用 / 顶层列表）----
-        AssemblyMateUi.buildLeft(body, bodyId);
-
-        body.add(new Separator());
-
-        // ---- 实例列表 / 多选源 ----
         body.add(new Label(Component.translatable("part.assembly.instances"))
                 .color(0xFF8FA0D8));
         if (instances.isEmpty()) {
@@ -193,19 +285,19 @@ public final class AssemblyUi {
             cb.enabled = inst.driver() == null;
             body.add(cb);
         }
+    }
 
-        // ---- 实例属性 ----
-        final PartInstance inspected = inspectedFor(instances);
-        if (inspected != null) {
-            buildInstanceProperties(body, inspected);
-        }
-
-        // ---- 零件级操作 ----
+    /** 克隆/阵列/镜像各自的独立面板：源列表 + 单一操作参数 + 创建按钮。 */
+    private static void buildOperationPanel(final Container body, final List<PartInstance> instances,
+                                            final PartOperation.Kind kind) {
+        buildSourceList(body, instances);
         body.add(new Separator());
-        body.add(new Label(Component.translatable("part.assembly.ops")).color(0xFF8FA0D8));
-        buildOperationParams(body);
+        buildOperationParams(body, kind);
+    }
 
-        // 选中操作的编辑/更新/删除
+    /** 已创建操作的编辑/更新/删除列表。 */
+    private static void buildOperationsList(final Container body, final ResourceLocation dim,
+                                            final UUID bodyId) {
         final PartInstanceData data = PartClientState.instanceData(dim);
         final List<PartOperation> operations = data == null ? List.of()
                 : data.operationsOfBody(bodyId);
@@ -250,10 +342,6 @@ public final class AssemblyUi {
                 setStatus("part.assembly.deleted_op", false);
                 ModelUi.forceRefreshLeft();
             }).width(Widget.FILL));
-        }
-        if (!lastStatus.isEmpty()) {
-            body.add(new Label(Component.translatable(lastStatus))
-                    .color(lastStatusError ? 0xFFFF6655 : 0xFF88DD99));
         }
     }
 
@@ -381,60 +469,59 @@ public final class AssemblyUi {
         return PartClientState.instance(mc.level.dimension().location(), id);
     }
 
-    private static void buildOperationParams(final Container body) {
-        body.add(new Label(Component.translatable("part.assembly.clone_params"))
-                .color(0xFF8FA0D8));
-        addField(body, "part.assembly.clone.tx", cloneTx, v -> cloneTx = v);
-        addField(body, "part.assembly.clone.ty", cloneTy, v -> cloneTy = v);
-        addField(body, "part.assembly.clone.tz", cloneTz, v -> cloneTz = v);
-        addField(body, "part.assembly.clone.rx", cloneRx, v -> cloneRx = v);
-        addField(body, "part.assembly.clone.ry", cloneRy, v -> cloneRy = v);
-        addField(body, "part.assembly.clone.rz", cloneRz, v -> cloneRz = v);
-
-        body.add(new Separator());
-        body.add(new Label(Component.translatable("part.assembly.pattern_params"))
-                .color(0xFF8FA0D8));
-        addField(body, "part.assembly.pattern.d1x", patD1x, v -> patD1x = v);
-        addField(body, "part.assembly.pattern.d1y", patD1y, v -> patD1y = v);
-        addField(body, "part.assembly.pattern.d1z", patD1z, v -> patD1z = v);
-        addField(body, "part.assembly.pattern.n1", patN1, v -> patN1 = v);
-        addField(body, "part.assembly.pattern.s1", patS1, v -> patS1 = v);
-        addField(body, "part.assembly.pattern.d2x", patD2x, v -> patD2x = v);
-        addField(body, "part.assembly.pattern.d2y", patD2y, v -> patD2y = v);
-        addField(body, "part.assembly.pattern.d2z", patD2z, v -> patD2z = v);
-        addField(body, "part.assembly.pattern.n2", patN2, v -> patN2 = v);
-        addField(body, "part.assembly.pattern.s2", patS2, v -> patS2 = v);
-
-        body.add(new Separator());
-        body.add(new Label(Component.translatable("part.assembly.mirror_params"))
-                .color(0xFF8FA0D8));
-        final Container axisRow = new Container();
-        axisRow.layout = com.ovo.sablestopnow.client.gui.lib.Layouts.hbox(2, 2);
-        axisRow.prefH = 12;
-        for (final String axis : List.of("X", "Y", "Z")) {
-            final Button b = new Button(Component.literal(axis), () -> {
-                mirrorAxis = axis;
-                ModelUi.forceRefreshLeft();
-            });
-            b.toggled = axis.equals(mirrorAxis);
-            b.width(Widget.FILL);
-            axisRow.add(b);
+    private static void buildOperationParams(final Container body, final PartOperation.Kind kind) {
+        switch (kind) {
+            case CLONE -> {
+                body.add(new Label(Component.translatable("part.assembly.clone_params"))
+                        .color(0xFF8FA0D8));
+                addField(body, "part.assembly.clone.tx", cloneTx, v -> cloneTx = v);
+                addField(body, "part.assembly.clone.ty", cloneTy, v -> cloneTy = v);
+                addField(body, "part.assembly.clone.tz", cloneTz, v -> cloneTz = v);
+                addField(body, "part.assembly.clone.rx", cloneRx, v -> cloneRx = v);
+                addField(body, "part.assembly.clone.ry", cloneRy, v -> cloneRy = v);
+                addField(body, "part.assembly.clone.rz", cloneRz, v -> cloneRz = v);
+                body.add(new Button(Component.translatable("part.assembly.create_clone"), () ->
+                        createOperation(PartOperation.Kind.CLONE)).width(Widget.FILL));
+            }
+            case PATTERN -> {
+                body.add(new Label(Component.translatable("part.assembly.pattern_params"))
+                        .color(0xFF8FA0D8));
+                addField(body, "part.assembly.pattern.d1x", patD1x, v -> patD1x = v);
+                addField(body, "part.assembly.pattern.d1y", patD1y, v -> patD1y = v);
+                addField(body, "part.assembly.pattern.d1z", patD1z, v -> patD1z = v);
+                addField(body, "part.assembly.pattern.n1", patN1, v -> patN1 = v);
+                addField(body, "part.assembly.pattern.s1", patS1, v -> patS1 = v);
+                addField(body, "part.assembly.pattern.d2x", patD2x, v -> patD2x = v);
+                addField(body, "part.assembly.pattern.d2y", patD2y, v -> patD2y = v);
+                addField(body, "part.assembly.pattern.d2z", patD2z, v -> patD2z = v);
+                addField(body, "part.assembly.pattern.n2", patN2, v -> patN2 = v);
+                addField(body, "part.assembly.pattern.s2", patS2, v -> patS2 = v);
+                body.add(new Button(Component.translatable("part.assembly.create_pattern"), () ->
+                        createOperation(PartOperation.Kind.PATTERN)).width(Widget.FILL));
+            }
+            case MIRROR -> {
+                body.add(new Label(Component.translatable("part.assembly.mirror_params"))
+                        .color(0xFF8FA0D8));
+                final Container axisRow = new Container();
+                axisRow.layout = com.ovo.sablestopnow.client.gui.lib.Layouts.hbox(2, 2);
+                axisRow.prefH = 12;
+                for (final String axis : List.of("X", "Y", "Z")) {
+                    final Button b = new Button(Component.literal(axis), () -> {
+                        mirrorAxis = axis;
+                        ModelUi.forceRefreshLeft();
+                    });
+                    b.toggled = axis.equals(mirrorAxis);
+                    b.width(Widget.FILL);
+                    axisRow.add(b);
+                }
+                body.add(axisRow);
+                addField(body, "part.assembly.mirror.offset", mirrorOffset, v -> mirrorOffset = v);
+                body.add(new Label(() -> Component.translatable("part.assembly.mirror.axis_now", mirrorAxis))
+                        .color(0xFFB9C0EE));
+                body.add(new Button(Component.translatable("part.assembly.create_mirror"), () ->
+                        createOperation(PartOperation.Kind.MIRROR)).width(Widget.FILL));
+            }
         }
-        body.add(axisRow);
-        addField(body, "part.assembly.mirror.offset", mirrorOffset, v -> mirrorOffset = v);
-        body.add(new Label(() -> Component.translatable("part.assembly.mirror.axis_now", mirrorAxis))
-                .color(0xFFB9C0EE));
-
-        body.add(new Separator());
-        body.add(new Button(Component.translatable("part.assembly.create_clone"), () -> {
-            createOperation(PartOperation.Kind.CLONE);
-        }).width(Widget.FILL));
-        body.add(new Button(Component.translatable("part.assembly.create_pattern"), () -> {
-            createOperation(PartOperation.Kind.PATTERN);
-        }).width(Widget.FILL));
-        body.add(new Button(Component.translatable("part.assembly.create_mirror"), () -> {
-            createOperation(PartOperation.Kind.MIRROR);
-        }).width(Widget.FILL));
     }
 
     private static void addField(final Container body, final String labelKey,
@@ -588,7 +675,8 @@ public final class AssemblyUi {
 
     public static String signature() {
         final StringBuilder sb = new StringBuilder();
-        sb.append(ModelMode.selectedModel()).append('|').append(lastStatus)
+        sb.append(ModelMode.selectedModel()).append('|').append(function)
+                .append('|').append(lastStatus)
                 .append('|').append(lastStatusError).append('|').append(editingOperationId)
                 .append('|').append(inspectedInstance).append('|').append(propNameFor)
                 .append('|').append(mirrorAxis)

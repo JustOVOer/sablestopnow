@@ -99,6 +99,8 @@ public final class StaffEnhanceServerEvents {
             com.ovo.sablestopnow.network.SolidNetworking.sendAllTo(player);
             // 零件定义（全局）与当前维度实例表。
             com.ovo.sablestopnow.part.PartNetworking.sendAllTo(player);
+            // P5：新装配体内部配合（按维度）。
+            com.ovo.sablestopnow.part.AssemblyMateNetworking.sendAllTo(player);
         }
     }
 
@@ -115,6 +117,7 @@ public final class StaffEnhanceServerEvents {
             com.ovo.sablestopnow.network.SketchNetworking.sendCurrentTo(player);
             com.ovo.sablestopnow.network.SolidNetworking.sendCurrentTo(player);
             com.ovo.sablestopnow.part.PartNetworking.sendCurrentTo(player);
+            com.ovo.sablestopnow.part.AssemblyMateNetworking.sendCurrentTo(player);
         }
     }
 

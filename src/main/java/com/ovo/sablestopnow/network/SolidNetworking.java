@@ -106,6 +106,9 @@ public final class SolidNetworking {
                 return;
             }
             data.put(solid);
+            // P5：定义几何变化后严格重匹配新装配配合引用（不一致则失效标红）。
+            com.ovo.sablestopnow.server.AssemblyMateService.refreshDefinitionMates(
+                    level.getServer(), solid.body());
             com.ovo.sablestopnow.part.PartCompat.ensureOwner(level, solid.body());
             com.ovo.sablestopnow.part.PartNetworking.broadcastDefinitions(level);
             com.ovo.sablestopnow.part.PartNetworking.broadcastInstances(level);
@@ -185,6 +188,9 @@ public final class SolidNetworking {
                     // 收藏夹只含仍然有效的特征：特征删除后从定义级收藏夹中剔除并同步。
                     com.ovo.sablestopnow.server.PartAssemblyService.pruneFavoriteFeature(
                             level, body, this.solidId);
+                    // P5：新装配配合引用重匹配（失效则标红）。
+                    com.ovo.sablestopnow.server.AssemblyMateService.refreshDefinitionMates(
+                            level.getServer(), body);
                 }
                 if (body != null && (existing == null || !isDerivedOnly(existing))) {
                     com.ovo.sablestopnow.part.PartInvalidation.markDirtyBodiesOfPart(

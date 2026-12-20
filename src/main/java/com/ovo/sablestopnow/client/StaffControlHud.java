@@ -86,9 +86,7 @@ public final class StaffControlHud {
             hideAll();
             return;
         }
-        // 配合模式（MATE）仍然不吃这份左上角 HUD：它的模式与功能由配合那一套界面承担
-        final boolean mate = StaffEnhanceClientHandler.newControlMode() == StaffControl.Mode.MATE;
-        setOpen(controlLayer(), SablestopNowConfig.isNewControlScheme() && !mate);
+        setOpen(controlLayer(), SablestopNowConfig.isNewControlScheme());
         setOpen(infoLayer(), SablestopNowConfig.isShowBodyInfo());
     }
 

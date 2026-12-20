@@ -144,6 +144,9 @@ public final class PartPlacement {
      * 进入放置预览。targetBody 非空时只允许放在该结构表面；否则鼠标指向任意物理结构均可。
      */
     public static void start(final UUID definition, @Nullable final UUID targetBody) {
+        if (AssemblyMateUi.active()) {
+            AssemblyMateUi.resetSilent();
+        }
         definitionId = definition;
         // 目标结构已不在客户端时不要把自己锁死：退回“任意结构表面”。
         targetBodyId = targetBody != null && ModelPick.byId(targetBody) != null

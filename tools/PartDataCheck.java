@@ -11,7 +11,17 @@ import com.ovo.sablestopnow.anim.AnimationMath;
 import com.ovo.sablestopnow.anim.AnimationMode;
 import com.ovo.sablestopnow.anim.AnimationNames;
 import com.ovo.sablestopnow.geom.BodyFaceRef;
+import com.ovo.sablestopnow.part.AssemblyMate;
+import com.ovo.sablestopnow.part.AssemblyMateKind;
+import com.ovo.sablestopnow.part.AssemblyMateSolver;
+import com.ovo.sablestopnow.part.BodyGeomRef;
 import com.ovo.sablestopnow.part.CollisionKey;
+import com.ovo.sablestopnow.part.MateEndpoint;
+import com.ovo.sablestopnow.part.MateGeom;
+import com.ovo.sablestopnow.part.MateGeomKind;
+import com.ovo.sablestopnow.part.MateGeometryMath;
+import com.ovo.sablestopnow.part.PartGeomRef;
+import com.ovo.sablestopnow.server.AssemblyMateData;
 import com.ovo.sablestopnow.part.EditContext;
 import com.ovo.sablestopnow.part.InstanceTransform;
 import com.ovo.sablestopnow.part.PartDefinition;
@@ -26,6 +36,7 @@ import com.ovo.sablestopnow.part.PartOperationMath;
 import com.ovo.sablestopnow.part.PartPlacementMath;
 import com.ovo.sablestopnow.part.PartValidation;
 import com.ovo.sablestopnow.sketch.Extrude;
+import com.ovo.sablestopnow.sketch.Features;
 import com.ovo.sablestopnow.sketch.Sketch;
 import com.ovo.sablestopnow.sketch.SketchData;
 import com.ovo.sablestopnow.sketch.SketchPlane;
@@ -86,6 +97,9 @@ public final class PartDataCheck {
         testPlacementMath();
         testOperationMath();
         testOperationsData();
+        testMateGeometry();
+        testAssemblyMateSolver();
+        testAssemblyMateData();
 
         System.out.println("=== " + checks + " checks, " + failures + " failures ===");
         System.out.println("PART_DATA_CHECK=" + (failures == 0 ? "OK" : "FAIL")
@@ -790,6 +804,539 @@ public final class PartDataCheck {
                 "operation binding/result NBT roundtrip");
         near(loaded.byId(roundResult).transform().x(), 11.0, 1e-9,
                 "driven transform roundtrip follows current source transform");
+    }
+
+    // ============ P5：新配合几何 / 求解器 / 数据 ============
+
+    private static PartInstance mateInstance(final UUID id, final UUID body, final UUID part,
+                                             final InstanceTransform transform,
+                                             final boolean mateEnabled) {
+        return new PartInstance(id, part, body, 1, "inst", transform,
+                true, false, true, mateEnabled, null, 0);
+    }
+
+    private static MateEndpoint partEndpoint(final PartInstance inst, final MateGeom local) {
+        return MateEndpoint.ofPart(new PartGeomRef(inst.id(), inst.partId(),
+                UUID.nameUUIDFromBytes(("feat:" + inst.id()).getBytes()), local,
+                local.fingerprint(), true));
+    }
+
+    private static MateEndpoint bodyEndpoint(final UUID body, final MateGeom geom) {
+        return MateEndpoint.ofBody(new BodyGeomRef(body, 0, 0, 0, "up", -1,
+                0, 0, 0, 1, 1, 1, geom));
+    }
+
+    private static List<Vector3d> circlePoints(final Vector3d center, final Vector3d normal,
+                                               final double radius, final int n) {
+        final Vector3d u = MateGeom.point(center).withDirection(normal).perpendicular();
+        final Vector3d v = new Vector3d(normal).normalize().cross(u).normalize();
+        final List<Vector3d> out = new java.util.ArrayList<>();
+        for (int i = 0; i < n; i++) {
+            final double a = Math.PI * 2.0 * i / n;
+            out.add(new Vector3d(center).fma(Math.cos(a) * radius, u)
+                    .fma(Math.sin(a) * radius, v));
+        }
+        return out;
+    }
+
+    private static void testMateGeometry() {
+        final Vector3d center = new Vector3d(1.0, -2.0, 3.5);
+        final Vector3d normal = new Vector3d(0.0, 0.0, 1.0);
+        final List<Vector3d> circle = circlePoints(center, normal, 2.0, 24);
+        final MateGeom fitted = MateGeometryMath.fitCircle(circle, normal);
+        check(fitted != null && fitted.kind() == MateGeomKind.CIRCLE, "circle fit succeeds");
+        if (fitted != null) {
+            near(fitted.origin().distance(center), 0.0, 1e-6, "circle fit center");
+            near(fitted.radius(), 2.0, 1e-6, "circle fit radius");
+            near(Math.abs(fitted.direction().dot(normal)), 1.0, 1e-6, "circle fit normal");
+        }
+        final List<Vector3d> nonCyclic = List.of(new Vector3d(0, 0, 0), new Vector3d(2, 0, 0),
+                new Vector3d(2, 1, 0), new Vector3d(0, 3, 0));
+        check(MateGeometryMath.fitCircle(nonCyclic, normal) == null,
+                "non-cyclic quadrilateral rejected as circle");
+        final List<Vector3d> triangle = List.of(new Vector3d(0, 0, 0), new Vector3d(2, 0, 0),
+                new Vector3d(0, 2, 0));
+        check(MateGeometryMath.fitCircle(triangle, normal) == null,
+                "triangle with <4 points rejected as circle");
+        final List<Vector3d> ellipse = new java.util.ArrayList<>();
+        for (int i = 0; i < 16; i++) {
+            final double a = Math.PI * 2.0 * i / 16.0;
+            ellipse.add(new Vector3d(Math.cos(a) * 2.0, Math.sin(a) * 1.0, 0.0));
+        }
+        check(MateGeometryMath.fitCircle(ellipse, normal) == null,
+                "ellipse rejected as circle");
+
+        // 已知圆柱：轴 z、半径 1.5、长度 3。
+        final List<Vector3d> cylPts = new java.util.ArrayList<>();
+        final List<Vector3d> cylNormals = new java.util.ArrayList<>();
+        for (int z = 0; z <= 3; z++) {
+            for (int i = 0; i < 16; i++) {
+                final double a = Math.PI * 2.0 * i / 16.0;
+                final double nx = Math.cos(a);
+                final double ny = Math.sin(a);
+                cylPts.add(new Vector3d(0.5 + nx * 1.5, -1.0 + ny * 1.5, z));
+                cylNormals.add(new Vector3d(nx, ny, 0.0));
+            }
+        }
+        final MateGeom cyl = MateGeometryMath.fitCylinder(cylPts, cylNormals);
+        check(cyl != null && cyl.kind() == MateGeomKind.CYLINDER_AXIS, "cylinder fit succeeds");
+        if (cyl != null) {
+            near(cyl.radius(), 1.5, 1e-5, "cylinder fit radius");
+            near(Math.abs(cyl.direction().z), 1.0, 1e-5, "cylinder fit axis z");
+            near(cyl.origin().x, 0.5, 1e-5, "cylinder fit center x");
+            near(cyl.origin().y, -1.0, 1e-5, "cylinder fit center y");
+            near(cyl.length(), 3.0, 1e-5, "cylinder fit length");
+        }
+        final List<Vector3d> planePts = new java.util.ArrayList<>();
+        final List<Vector3d> planeNormals = new java.util.ArrayList<>();
+        for (int x = 0; x < 3; x++) {
+            for (int y = 0; y < 3; y++) {
+                planePts.add(new Vector3d(x, y, 0));
+                planeNormals.add(new Vector3d(0, 0, 1));
+            }
+        }
+        check(MateGeometryMath.fitCylinder(planePts, planeNormals) == null,
+                "planar normals rejected as cylinder");
+        final List<Vector3d> spherePts = new java.util.ArrayList<>();
+        final List<Vector3d> sphereNormals = new java.util.ArrayList<>();
+        for (int i = 0; i < 12; i++) {
+            final double lat = Math.PI * (i + 0.5) / 12.0;
+            for (int j = 0; j < 8; j++) {
+                final double lon = Math.PI * 2.0 * j / 8.0;
+                final Vector3d n = new Vector3d(Math.sin(lat) * Math.cos(lon),
+                        Math.sin(lat) * Math.sin(lon), Math.cos(lat));
+                spherePts.add(new Vector3d(n).mul(2.0));
+                sphereNormals.add(n);
+            }
+        }
+        check(MateGeometryMath.fitCylinder(spherePts, sphereNormals) == null,
+                "sphere rejected as cylinder");
+
+        // 镜像实例：点/方向/平面法线符号按行列式 -1 的反射变换。
+        final InstanceTransform mirror = new InstanceTransform(1, 2, 3, 0, 0, 0, 1, true);
+        near(mirror.matrix().determinant(), -1.0, 1e-9, "mirror transform det -1");
+        final MateGeom point = MateGeom.point(new Vector3d(1, 0, 0)).apply(mirror);
+        near(point.origin().x, 0.0, 1e-9, "mirrored point x");
+        near(point.origin().y, 2.0, 1e-9, "mirrored point y");
+        near(point.origin().z, 3.0, 1e-9, "mirrored point z");
+        final MateGeom line = MateGeom.line(new Vector3d(1, 0, 0),
+                new Vector3d(1, 0, 0), 1.0).apply(mirror);
+        near(line.origin().x, 0.0, 1e-9, "mirrored line origin x");
+        near(line.direction().x, -1.0, 1e-9, "mirrored line direction flips x");
+        final MateGeom plane = MateGeom.plane(new Vector3d(1, 0, 0),
+                new Vector3d(1, 0, 0), 0.5).apply(mirror);
+        near(plane.direction().x, -1.0, 1e-9, "mirrored plane normal flips x");
+
+        // 候选提取：圆形边界 → CIRCLE；方形边界 → 非圆。
+        final UUID feature = UUID.randomUUID();
+        final List<Vector3d> poly = circlePoints(new Vector3d(), normal, 1.0, 24);
+        final List<double[]> segs = new java.util.ArrayList<>();
+        final List<Vector3d[]> tris = new java.util.ArrayList<>();
+        for (int i = 0; i < poly.size(); i++) {
+            final Vector3d a = poly.get(i);
+            final Vector3d b = poly.get((i + 1) % poly.size());
+            segs.add(new double[] {a.x, a.y, a.z, b.x, b.y, b.z});
+            tris.add(new Vector3d[] {new Vector3d(), a, b});
+        }
+        final Features.Face circleFace = new Features.Face(0, Features.Kind.PLANAR,
+                new Vector3d(), normal, tris, segs, Math.PI);
+        final List<MateGeometryMath.Candidate> circleCandidates =
+                MateGeometryMath.candidates(feature, List.of(circleFace), List.of());
+        final MateGeometryMath.Candidate circleCandidate = circleCandidates.stream()
+                .filter(c -> c.geom().kind() == MateGeomKind.CIRCLE).findFirst().orElse(null);
+        check(circleCandidate != null, "circle face exposes CIRCLE candidate");
+        if (circleCandidate != null) {
+            near(circleCandidate.geom().radius(), 1.0, 1e-5, "candidate circle radius");
+        }
+        final List<double[]> sqSegs = new java.util.ArrayList<>();
+        final List<Vector3d[]> sqTris = new java.util.ArrayList<>();
+        final Vector3d[] sq = {new Vector3d(0, 0, 0), new Vector3d(2, 0, 0),
+                new Vector3d(2, 2, 0), new Vector3d(0, 2, 0)};
+        for (int i = 0; i < 4; i++) {
+            final Vector3d a = sq[i];
+            final Vector3d b = sq[(i + 1) % 4];
+            sqSegs.add(new double[] {a.x, a.y, a.z, b.x, b.y, b.z});
+            sqTris.add(new Vector3d[] {new Vector3d(), a, b});
+        }
+        final Features.Face squareFace = new Features.Face(0, Features.Kind.PLANAR,
+                new Vector3d(1, 1, 0), normal, sqTris, sqSegs, 4.0);
+        final List<MateGeometryMath.Candidate> squareCandidates =
+                MateGeometryMath.candidates(UUID.randomUUID(), List.of(squareFace), List.of());
+        check(squareCandidates.stream().noneMatch(c -> c.geom().kind() == MateGeomKind.CIRCLE),
+                "square face exposes no CIRCLE candidate");
+        check(squareCandidates.stream().anyMatch(c -> c.geom().kind() == MateGeomKind.PLANE),
+                "square face exposes PLANE candidate");
+        check(squareCandidates.stream().anyMatch(c -> c.geom().kind() == MateGeomKind.LINE),
+                "square face exposes LINE candidates");
+
+        // 圆柱侧面：CURVED 面 → CYLINDER_AXIS。
+        final List<Vector3d[]> cylTris = new java.util.ArrayList<>();
+        for (int i = 0; i < 16; i++) {
+            final double a0 = Math.PI * 2.0 * i / 16.0;
+            final double a1 = Math.PI * 2.0 * (i + 1) / 16.0;
+            final Vector3d p00 = new Vector3d(Math.cos(a0) * 1.5, Math.sin(a0) * 1.5, 0);
+            final Vector3d p10 = new Vector3d(Math.cos(a1) * 1.5, Math.sin(a1) * 1.5, 0);
+            final Vector3d p01 = new Vector3d(Math.cos(a0) * 1.5, Math.sin(a0) * 1.5, 2);
+            final Vector3d p11 = new Vector3d(Math.cos(a1) * 1.5, Math.sin(a1) * 1.5, 2);
+            cylTris.add(new Vector3d[] {p00, p10, p11});
+            cylTris.add(new Vector3d[] {p00, p11, p01});
+        }
+        final Features.Face curved = new Features.Face(0, Features.Kind.CURVED,
+                new Vector3d(), new Vector3d(1, 0, 0), cylTris, List.of(), 12.0);
+        final List<MateGeometryMath.Candidate> cylinderCandidates =
+                MateGeometryMath.candidates(UUID.randomUUID(), List.of(curved), List.of());
+        final MateGeometryMath.Candidate cylinderCandidate = cylinderCandidates.stream()
+                .filter(c -> c.geom().kind() == MateGeomKind.CYLINDER_AXIS).findFirst().orElse(null);
+        check(cylinderCandidate != null, "curved cylinder face exposes CYLINDER_AXIS");
+        if (cylinderCandidate != null) {
+            near(cylinderCandidate.geom().radius(), 1.5, 1e-4, "cylinder candidate radius");
+        }
+    }
+
+    private static void testAssemblyMateSolver() {
+        final UUID body = UUID.randomUUID();
+        final UUID part = UUID.randomUUID();
+        final UUID fA = UUID.randomUUID();
+        final UUID fB = UUID.randomUUID();
+
+        // 点-点重合：B 移到 A，A 不动，同定义的另一实例 C 不被误改。
+        final PartInstance a = mateInstance(UUID.randomUUID(), body, part,
+                InstanceTransform.translation(4, 5, 6), true);
+        final PartInstance b = mateInstance(UUID.randomUUID(), body, part,
+                InstanceTransform.translation(10, 20, 30), true);
+        final PartInstance c = mateInstance(UUID.randomUUID(), body, part,
+                InstanceTransform.translation(7, 8, 9), true);
+        final MateEndpoint pa = MateEndpoint.ofPart(new PartGeomRef(a.id(), part, fA,
+                MateGeom.point(new Vector3d()), "", true));
+        final MateEndpoint pb = MateEndpoint.ofPart(new PartGeomRef(b.id(), part, fB,
+                MateGeom.point(new Vector3d()), "", true));
+        final AssemblyMate coincident = AssemblyMate.create(UUID.randomUUID(), body,
+                AssemblyMateKind.COINCIDENT, pa, pb, 0.0, false);
+        AssemblyMateSolver.SolveResult res = AssemblyMateSolver.solveBody(body,
+                List.of(a, b, c), List.of(coincident));
+        check(res.converged(), "point-point coincident converges");
+        near(res.transforms().get(b.id()).x(), 4.0, 1e-5, "point-point B x");
+        near(res.transforms().get(b.id()).y(), 5.0, 1e-5, "point-point B y");
+        near(res.transforms().get(b.id()).z(), 6.0, 1e-5, "point-point B z");
+        near(res.transforms().get(a.id()).x(), 4.0, 1e-12, "coincident keeps anchor A");
+        near(res.transforms().get(c.id()).x(), 7.0, 1e-12, "same-definition other instance C untouched");
+        check(AssemblyMateSolver.status(coincident, List.of(a, b, c))
+                == AssemblyMateSolver.Status.ACTIVE, "active mate status");
+
+        // 点-面重合（body 锚点）。
+        final PartInstance bp = mateInstance(UUID.randomUUID(), body, part,
+                InstanceTransform.translation(3, 4, 5), true);
+        final MateEndpoint pointB = MateEndpoint.ofPart(new PartGeomRef(bp.id(), part, fB,
+                MateGeom.point(new Vector3d()), "", true));
+        final MateEndpoint bodyPlaneZ = bodyEndpoint(body,
+                MateGeom.plane(new Vector3d(0, 0, 0), new Vector3d(0, 0, 1), 1.0));
+        final AssemblyMate pointPlane = AssemblyMate.create(UUID.randomUUID(), body,
+                AssemblyMateKind.COINCIDENT, pointB, bodyPlaneZ, 0.0, false);
+        res = AssemblyMateSolver.solveBody(body, List.of(bp), List.of(pointPlane));
+        check(res.converged(), "point-plane coincident converges");
+        near(res.transforms().get(bp.id()).z(), 0.0, 1e-5, "point-plane locks normal translation");
+        near(res.transforms().get(bp.id()).x(), 3.0, 1e-6, "point-plane preserves in-plane x");
+        near(res.transforms().get(bp.id()).y(), 4.0, 1e-6, "point-plane preserves in-plane y");
+
+        // 线-线重合：方向对齐且位置共线。
+        final PartInstance la = mateInstance(UUID.randomUUID(), body, part,
+                InstanceTransform.IDENTITY, true);
+        final PartInstance lb = mateInstance(UUID.randomUUID(), body, part,
+                InstanceTransform.translation(5, 2, 3), true);
+        final MateEndpoint lineA = MateEndpoint.ofPart(new PartGeomRef(la.id(), part, fA,
+                MateGeom.line(new Vector3d(), new Vector3d(1, 0, 0), 2.0), "", true));
+        final MateEndpoint lineB = MateEndpoint.ofPart(new PartGeomRef(lb.id(), part, fB,
+                MateGeom.line(new Vector3d(), new Vector3d(0, 1, 0), 2.0), "", true));
+        final AssemblyMate lineCoincident = AssemblyMate.create(UUID.randomUUID(), body,
+                AssemblyMateKind.COINCIDENT, lineA, lineB, 0.0, false);
+        res = AssemblyMateSolver.solveBody(body, List.of(la, lb), List.of(lineCoincident));
+        check(res.converged(), "line-line coincident converges");
+        final InstanceTransform lbT = res.transforms().get(lb.id());
+        final Vector3d lbDir = lbT.applyDirection(new Vector3d(0, 1, 0));
+        near(Math.abs(lbDir.x), 1.0, 1e-4, "line-line direction aligned x");
+        near(lbT.y(), 0.0, 1e-4, "line-line collinear y");
+        near(lbT.z(), 0.0, 1e-4, "line-line collinear z");
+        near(lbT.x(), 5.0, 1e-4, "line-line slides freely along x");
+
+        // 面-面重合（含反转法线）。
+        final PartInstance fa = mateInstance(UUID.randomUUID(), body, part,
+                InstanceTransform.IDENTITY, true);
+        final PartInstance fb = mateInstance(UUID.randomUUID(), body, part,
+                InstanceTransform.translation(0, 0, 2), true);
+        final MateEndpoint planeA = MateEndpoint.ofPart(new PartGeomRef(fa.id(), part, fA,
+                MateGeom.plane(new Vector3d(), new Vector3d(0, 0, 1), 1.0), "", true));
+        final MateEndpoint planeB = MateEndpoint.ofPart(new PartGeomRef(fb.id(), part, fB,
+                MateGeom.plane(new Vector3d(0, 0, 1), new Vector3d(0, 0, 1), 1.0), "", true));
+        final AssemblyMate planeCoincident = AssemblyMate.create(UUID.randomUUID(), body,
+                AssemblyMateKind.COINCIDENT, planeA, planeB, 0.0, true);
+        res = AssemblyMateSolver.solveBody(body, List.of(fa, fb), List.of(planeCoincident));
+        check(res.converged(), "plane-plane coincident flip converges");
+        final InstanceTransform fbT = res.transforms().get(fb.id());
+        final Vector3d fbOrigin = fbT.apply(new Vector3d(0, 0, 1));
+        near(fbOrigin.z, 0.0, 1e-4, "plane-plane origin lands on anchor plane");
+        final Vector3d fbN = fbT.applyDirection(new Vector3d(0, 0, 1));
+        check(fbN.z < -0.999, "plane-plane flip reverses normal");
+
+        // 距离：点-点、点-面（含 flip 侧）。
+        final PartInstance da = mateInstance(UUID.randomUUID(), body, part,
+                InstanceTransform.IDENTITY, true);
+        final PartInstance db = mateInstance(UUID.randomUUID(), body, part,
+                InstanceTransform.translation(5, 0, 0), true);
+        final AssemblyMate distPP = AssemblyMate.create(UUID.randomUUID(), body,
+                AssemblyMateKind.DISTANCE,
+                MateEndpoint.ofPart(new PartGeomRef(da.id(), part, fA,
+                        MateGeom.point(new Vector3d()), "", true)),
+                MateEndpoint.ofPart(new PartGeomRef(db.id(), part, fB,
+                        MateGeom.point(new Vector3d()), "", true)), 2.0, false);
+        res = AssemblyMateSolver.solveBody(body, List.of(da, db), List.of(distPP));
+        check(res.converged(), "point-point distance converges");
+        near(res.transforms().get(db.id()).x(), 2.0, 1e-5, "point-point distance x=2");
+        near(AssemblyMateSolver.residual(distPP,
+                java.util.Map.of(da.id(), da, db.id(), db), res.transforms()), 0.0, 1e-5,
+                "point-point distance residual ~0");
+
+        final PartInstance dp = mateInstance(UUID.randomUUID(), body, part,
+                InstanceTransform.translation(1, 1, 3), true);
+        final MateEndpoint dpEnd = MateEndpoint.ofPart(new PartGeomRef(dp.id(), part, fB,
+                MateGeom.point(new Vector3d()), "", true));
+        final AssemblyMate distPF = AssemblyMate.create(UUID.randomUUID(), body,
+                AssemblyMateKind.DISTANCE, dpEnd, bodyPlaneZ, 1.5, false);
+        res = AssemblyMateSolver.solveBody(body, List.of(dp), List.of(distPF));
+        check(res.converged(), "point-plane distance converges");
+        near(res.transforms().get(dp.id()).z(), 1.5, 1e-5, "point-plane distance z=1.5");
+        final AssemblyMate distPFNeg = distPF.withFlip(true);
+        res = AssemblyMateSolver.solveBody(body, List.of(dp), List.of(distPFNeg));
+        check(res.converged(), "point-plane distance flip converges");
+        near(res.transforms().get(dp.id()).z(), -1.5, 1e-5, "point-plane distance flip z=-1.5");
+
+        // 角度：线-线 90°、线-面 45°。
+        final PartInstance aa = mateInstance(UUID.randomUUID(), body, part,
+                InstanceTransform.IDENTITY, true);
+        final PartInstance ab = mateInstance(UUID.randomUUID(), body, part,
+                InstanceTransform.translation(2, 0, 0), true);
+        final AssemblyMate angleLL = AssemblyMate.create(UUID.randomUUID(), body,
+                AssemblyMateKind.ANGLE,
+                MateEndpoint.ofPart(new PartGeomRef(aa.id(), part, fA,
+                        MateGeom.line(new Vector3d(), new Vector3d(1, 0, 0), 2.0), "", true)),
+                MateEndpoint.ofPart(new PartGeomRef(ab.id(), part, fB,
+                        MateGeom.line(new Vector3d(), new Vector3d(1, 0, 0), 2.0), "", true)),
+                90.0, false);
+        res = AssemblyMateSolver.solveBody(body, List.of(aa, ab), List.of(angleLL));
+        check(res.converged(), "line-line angle 90 converges");
+        final Vector3d abDir = res.transforms().get(ab.id())
+                .applyDirection(new Vector3d(1, 0, 0));
+        near(Math.abs(abDir.x), 0.0, 1e-4, "line-line angle 90 perpendicular");
+        near(AssemblyMateSolver.residual(angleLL,
+                java.util.Map.of(aa.id(), aa, ab.id(), ab), res.transforms()), 0.0, 1e-5,
+                "line-line angle residual ~0");
+
+        final PartInstance al = mateInstance(UUID.randomUUID(), body, part,
+                InstanceTransform.IDENTITY, true);
+        final MateEndpoint alEnd = MateEndpoint.ofPart(new PartGeomRef(al.id(), part, fB,
+                MateGeom.line(new Vector3d(), new Vector3d(1, 0, 0), 2.0), "", true));
+        final AssemblyMate angleLP = AssemblyMate.create(UUID.randomUUID(), body,
+                AssemblyMateKind.ANGLE, bodyPlaneZ, alEnd, 45.0, false);
+        res = AssemblyMateSolver.solveBody(body, List.of(al), List.of(angleLP));
+        check(res.converged(), "line-plane angle 45 converges");
+        final Vector3d alDir = res.transforms().get(al.id())
+                .applyDirection(new Vector3d(1, 0, 0));
+        near(Math.abs(alDir.z), Math.sin(Math.toRadians(45.0)), 1e-4,
+                "line-plane angle 45 = sin45 component");
+
+        // 同心：圆心移到轴上，沿轴平移自由；镜像实例保留 mirrored。
+        final PartInstance ca = mateInstance(UUID.randomUUID(), body, part,
+                InstanceTransform.IDENTITY, true);
+        final PartInstance cb = mateInstance(UUID.randomUUID(), body, part,
+                InstanceTransform.translation(2, 3, 4), true);
+        final AssemblyMate concentric = AssemblyMate.create(UUID.randomUUID(), body,
+                AssemblyMateKind.CONCENTRIC,
+                MateEndpoint.ofPart(new PartGeomRef(ca.id(), part, fA,
+                        MateGeom.circle(new Vector3d(), new Vector3d(0, 0, 1), 1.0), "", true)),
+                MateEndpoint.ofPart(new PartGeomRef(cb.id(), part, fB,
+                        MateGeom.circle(new Vector3d(), new Vector3d(1, 0, 0), 1.0), "", true)),
+                0.0, false);
+        res = AssemblyMateSolver.solveBody(body, List.of(ca, cb), List.of(concentric));
+        check(res.converged(), "circle concentric converges");
+        final InstanceTransform cbT = res.transforms().get(cb.id());
+        near(cbT.x(), 0.0, 1e-4, "concentric x=0");
+        near(cbT.y(), 0.0, 1e-4, "concentric y=0");
+        near(cbT.z(), 4.0, 1e-4, "concentric axial translation free");
+        final Vector3d cbDir = cbT.applyDirection(new Vector3d(1, 0, 0));
+        near(cbDir.z, 1.0, 1e-4, "concentric normals aligned");
+
+        final PartInstance cm = new PartInstance(UUID.randomUUID(), part, body, 2, "mirror",
+                new InstanceTransform(2, 3, 4, 0, 0, 0, 1, true),
+                true, false, true, true, null, 1);
+        final AssemblyMate concentricMirror = AssemblyMate.create(UUID.randomUUID(), body,
+                AssemblyMateKind.CONCENTRIC,
+                MateEndpoint.ofPart(new PartGeomRef(ca.id(), part, fA,
+                        MateGeom.circle(new Vector3d(), new Vector3d(0, 0, 1), 1.0), "", true)),
+                MateEndpoint.ofPart(new PartGeomRef(cm.id(), part, fB,
+                        MateGeom.circle(new Vector3d(), new Vector3d(0, 0, 1), 1.0), "", true)),
+                0.0, false);
+        res = AssemblyMateSolver.solveBody(body, List.of(ca, cm), List.of(concentricMirror));
+        check(res.converged(), "mirrored instance concentric converges");
+        check(res.transforms().get(cm.id()).mirrored(), "mirrored instance keeps mirrored factor");
+
+        // 实例作 A、结构面作 B：结构面仍是锚点，实例被移动。
+        final PartInstance orderTest = mateInstance(UUID.randomUUID(), body, part,
+                InstanceTransform.translation(1, 2, 3), true);
+        final AssemblyMate reversed = AssemblyMate.create(UUID.randomUUID(), body,
+                AssemblyMateKind.COINCIDENT,
+                MateEndpoint.ofPart(new PartGeomRef(orderTest.id(), part, fB,
+                        MateGeom.point(new Vector3d()), "", true)),
+                bodyPlaneZ, 0.0, false);
+        res = AssemblyMateSolver.solveBody(body, List.of(orderTest), List.of(reversed));
+        check(res.converged(), "part-first body anchor resolves");
+        near(res.transforms().get(orderTest.id()).z(), 0.0, 1e-5,
+                "body endpoint is always fixed anchor");
+        near(res.transforms().get(orderTest.id()).x(), 1.0, 1e-5,
+                "body-anchored keeps in-plane x");
+
+        // 禁用 / 参与配合关闭 ⇒ SUPPRESSED 或 DISABLED，不移动。
+        final PartInstance suppressedInst = mateInstance(UUID.randomUUID(), body, part,
+                InstanceTransform.translation(2, 0, 0), false);
+        final AssemblyMate suppressed = AssemblyMate.create(UUID.randomUUID(), body,
+                AssemblyMateKind.COINCIDENT,
+                bodyEndpoint(body, MateGeom.plane(new Vector3d(), new Vector3d(0, 0, 1), 1.0)),
+                MateEndpoint.ofPart(new PartGeomRef(suppressedInst.id(), part, fB,
+                        MateGeom.point(new Vector3d()), "", true)), 0.0, false);
+        check(AssemblyMateSolver.status(suppressed, List.of(suppressedInst))
+                == AssemblyMateSolver.Status.SUPPRESSED, "mateEnabled=false suppresses mate");
+        res = AssemblyMateSolver.solveBody(body, List.of(suppressedInst), List.of(suppressed));
+        check(res.converged() && res.transforms().get(suppressedInst.id()).x() == 2.0,
+                "suppressed mate leaves instance unchanged");
+        check(AssemblyMateSolver.status(suppressed.withEnabled(false), List.of(suppressedInst))
+                == AssemblyMateSolver.Status.DISABLED, "disabled mate status");
+
+        // 过约束 / 冲突：不产生 NaN、不修改位姿、列出冲突项。
+        final PartInstance ka = mateInstance(UUID.randomUUID(), body, part,
+                InstanceTransform.IDENTITY, true);
+        final PartInstance kb = mateInstance(UUID.randomUUID(), body, part,
+                InstanceTransform.translation(5, 5, 5), true);
+        final MateEndpoint kA = MateEndpoint.ofPart(new PartGeomRef(ka.id(), part, fA,
+                MateGeom.point(new Vector3d()), "", true));
+        final MateEndpoint kB = MateEndpoint.ofPart(new PartGeomRef(kb.id(), part, fB,
+                MateGeom.point(new Vector3d()), "", true));
+        final AssemblyMate conflict1 = AssemblyMate.create(UUID.randomUUID(), body,
+                AssemblyMateKind.COINCIDENT, kA, kB, 0.0, false);
+        final AssemblyMate conflict2 = AssemblyMate.create(UUID.randomUUID(), body,
+                AssemblyMateKind.DISTANCE, kA, kB, 3.0, false);
+        res = AssemblyMateSolver.solveBody(body, List.of(ka, kb),
+                List.of(conflict1, conflict2));
+        check(!res.converged(), "over-constrained mates report non-convergence");
+        check(!res.conflicts().isEmpty(), "over-constrained mates report conflict entries");
+        check(Double.isFinite(res.transforms().get(kb.id()).x())
+                && Double.isFinite(res.transforms().get(kb.id()).y())
+                && Double.isFinite(res.transforms().get(kb.id()).z()),
+                "conflict result has no NaN");
+        near(res.transforms().get(kb.id()).x(), 5.0, 1e-9,
+                "conflict leaves original transform unchanged (no fling)");
+
+        // 拖动投影：点贴在法线 z 上的平面，法线平移被投影掉，面内自由移动保留。
+        final PartInstance dragged = mateInstance(UUID.randomUUID(), body, part,
+                InstanceTransform.translation(1, 2, 0), true);
+        final AssemblyMate dragMate = AssemblyMate.create(UUID.randomUUID(), body,
+                AssemblyMateKind.COINCIDENT,
+                bodyEndpoint(body, MateGeom.plane(new Vector3d(), new Vector3d(0, 0, 1), 1.0)),
+                MateEndpoint.ofPart(new PartGeomRef(dragged.id(), part, fB,
+                        MateGeom.point(new Vector3d()), "", true)), 0.0, false);
+        res = AssemblyMateSolver.projectDrag(body, List.of(dragged), List.of(dragMate),
+                dragged.id(), InstanceTransform.translation(3, 4, 5));
+        check(res.converged(), "drag projection converges");
+        near(res.transforms().get(dragged.id()).x(), 3.0, 1e-5, "drag keeps free x");
+        near(res.transforms().get(dragged.id()).y(), 4.0, 1e-5, "drag keeps free y");
+        near(res.transforms().get(dragged.id()).z(), 0.0, 1e-5, "drag constrained z projected out");
+
+        // 未参与任何配合的自由实例拖动保持候选位姿。
+        final PartInstance free = mateInstance(UUID.randomUUID(), body, part,
+                InstanceTransform.IDENTITY, true);
+        res = AssemblyMateSolver.projectDrag(body, List.of(free), List.of(),
+                free.id(), InstanceTransform.translation(9, 8, 7));
+        check(res.converged(), "free drag converges");
+        near(res.transforms().get(free.id()).x(), 9.0, 1e-9, "free drag preserves proposed x");
+
+        // 定义编辑后的引用严格重匹配：同 featureId+几何才有效。
+        final List<Vector3d> ring = circlePoints(new Vector3d(), new Vector3d(0, 0, 1), 1.0, 24);
+        final List<double[]> ringSegs = new java.util.ArrayList<>();
+        final List<Vector3d[]> ringTris = new java.util.ArrayList<>();
+        for (int i = 0; i < ring.size(); i++) {
+            final Vector3d p = ring.get(i);
+            final Vector3d q = ring.get((i + 1) % ring.size());
+            ringSegs.add(new double[] {p.x, p.y, p.z, q.x, q.y, q.z});
+            ringTris.add(new Vector3d[] {new Vector3d(), p, q});
+        }
+        final Features.Face ringFace = new Features.Face(0, Features.Kind.PLANAR,
+                new Vector3d(), new Vector3d(0, 0, 1), ringTris, ringSegs, Math.PI);
+        final UUID rematchFeature = UUID.randomUUID();
+        final List<MateGeometryMath.Candidate> cands = MateGeometryMath.candidates(
+                rematchFeature, List.of(ringFace), List.of());
+        final MateGeometryMath.Candidate circleCand = cands.stream()
+                .filter(cand -> cand.geom().kind() == MateGeomKind.CIRCLE).findFirst().orElse(null);
+        check(circleCand != null, "rematch candidate circle found");
+        if (circleCand != null) {
+            check(MateGeometryMath.match(rematchFeature, circleCand.geom(), cands) != null,
+                    "same featureId + geometry rematches");
+            check(MateGeometryMath.match(rematchFeature,
+                            circleCand.geom().withRadius(circleCand.geom().radius() + 0.25), cands)
+                            == null,
+                    "changed geometry fails rematch");
+            check(MateGeometryMath.match(UUID.randomUUID(), circleCand.geom(), cands) == null,
+                    "different featureId fails rematch");
+        }
+    }
+
+    private static void testAssemblyMateData() {
+        final UUID body = UUID.randomUUID();
+        final UUID instance = UUID.randomUUID();
+        final UUID part = UUID.randomUUID();
+        final UUID feature = UUID.randomUUID();
+        final PartGeomRef partRef = new PartGeomRef(instance, part, feature,
+                MateGeom.line(new Vector3d(1, 2, 3), new Vector3d(0, 1, 0), 2.0),
+                "fp-line", true);
+        final BodyGeomRef bodyRef = new BodyGeomRef(body, 4, 5, 6, "north", 2,
+                0, 0, 0, 1, 1, 1,
+                MateGeom.plane(new Vector3d(4, 5, 6), new Vector3d(0, 0, -1), 0.5));
+        final AssemblyMate mate = new AssemblyMate(UUID.randomUUID(), body,
+                AssemblyMateKind.DISTANCE, MateEndpoint.ofPart(partRef),
+                MateEndpoint.ofBody(bodyRef), 1.25, true, true, true, "D1");
+        final CompoundTag mateTag = mate.save();
+        final AssemblyMate loadedMate = AssemblyMate.load(mateTag);
+        check(loadedMate != null, "AssemblyMate NBT roundtrip");
+        if (loadedMate != null) {
+            check(loadedMate.kind() == AssemblyMateKind.DISTANCE, "mate kind roundtrip");
+            near(loadedMate.value(), 1.25, 1e-12, "mate value roundtrip");
+            check(loadedMate.flip() && loadedMate.enabled() && loadedMate.valid(),
+                    "mate flags roundtrip");
+            check(loadedMate.a().part() != null
+                    && loadedMate.a().part().instanceId().equals(instance)
+                    && loadedMate.a().part().partId().equals(part)
+                    && loadedMate.a().part().featureId().equals(feature),
+                    "mate endpoint IDs roundtrip");
+            near(loadedMate.a().part().geom().origin().x, 1.0, 1e-12, "mate geom roundtrip");
+            check(loadedMate.b().body() != null && loadedMate.b().body().blockX() == 4
+                    && "north".equals(loadedMate.b().body().face()),
+                    "body face descriptor roundtrip");
+            check("fp-line".equals(loadedMate.a().part().fingerprint()),
+                    "mate fingerprint roundtrip");
+        }
+        final AssemblyMateData data = new AssemblyMateData();
+        data.put(mate);
+        final UUID secondInstance = UUID.randomUUID();
+        data.put(AssemblyMate.create(UUID.randomUUID(), body, AssemblyMateKind.COINCIDENT,
+                bodyEndpoint(body, MateGeom.point(new Vector3d())),
+                MateEndpoint.ofPart(new PartGeomRef(secondInstance, part, feature,
+                        MateGeom.point(new Vector3d()), "", true)), 0.0, false));
+        final AssemblyMateData loaded = AssemblyMateData.load(data.save(new CompoundTag(), null), null);
+        check(loaded.all().size() == 2, "AssemblyMateData NBT roundtrip count");
+        check(loaded.byId(mate.id()) != null, "AssemblyMateData byId after load");
+        check(loaded.ofBody(body).size() == 2, "AssemblyMateData body index after load");
+        check(loaded.removeForInstance(secondInstance) == 1,
+                "AssemblyMateData removeForInstance removes referencing mate");
+        check(loaded.all().size() == 1, "AssemblyMateData keeps unrelated mate");
+        check(loaded.pruneDangling(body, List.of(UUID.randomUUID())) == 1,
+                "AssemblyMateData pruneDangling removes missing endpoint");
+        check(loaded.all().isEmpty(), "AssemblyMateData empty after prune");
     }
 
     private static boolean defaultNameMatches(final String name, final UUID id) {

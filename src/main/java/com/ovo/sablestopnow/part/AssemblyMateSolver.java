@@ -1,0 +1,848 @@
+package com.ovo.sablestopnow.part;
+
+import org.jetbrains.annotations.Nullable;
+import org.joml.Matrix4d;
+import org.joml.Quaterniond;
+import org.joml.Vector3d;
+
+import java.util.ArrayList;
+import java.util.Collection;
+import java.util.LinkedHashMap;
+import java.util.LinkedHashSet;
+import java.util.List;
+import java.util.Map;
+import java.util.Set;
+import java.util.UUID;
+
+/**
+ * 新装配体内部配合的纯逻辑求解器（§6.3 / §6.5）。
+ *
+ * <p>全部在 body plot 局部系计算：实例变换只包含平移 + 旋转 + 固定镜像因子，
+ * 不触碰 Sable 物理。采用迭代投影（以当前位姿为 warm start），每次“应用”
+ * 同步求到收敛；拖动时把鼠标给出的候选位姿交给同一求解器投影到约束流形。
+ *
+ * <p>冲突/过约束时返回 {@code converged=false} 与具体配合项，且**不应用任何
+ * 修改**（返回输入位姿），不会产生 NaN 或把实例甩飞。
+ */
+public final class AssemblyMateSolver {
+
+    private static final int MAX_ITERATIONS = 64;
+    private static final double CONVERGE_EPS = 1.0e-5;
+    private static final double CONFLICT_EPS = 1.0e-4;
+
+    private AssemblyMateSolver() {
+    }
+
+    public enum Status {
+        ACTIVE,
+        DISABLED,
+        INVALID,
+        SUPPRESSED,
+        DANGLING,
+    }
+
+    public record Conflict(UUID mateId, double residual, String reason) {
+    }
+
+    public record SolveResult(Map<UUID, InstanceTransform> transforms,
+                              boolean converged,
+                              List<Conflict> conflicts,
+                              int iterations) {
+        public SolveResult {
+            transforms = Map.copyOf(transforms);
+            conflicts = List.copyOf(conflicts);
+        }
+
+        public InstanceTransform transformOf(final UUID instanceId,
+                                             final InstanceTransform fallback) {
+            return transforms.getOrDefault(instanceId, fallback);
+        }
+    }
+
+    // ============ 类型过滤 / 状态 ============
+
+    /** 该配合类型允许选择哪些几何元素。 */
+    public static boolean kindAllowed(final AssemblyMateKind kind, final MateGeomKind geomKind) {
+        if (kind == null || geomKind == null) {
+            return false;
+        }
+        return switch (kind) {
+            case COINCIDENT, DISTANCE -> geomKind == MateGeomKind.POINT
+                    || geomKind == MateGeomKind.LINE || geomKind == MateGeomKind.PLANE;
+            case ANGLE -> geomKind == MateGeomKind.LINE || geomKind == MateGeomKind.PLANE;
+            case CONCENTRIC -> geomKind == MateGeomKind.CIRCLE
+                    || geomKind == MateGeomKind.CYLINDER_AXIS;
+        };
+    }
+
+    /** 两端组合是否受支持（§6 的点/线/面距离、重合、角度、同心）。 */
+    public static boolean compatible(final AssemblyMateKind kind, final MateGeomKind a,
+                                     final MateGeomKind b) {
+        if (!kindAllowed(kind, a) || !kindAllowed(kind, b)) {
+            return false;
+        }
+        return switch (kind) {
+            case COINCIDENT, DISTANCE -> (a == MateGeomKind.POINT && (b == MateGeomKind.POINT
+                    || b == MateGeomKind.LINE || b == MateGeomKind.PLANE))
+                    || (b == MateGeomKind.POINT && (a == MateGeomKind.LINE
+                    || a == MateGeomKind.PLANE))
+                    || (a == MateGeomKind.LINE && (b == MateGeomKind.LINE
+                    || b == MateGeomKind.PLANE))
+                    || (b == MateGeomKind.LINE && a == MateGeomKind.PLANE)
+                    || (a == MateGeomKind.PLANE && b == MateGeomKind.PLANE);
+            case ANGLE -> (a == MateGeomKind.LINE || a == MateGeomKind.PLANE)
+                    && (b == MateGeomKind.LINE || b == MateGeomKind.PLANE);
+            case CONCENTRIC -> a.circular() && b.circular();
+        };
+    }
+
+    public static Status status(final AssemblyMate mate,
+                                final Map<UUID, PartInstance> instances) {
+        if (mate == null) {
+            return Status.INVALID;
+        }
+        if (!mate.enabled()) {
+            return Status.DISABLED;
+        }
+        if (!mate.valid()) {
+            return Status.INVALID;
+        }
+        final MateEndpoint a = mate.a();
+        final MateEndpoint b = mate.b();
+        if (!a.isPart() && !b.isPart()) {
+            return Status.INVALID;
+        }
+        for (final MateEndpoint endpoint : new MateEndpoint[] {a, b}) {
+            if (endpoint.isBody()) {
+                if (!endpoint.body().bodyId().equals(mate.bodyId())) {
+                    return Status.INVALID;
+                }
+                continue;
+            }
+            final PartGeomRef ref = endpoint.part();
+            if (!ref.valid()) {
+                return Status.INVALID;
+            }
+            final PartInstance inst = instances == null ? null : instances.get(ref.instanceId());
+            if (inst == null || !inst.bodyId().equals(mate.bodyId())
+                    || !inst.partId().equals(ref.partId())) {
+                return Status.DANGLING;
+            }
+            if (inst.driver() != null || !inst.mateEnabled()) {
+                return Status.SUPPRESSED;
+            }
+        }
+        if (a.isPart() && b.isPart()
+                && a.part().instanceId().equals(b.part().instanceId())) {
+            return Status.INVALID;
+        }
+        if (!compatible(mate.kind(), a.geom().kind(), b.geom().kind())) {
+            return Status.INVALID;
+        }
+        return Status.ACTIVE;
+    }
+
+    public static Status status(final AssemblyMate mate, final Collection<PartInstance> instances) {
+        return status(mate, index(instances));
+    }
+
+    // ============ 求解 ============
+
+    public static SolveResult solveBody(final UUID bodyId, final Collection<PartInstance> instances,
+                                        final Collection<AssemblyMate> mates) {
+        final Map<UUID, PartInstance> byId = index(instances);
+        final Map<UUID, InstanceTransform> initial = new LinkedHashMap<>();
+        for (final PartInstance inst : byId.values()) {
+            if (bodyId == null || inst.bodyId().equals(bodyId)) {
+                initial.put(inst.id(), inst.transform());
+            }
+        }
+        return solveFrom(bodyId, byId, mates, initial);
+    }
+
+    /**
+     * 拖动投影：先采用候选位姿作为被拖实例的初始值，再运行同一套约束求解。
+     *
+     * <p>被拖实例若是某条配合的活动端，约束会把它拉回流形（受限方向锁死）；
+     * 若它只是其它实例的锚点，则被驱动的实例会跟随更新。自由实例只保留候选位姿。
+     */
+    public static SolveResult projectDrag(final UUID bodyId, final Collection<PartInstance> instances,
+                                          final Collection<AssemblyMate> mates,
+                                          final UUID draggedId, final InstanceTransform proposed) {
+        final Map<UUID, PartInstance> byId = index(instances);
+        final Map<UUID, InstanceTransform> initial = new LinkedHashMap<>();
+        for (final PartInstance inst : byId.values()) {
+            if (bodyId == null || inst.bodyId().equals(bodyId)) {
+                initial.put(inst.id(), inst.transform());
+            }
+        }
+        if (draggedId != null && proposed != null && initial.containsKey(draggedId)) {
+            initial.put(draggedId, proposed);
+        }
+        return solveFrom(bodyId, byId, mates, initial);
+    }
+
+    private static SolveResult solveFrom(final UUID bodyId,
+                                         final Map<UUID, PartInstance> byId,
+                                         final Collection<AssemblyMate> mates,
+                                         final Map<UUID, InstanceTransform> initial) {
+        final Map<UUID, InstanceTransform> original = new LinkedHashMap<>(initial);
+        if (bodyId == null || mates == null || mates.isEmpty()) {
+            return new SolveResult(original, true, List.of(), 0);
+        }
+        final List<AssemblyMate> active = new ArrayList<>();
+        final Set<UUID> movable = new LinkedHashSet<>();
+        for (final AssemblyMate mate : mates) {
+            if (mate == null || !mate.bodyId().equals(bodyId)) {
+                continue;
+            }
+            if (status(mate, byId) != Status.ACTIVE) {
+                continue;
+            }
+            final Pair pair = normalizedPair(mate);
+            if (pair == null || !byId.containsKey(pair.movable.part().instanceId())) {
+                continue;
+            }
+            active.add(mate);
+            movable.add(pair.movable.part().instanceId());
+        }
+        if (active.isEmpty()) {
+            return new SolveResult(original, true, List.of(), 0);
+        }
+        final Map<UUID, InstanceTransform> current = new LinkedHashMap<>(original);
+        boolean converged = false;
+        int iterations = 0;
+        double worst = Double.POSITIVE_INFINITY;
+        List<Conflict> conflicts = List.of();
+        for (int iter = 1; iter <= MAX_ITERATIONS; iter++) {
+            iterations = iter;
+            for (final AssemblyMate mate : active) {
+                final Pair pair = normalizedPair(mate);
+                if (pair == null) {
+                    continue;
+                }
+                final UUID moveId = pair.movable.part().instanceId();
+                if (!movable.contains(moveId)) {
+                    continue;
+                }
+                final MateGeom anchorGeom = endpointGeom(pair.anchor, byId, current);
+                final MateGeom movableGeom = endpointGeom(pair.movable, byId, current);
+                final InstanceTransform mt = current.get(moveId);
+                if (anchorGeom == null || movableGeom == null || mt == null) {
+                    continue;
+                }
+                final InstanceTransform next = projectPair(mate.kind(), anchorGeom, movableGeom,
+                        mt, mate.value(), mate.flip());
+                if (next != null && finite(next)) {
+                    current.put(moveId, next);
+                }
+            }
+            worst = 0.0;
+            conflicts = new ArrayList<>();
+            for (final AssemblyMate mate : active) {
+                final double residual = residual(mate, byId, current);
+                if (!Double.isFinite(residual)) {
+                    worst = Double.POSITIVE_INFINITY;
+                    conflicts.add(new Conflict(mate.id(), Double.POSITIVE_INFINITY,
+                            "non-finite residual"));
+                    continue;
+                }
+                worst = Math.max(worst, residual);
+                if (residual > CONFLICT_EPS) {
+                    conflicts.add(new Conflict(mate.id(), residual, "residual too large"));
+                }
+            }
+            if (worst <= CONVERGE_EPS) {
+                converged = true;
+                break;
+            }
+        }
+        if (!converged) {
+            // 冲突/过约束：不应用任何修改，保留调用前的位姿，避免甩飞。
+            if (conflicts.isEmpty()) {
+                conflicts = new ArrayList<>();
+                final double residual = worst;
+                for (final AssemblyMate mate : active) {
+                    conflicts.add(new Conflict(mate.id(), residual, "over-constrained"));
+                }
+            }
+            return new SolveResult(original, false, conflicts, iterations);
+        }
+        for (final Map.Entry<UUID, InstanceTransform> entry : current.entrySet()) {
+            if (!finite(entry.getValue())) {
+                return new SolveResult(original, false,
+                        List.of(new Conflict(null, Double.POSITIVE_INFINITY,
+                                "non-finite transform")), iterations);
+            }
+        }
+        return new SolveResult(current, true, List.of(), iterations);
+    }
+
+    /** 单条配合的残差（距离单位 + 角度/方向无量纲误差合并；用于诊断/测试）。 */
+    public static double residual(final AssemblyMate mate, final Map<UUID, PartInstance> byId,
+                                  final Map<UUID, InstanceTransform> transforms) {
+        final Pair pair = normalizedPair(mate);
+        if (pair == null) {
+            return Double.POSITIVE_INFINITY;
+        }
+        final MateGeom a = endpointGeom(pair.anchor, byId, transforms);
+        final MateGeom b = endpointGeom(pair.movable, byId, transforms);
+        if (a == null || b == null) {
+            return Double.POSITIVE_INFINITY;
+        }
+        final double r = switch (mate.kind()) {
+            case COINCIDENT -> residualCoincident(a, b, mate.flip());
+            case DISTANCE -> residualDistance(a, b, mate.value(), mate.flip());
+            case ANGLE -> residualAngle(a, b, mate.value());
+            case CONCENTRIC -> residualConcentric(a, b, mate.flip());
+        };
+        return Double.isFinite(r) ? r : Double.POSITIVE_INFINITY;
+    }
+
+    // ============ 约束投影 ============
+
+    @Nullable
+    private static InstanceTransform projectPair(final AssemblyMateKind kind, final MateGeom anchor,
+                                                 final MateGeom movable, final InstanceTransform t,
+                                                 final double value, final boolean flip) {
+        try {
+            return switch (kind) {
+                case COINCIDENT -> projectCoincident(anchor, movable, t, flip);
+                case DISTANCE -> projectDistance(anchor, movable, t, value, flip);
+                case ANGLE -> projectAngle(anchor, movable, t, value, flip);
+                case CONCENTRIC -> projectConcentric(anchor, movable, t, flip);
+            };
+        } catch (final RuntimeException ignored) {
+            return null;
+        }
+    }
+
+    @Nullable
+    private static InstanceTransform projectCoincident(final MateGeom a, final MateGeom b,
+                                                       final InstanceTransform t, final boolean flip) {
+        final MateGeomKind ka = a.kind();
+        final MateGeomKind kb = b.kind();
+        if (ka == MateGeomKind.POINT && kb == MateGeomKind.POINT) {
+            return translate(t, new Vector3d(a.origin()).sub(b.origin()));
+        }
+        if ((ka == MateGeomKind.POINT && kb == MateGeomKind.LINE)
+                || (ka == MateGeomKind.LINE && kb == MateGeomKind.POINT)) {
+            if (kb == MateGeomKind.POINT) {
+                final Vector3d target = closestOnLine(b.origin(), a.origin(), a.direction());
+                return translate(t, target.sub(b.origin()));
+            }
+            final Vector3d closest = closestOnLine(a.origin(), b.origin(), b.direction());
+            return translate(t, new Vector3d(a.origin()).sub(closest));
+        }
+        if ((ka == MateGeomKind.POINT && kb == MateGeomKind.PLANE)
+                || (ka == MateGeomKind.PLANE && kb == MateGeomKind.POINT)) {
+            if (kb == MateGeomKind.POINT) {
+                final double s = a.direction().dot(new Vector3d(b.origin()).sub(a.origin()));
+                return translate(t, a.direction().mul(-s));
+            }
+            final double s = b.direction().dot(new Vector3d(a.origin()).sub(b.origin()));
+            return translate(t, b.direction().mul(s));
+        }
+        if (ka == MateGeomKind.LINE && kb == MateGeomKind.LINE) {
+            final Vector3d target = b.direction().dot(a.direction()) >= 0.0
+                    ? a.direction() : a.direction().negate();
+            final InstanceTransform nt = aimDirection(t, b.direction(), target, b.origin());
+            final Vector3d closest = closestOnLine(b.origin(), a.origin(), a.direction());
+            return translate(nt, closest.sub(b.origin()));
+        }
+        if (ka == MateGeomKind.PLANE && kb == MateGeomKind.PLANE) {
+            final Vector3d target = flip ? a.direction().negate() : a.direction();
+            final InstanceTransform nt = aimDirection(t, b.direction(), target, b.origin());
+            final double s = a.direction().dot(new Vector3d(b.origin()).sub(a.origin()));
+            return translate(nt, a.direction().mul(-s));
+        }
+        if ((ka == MateGeomKind.LINE && kb == MateGeomKind.PLANE)
+                || (ka == MateGeomKind.PLANE && kb == MateGeomKind.LINE)) {
+            if (ka == MateGeomKind.LINE) {
+                // 活动端是平面：平面应包含锚定直线。
+                final Vector3d lineDir = a.direction();
+                Vector3d n = new Vector3d(b.direction());
+                n.fma(-n.dot(lineDir), lineDir);
+                if (n.lengthSquared() < 1.0e-12) {
+                    n = a.perpendicular();
+                }
+                n.normalize();
+                if (n.dot(b.direction()) < 0.0) {
+                    n.negate();
+                }
+                final InstanceTransform nt = aimDirection(t, b.direction(), n, b.origin());
+                final double s = n.dot(new Vector3d(a.origin()).sub(b.origin()));
+                return translate(nt, n.mul(s));
+            }
+            // 活动端是直线：直线落在锚定平面内。
+            final Vector3d lineDir = b.direction();
+            Vector3d dir = new Vector3d(lineDir);
+            dir.fma(-dir.dot(a.direction()), a.direction());
+            if (dir.lengthSquared() < 1.0e-12) {
+                dir = a.perpendicular();
+            }
+            dir.normalize();
+            if (dir.dot(lineDir) < 0.0) {
+                dir.negate();
+            }
+            final InstanceTransform nt = aimDirection(t, lineDir, dir, b.origin());
+            final double s = a.direction().dot(new Vector3d(b.origin()).sub(a.origin()));
+            return translate(nt, a.direction().mul(-s));
+        }
+        return t;
+    }
+
+    @Nullable
+    private static InstanceTransform projectDistance(final MateGeom a, final MateGeom b,
+                                                      final InstanceTransform t, final double value,
+                                                      final boolean flip) {
+        final double targetValue = Math.max(0.0, value);
+        final MateGeomKind ka = a.kind();
+        final MateGeomKind kb = b.kind();
+        if (ka == MateGeomKind.POINT && kb == MateGeomKind.POINT) {
+            Vector3d d = new Vector3d(b.origin()).sub(a.origin());
+            final double len = d.length();
+            if (len < 1.0e-9) {
+                d.set(1, 0, 0);
+            } else {
+                d.div(len);
+            }
+            final Vector3d target = new Vector3d(a.origin()).fma(targetValue, d);
+            return translate(t, target.sub(b.origin()));
+        }
+        if ((ka == MateGeomKind.POINT && kb == MateGeomKind.LINE)
+                || (ka == MateGeomKind.LINE && kb == MateGeomKind.POINT)) {
+            if (kb == MateGeomKind.POINT) {
+                final Vector3d closest = closestOnLine(b.origin(), a.origin(), a.direction());
+                Vector3d perp = new Vector3d(b.origin()).sub(closest);
+                final double len = perp.length();
+                if (len < 1.0e-9) {
+                    perp = a.perpendicular();
+                } else {
+                    perp.div(len);
+                }
+                if (flip) {
+                    perp.negate();
+                }
+                final Vector3d target = new Vector3d(closest).fma(targetValue, perp);
+                return translate(t, target.sub(b.origin()));
+            }
+            final Vector3d closest = closestOnLine(a.origin(), b.origin(), b.direction());
+            Vector3d perp = new Vector3d(closest).sub(a.origin());
+            final double len = perp.length();
+            if (len < 1.0e-9) {
+                perp = b.perpendicular();
+            } else {
+                perp.div(len);
+            }
+            if (flip) {
+                perp.negate();
+            }
+            final Vector3d targetClosest = new Vector3d(a.origin()).fma(targetValue, perp);
+            return translate(t, targetClosest.sub(closest));
+        }
+        if ((ka == MateGeomKind.POINT && kb == MateGeomKind.PLANE)
+                || (ka == MateGeomKind.PLANE && kb == MateGeomKind.POINT)) {
+            final double targetSigned = flip ? -targetValue : targetValue;
+            if (kb == MateGeomKind.POINT) {
+                final double s = a.direction().dot(new Vector3d(b.origin()).sub(a.origin()));
+                return translate(t, a.direction().mul(targetSigned - s));
+            }
+            final double s = b.direction().dot(new Vector3d(a.origin()).sub(b.origin()));
+            return translate(t, b.direction().mul(s - targetSigned));
+        }
+        if (ka == MateGeomKind.LINE && kb == MateGeomKind.LINE) {
+            final Vector3d targetDir = b.direction().dot(a.direction()) >= 0.0
+                    ? a.direction() : a.direction().negate();
+            final InstanceTransform nt = aimDirection(t, b.direction(), targetDir, b.origin());
+            final Vector3d closest = closestOnLine(b.origin(), a.origin(), a.direction());
+            Vector3d perp = new Vector3d(b.origin()).sub(closest);
+            final double len = perp.length();
+            if (len < 1.0e-9) {
+                perp = a.perpendicular();
+            } else {
+                perp.div(len);
+            }
+            if (flip) {
+                perp.negate();
+            }
+            final Vector3d targetOrigin = new Vector3d(closest).fma(targetValue, perp);
+            return translate(nt, targetOrigin.sub(b.origin()));
+        }
+        if (ka == MateGeomKind.PLANE && kb == MateGeomKind.PLANE) {
+            final Vector3d targetNormal = flip ? a.direction().negate() : a.direction();
+            final InstanceTransform nt = aimDirection(t, b.direction(), targetNormal, b.origin());
+            final double s = a.direction().dot(new Vector3d(b.origin()).sub(a.origin()));
+            final double targetSigned = flip ? -targetValue : targetValue;
+            return translate(nt, a.direction().mul(targetSigned - s));
+        }
+        if ((ka == MateGeomKind.LINE && kb == MateGeomKind.PLANE)
+                || (ka == MateGeomKind.PLANE && kb == MateGeomKind.LINE)) {
+            final double targetSigned = flip ? -targetValue : targetValue;
+            if (ka == MateGeomKind.LINE) {
+                final Vector3d lineDir = a.direction();
+                Vector3d n = new Vector3d(b.direction());
+                n.fma(-n.dot(lineDir), lineDir);
+                if (n.lengthSquared() < 1.0e-12) {
+                    n = a.perpendicular();
+                }
+                n.normalize();
+                if (n.dot(b.direction()) < 0.0) {
+                    n.negate();
+                }
+                final InstanceTransform nt = aimDirection(t, b.direction(), n, b.origin());
+                final double s = n.dot(new Vector3d(a.origin()).sub(b.origin()));
+                return translate(nt, n.mul(s - targetSigned));
+            }
+            final Vector3d lineDir = b.direction();
+            Vector3d dir = new Vector3d(lineDir);
+            dir.fma(-dir.dot(a.direction()), a.direction());
+            if (dir.lengthSquared() < 1.0e-12) {
+                dir = a.perpendicular();
+            }
+            dir.normalize();
+            if (dir.dot(lineDir) < 0.0) {
+                dir.negate();
+            }
+            final InstanceTransform nt = aimDirection(t, lineDir, dir, b.origin());
+            final double s = a.direction().dot(new Vector3d(b.origin()).sub(a.origin()));
+            return translate(nt, a.direction().mul(targetSigned - s));
+        }
+        return t;
+    }
+
+    @Nullable
+    private static InstanceTransform projectAngle(final MateGeom a, final MateGeom b,
+                                                  final InstanceTransform t, final double value,
+                                                  final boolean flip) {
+        final double angleDeg = Math.max(0.0, Math.min(180.0, value));
+        final double theta = Math.toRadians(angleDeg);
+        final MateGeomKind ka = a.kind();
+        final MateGeomKind kb = b.kind();
+        if ((ka == MateGeomKind.LINE && kb == MateGeomKind.LINE)
+                || (ka == MateGeomKind.PLANE && kb == MateGeomKind.PLANE)) {
+            final Vector3d dA = a.direction();
+            final Vector3d dB = b.direction();
+            Vector3d axis = new Vector3d(dA).cross(dB);
+            if (axis.lengthSquared() < 1.0e-12) {
+                axis = a.perpendicular();
+            } else {
+                axis.normalize();
+            }
+            if (flip) {
+                axis.negate();
+            }
+            final Vector3d target = rotate(dA, axis, theta);
+            return aimDirection(t, dB, target, b.origin());
+        }
+        if (ka == MateGeomKind.LINE && kb == MateGeomKind.PLANE) {
+            // 角度 = 直线与平面的夹角；法线与直线夹角 = 90° - angle。
+            final double phi = Math.toRadians(90.0 - angleDeg);
+            final Vector3d lineDir = a.direction();
+            final Vector3d normal = b.direction();
+            Vector3d axis = new Vector3d(lineDir).cross(normal);
+            if (axis.lengthSquared() < 1.0e-12) {
+                axis = a.perpendicular();
+            } else {
+                axis.normalize();
+            }
+            if (flip) {
+                axis.negate();
+            }
+            final Vector3d targetNormal = rotate(lineDir, axis, phi);
+            return aimDirection(t, normal, targetNormal, b.origin());
+        }
+        if (ka == MateGeomKind.PLANE && kb == MateGeomKind.LINE) {
+            final double phi = Math.toRadians(90.0 - angleDeg);
+            final Vector3d normal = a.direction();
+            final Vector3d lineDir = b.direction();
+            Vector3d axis = new Vector3d(normal).cross(lineDir);
+            if (axis.lengthSquared() < 1.0e-12) {
+                axis = a.perpendicular();
+            } else {
+                axis.normalize();
+            }
+            if (flip) {
+                axis.negate();
+            }
+            final Vector3d targetLine = rotate(normal, axis, phi);
+            return aimDirection(t, lineDir, targetLine, b.origin());
+        }
+        return t;
+    }
+
+    @Nullable
+    private static InstanceTransform projectConcentric(final MateGeom a, final MateGeom b,
+                                                        final InstanceTransform t,
+                                                        final boolean flip) {
+        final Vector3d targetDir = flip ? a.direction().negate() : a.direction();
+        final InstanceTransform nt = aimDirection(t, b.direction(), targetDir, b.origin());
+        final Vector3d offset = new Vector3d(b.origin()).sub(a.origin());
+        final Vector3d perp = new Vector3d(offset).fma(-offset.dot(a.direction()), a.direction());
+        return translate(nt, perp.negate());
+    }
+
+    // ============ 残差 ============
+
+    private static double residualCoincident(final MateGeom a, final MateGeom b,
+                                             final boolean flip) {
+        final MateGeomKind ka = a.kind();
+        final MateGeomKind kb = b.kind();
+        if (ka == MateGeomKind.POINT && kb == MateGeomKind.POINT) {
+            return a.origin().distance(b.origin());
+        }
+        if ((ka == MateGeomKind.POINT && kb == MateGeomKind.LINE)
+                || (ka == MateGeomKind.LINE && kb == MateGeomKind.POINT)) {
+            if (kb == MateGeomKind.POINT) {
+                return distancePointLine(b.origin(), a.origin(), a.direction());
+            }
+            return distancePointLine(a.origin(), b.origin(), b.direction());
+        }
+        if ((ka == MateGeomKind.POINT && kb == MateGeomKind.PLANE)
+                || (ka == MateGeomKind.PLANE && kb == MateGeomKind.POINT)) {
+            if (kb == MateGeomKind.POINT) {
+                return Math.abs(a.direction().dot(new Vector3d(b.origin()).sub(a.origin())));
+            }
+            return Math.abs(b.direction().dot(new Vector3d(a.origin()).sub(b.origin())));
+        }
+        if (ka == MateGeomKind.LINE && kb == MateGeomKind.LINE) {
+            final double parallel = Math.min(angleRad(a.direction(), b.direction()),
+                    angleRad(a.direction(), b.direction().negate()));
+            return parallel + distancePointLine(b.origin(), a.origin(), a.direction());
+        }
+        if (ka == MateGeomKind.PLANE && kb == MateGeomKind.PLANE) {
+            final Vector3d target = flip ? a.direction().negate() : a.direction();
+            return angleRad(target, b.direction())
+                    + Math.abs(a.direction().dot(new Vector3d(b.origin()).sub(a.origin())));
+        }
+        if ((ka == MateGeomKind.LINE && kb == MateGeomKind.PLANE)
+                || (ka == MateGeomKind.PLANE && kb == MateGeomKind.LINE)) {
+            final MateGeom line = ka == MateGeomKind.LINE ? a : b;
+            final MateGeom plane = ka == MateGeomKind.PLANE ? a : b;
+            return Math.abs(line.direction().dot(plane.direction()))
+                    + Math.abs(plane.direction().dot(new Vector3d(line.origin()).sub(plane.origin())));
+        }
+        return Double.POSITIVE_INFINITY;
+    }
+
+    private static double residualDistance(final MateGeom a, final MateGeom b,
+                                           final double value, final boolean flip) {
+        final double target = Math.max(0.0, value);
+        final MateGeomKind ka = a.kind();
+        final MateGeomKind kb = b.kind();
+        if (ka == MateGeomKind.POINT && kb == MateGeomKind.POINT) {
+            return Math.abs(a.origin().distance(b.origin()) - target);
+        }
+        if ((ka == MateGeomKind.POINT && kb == MateGeomKind.LINE)
+                || (ka == MateGeomKind.LINE && kb == MateGeomKind.POINT)) {
+            final double d = kb == MateGeomKind.POINT
+                    ? distancePointLine(b.origin(), a.origin(), a.direction())
+                    : distancePointLine(a.origin(), b.origin(), b.direction());
+            return Math.abs(d - target);
+        }
+        if ((ka == MateGeomKind.POINT && kb == MateGeomKind.PLANE)
+                || (ka == MateGeomKind.PLANE && kb == MateGeomKind.POINT)) {
+            final double targetSigned = flip ? -target : target;
+            final double s = kb == MateGeomKind.POINT
+                    ? a.direction().dot(new Vector3d(b.origin()).sub(a.origin()))
+                    : b.direction().dot(new Vector3d(a.origin()).sub(b.origin()));
+            return Math.abs(s - targetSigned);
+        }
+        if (ka == MateGeomKind.LINE && kb == MateGeomKind.LINE) {
+            final double parallel = Math.min(angleRad(a.direction(), b.direction()),
+                    angleRad(a.direction(), b.direction().negate()));
+            final double d = distancePointLine(b.origin(), a.origin(), a.direction());
+            return parallel + Math.abs(d - target);
+        }
+        if (ka == MateGeomKind.PLANE && kb == MateGeomKind.PLANE) {
+            final Vector3d targetNormal = flip ? a.direction().negate() : a.direction();
+            final double s = a.direction().dot(new Vector3d(b.origin()).sub(a.origin()));
+            final double targetSigned = flip ? -target : target;
+            return angleRad(targetNormal, b.direction()) + Math.abs(s - targetSigned);
+        }
+        if ((ka == MateGeomKind.LINE && kb == MateGeomKind.PLANE)
+                || (ka == MateGeomKind.PLANE && kb == MateGeomKind.LINE)) {
+            final MateGeom line = ka == MateGeomKind.LINE ? a : b;
+            final MateGeom plane = ka == MateGeomKind.PLANE ? a : b;
+            final double orientation = Math.abs(line.direction().dot(plane.direction()));
+            final double s = plane.direction().dot(new Vector3d(line.origin()).sub(plane.origin()));
+            final double targetSigned = flip ? -target : target;
+            return orientation + Math.abs(s - targetSigned);
+        }
+        return Double.POSITIVE_INFINITY;
+    }
+
+    private static double residualAngle(final MateGeom a, final MateGeom b, final double value) {
+        final double target = Math.toRadians(Math.max(0.0, Math.min(180.0, value)));
+        final MateGeomKind ka = a.kind();
+        final MateGeomKind kb = b.kind();
+        if ((ka == MateGeomKind.LINE && kb == MateGeomKind.LINE)
+                || (ka == MateGeomKind.PLANE && kb == MateGeomKind.PLANE)) {
+            return Math.abs(angleRad(a.direction(), b.direction()) - target);
+        }
+        if ((ka == MateGeomKind.LINE && kb == MateGeomKind.PLANE)
+                || (ka == MateGeomKind.PLANE && kb == MateGeomKind.LINE)) {
+            final MateGeom line = ka == MateGeomKind.LINE ? a : b;
+            final MateGeom plane = ka == MateGeomKind.PLANE ? a : b;
+            final double dot = Math.max(-1.0, Math.min(1.0,
+                    Math.abs(line.direction().dot(plane.direction()))));
+            return Math.abs(Math.asin(dot) - target);
+        }
+        return Double.POSITIVE_INFINITY;
+    }
+
+    private static double residualConcentric(final MateGeom a, final MateGeom b,
+                                             final boolean flip) {
+        final Vector3d target = flip ? a.direction().negate() : a.direction();
+        final double orient = angleRad(target, b.direction());
+        final Vector3d offset = new Vector3d(b.origin()).sub(a.origin());
+        final Vector3d perp = new Vector3d(offset).fma(-offset.dot(a.direction()), a.direction());
+        return orient + perp.length();
+    }
+
+    // ============ 端点归一化 / 几何换算 ============
+
+    private record Pair(MateEndpoint anchor, MateEndpoint movable) {
+    }
+
+    /**
+     * 两端角色约定：实例-实例时 A 为锚、B 为活动端；实例-结构面时结构面为锚、
+     * 零件实例为活动端（无论用户先选哪一端）。
+     */
+    @Nullable
+    private static Pair normalizedPair(final AssemblyMate mate) {
+        if (mate == null) {
+            return null;
+        }
+        final MateEndpoint a = mate.a();
+        final MateEndpoint b = mate.b();
+        if (a.isPart() && b.isPart()) {
+            if (a.part().instanceId().equals(b.part().instanceId())) {
+                return null;
+            }
+            return new Pair(a, b);
+        }
+        if (a.isPart()) {
+            return new Pair(b, a);
+        }
+        if (b.isPart()) {
+            return new Pair(a, b);
+        }
+        return null;
+    }
+
+    @Nullable
+    private static MateGeom endpointGeom(final MateEndpoint endpoint,
+                                         final Map<UUID, PartInstance> byId,
+                                         final Map<UUID, InstanceTransform> transforms) {
+        if (endpoint == null) {
+            return null;
+        }
+        if (endpoint.isBody()) {
+            return endpoint.body().geom();
+        }
+        final PartGeomRef ref = endpoint.part();
+        final PartInstance inst = byId.get(ref.instanceId());
+        if (inst == null) {
+            return null;
+        }
+        final InstanceTransform tr = transforms.getOrDefault(inst.id(), inst.transform());
+        return ref.geom().apply(tr);
+    }
+
+    // ============ 变换/向量工具 ============
+
+    private static Map<UUID, PartInstance> index(final Collection<PartInstance> instances) {
+        final Map<UUID, PartInstance> out = new LinkedHashMap<>();
+        if (instances != null) {
+            for (final PartInstance inst : instances) {
+                if (inst != null) {
+                    out.put(inst.id(), inst);
+                }
+            }
+        }
+        return out;
+    }
+
+    private static boolean finite(final InstanceTransform t) {
+        return t != null && Double.isFinite(t.x()) && Double.isFinite(t.y()) && Double.isFinite(t.z())
+                && Double.isFinite(t.qx()) && Double.isFinite(t.qy())
+                && Double.isFinite(t.qz()) && Double.isFinite(t.qw());
+    }
+
+    private static InstanceTransform translate(final InstanceTransform t, final Vector3d delta) {
+        return new InstanceTransform(t.x() + delta.x, t.y() + delta.y, t.z() + delta.z,
+                t.qx(), t.qy(), t.qz(), t.qw(), t.mirrored());
+    }
+
+    private static InstanceTransform aimDirection(final InstanceTransform t,
+                                                  final Vector3d current,
+                                                  final Vector3d target,
+                                                  final Vector3d pivot) {
+        final Vector3d cur = new Vector3d(current);
+        final Vector3d tar = new Vector3d(target);
+        if (cur.lengthSquared() < 1.0e-18 || tar.lengthSquared() < 1.0e-18) {
+            return t;
+        }
+        cur.normalize();
+        tar.normalize();
+        final double dot = Math.max(-1.0, Math.min(1.0, cur.dot(tar)));
+        if (dot > 1.0 - 1.0e-12) {
+            return t;
+        }
+        Vector3d axis = new Vector3d(cur).cross(tar);
+        final double angle;
+        if (axis.lengthSquared() < 1.0e-16) {
+            axis = perpendicular(cur);
+            angle = Math.PI;
+        } else {
+            axis.normalize();
+            angle = Math.acos(dot);
+        }
+        final Quaterniond delta = new Quaterniond().rotationAxis(angle, axis.x, axis.y, axis.z);
+        return rotateAround(t, pivot, delta);
+    }
+
+    private static InstanceTransform rotateAround(final InstanceTransform t, final Vector3d pivot,
+                                                  final Quaterniond delta) {
+        final Matrix4d m = new Matrix4d();
+        m.translation(pivot.x, pivot.y, pivot.z);
+        m.rotate(delta);
+        m.translate(-pivot.x, -pivot.y, -pivot.z);
+        m.mul(t.matrix());
+        return InstanceTransform.fromMatrix(m);
+    }
+
+    private static Vector3d rotate(final Vector3d v, final Vector3d axis, final double angle) {
+        final Vector3d a = new Vector3d(axis).normalize();
+        final Quaterniond q = new Quaterniond().rotationAxis(angle, a.x, a.y, a.z);
+        return q.transform(new Vector3d(v));
+    }
+
+    private static Vector3d perpendicular(final Vector3d v) {
+        final Vector3d ref = Math.abs(v.y) > 0.9 ? new Vector3d(1, 0, 0)
+                : new Vector3d(0, 1, 0);
+        final Vector3d out = new Vector3d(ref).cross(v);
+        if (out.lengthSquared() < 1.0e-18) {
+            out.set(v).cross(new Vector3d(1, 0, 0));
+        }
+        return out.normalize();
+    }
+
+    private static Vector3d closestOnLine(final Vector3d point, final Vector3d lineOrigin,
+                                          final Vector3d lineDir) {
+        final Vector3d d = new Vector3d(point).sub(lineOrigin);
+        return new Vector3d(lineOrigin).fma(d.dot(lineDir), lineDir);
+    }
+
+    private static double distancePointLine(final Vector3d point, final Vector3d lineOrigin,
+                                            final Vector3d lineDir) {
+        return point.distance(closestOnLine(point, lineOrigin, lineDir));
+    }
+
+    private static double angleRad(final Vector3d a, final Vector3d b) {
+        final double dot = Math.max(-1.0, Math.min(1.0, new Vector3d(a).normalize()
+                .dot(new Vector3d(b).normalize())));
+        return Math.acos(dot);
+    }
+}

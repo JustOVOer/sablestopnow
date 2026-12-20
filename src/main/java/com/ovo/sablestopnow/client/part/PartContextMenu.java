@@ -156,11 +156,13 @@ public final class PartContextMenu {
         menu.add(editFeat);
         menu.add(MenuList.Entry.of("part.menu.create_instance",
                 () -> PartPlacement.start(inst.partId(), bodyId)));
-        final MenuList.Entry mate = MenuList.Entry.of("part.menu.add_mate", () -> {
-        });
-        mate.enabled = false;
-        mate.shortcut = "P5";
-        menu.add(mate);
+        menu.add(MenuList.Entry.of("part.menu.add_mate", () -> {
+            ModelMode.selectModel(inst.bodyId());
+            ModelUi.switchTab(ModelTools.TAB_ASSEMBLY);
+            AssemblyMateUi.setHighlightedMate(null);
+            ModelUi.forceRefreshLeft();
+            ModelUi.forceRefreshTree();
+        }));
         menu.add(MenuList.Entry.of("part.menu.toggle_visible", () -> {
             final CompoundTag data = new CompoundTag();
             data.putBoolean("visible", !inst.visible());

@@ -102,6 +102,7 @@ public final class ClientPartEditContext {
             return;
         }
         PartPlacement.resetSilent();
+        AssemblyMateUi.resetSilent();
         if (!ModelMode.isOn()) {
             ModelMode.setOn(true);
         }
@@ -123,6 +124,7 @@ public final class ClientPartEditContext {
             return;
         }
         PartPlacement.resetSilent();
+        AssemblyMateUi.resetSilent();
         if (!ModelMode.isOn()) {
             ModelMode.setOn(true);
         }

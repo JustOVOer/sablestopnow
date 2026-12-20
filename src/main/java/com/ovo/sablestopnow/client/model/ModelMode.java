@@ -1,12 +1,9 @@
 package com.ovo.sablestopnow.client.model;
 
 import com.ovo.sablestopnow.SablestopNow;
-import com.ovo.sablestopnow.client.MateClientState;
-import com.ovo.sablestopnow.client.MateTargeting;
+
 import com.ovo.sablestopnow.client.StaffEnhanceClientHandler;
 import com.ovo.sablestopnow.client.StaffKeyMappings;
-import com.ovo.sablestopnow.mate.MateRef;
-import com.ovo.sablestopnow.network.MateNetworking;
 import dev.simulated_team.simulated.content.physics_staff.PhysicsStaffItem;
 import foundry.veil.api.network.VeilPacketManager;
 import net.minecraft.client.Minecraft;
@@ -25,7 +22,6 @@ import java.util.UUID;
  * <h2>与旧配合模式的关系</h2>
  * 旧配合模式（Y 键）里的「Tab 释放鼠标」被独立成了这个模式：进入即释放光标、接管相机，
  * 配合只是模式内的一个功能（见 {@link ModelUi}）。所以 Y 键现在是模型模式的总开关，
- * 而 {@link MateClientState} 仍然负责配合数据的持有与同步。
  *
  * <h2>为什么冻结玩家</h2>
  * 相机是绕模型轨道转的（{@link ModelCamera}），玩家在模型模式下不移动、不攻击、不交互，
@@ -103,7 +99,6 @@ public final class ModelMode {
         }
         on = value;
         final Minecraft mc = Minecraft.getInstance();
-        // P1：旧配合模式已停用（不再发送 MateModePayload / 设置 MateClientState）。
         if (value) {
             // 进入：释放光标（自由光标才能点树状图/左栏），相机切到轨道相机
             if (mc.mouseHandler != null) {
@@ -128,6 +123,8 @@ public final class ModelMode {
             hoveredRef = null;
             tool = ModelTools.NONE;
             com.ovo.sablestopnow.client.part.PartPlacement.resetSilent();
+            com.ovo.sablestopnow.client.part.AssemblyMateUi.resetSilent();
+            com.ovo.sablestopnow.client.part.GeomPick.clear();
             com.ovo.sablestopnow.client.part.ClientPartEditContext.reset();
             ModelUi.closePanels();
             prompt("model.prompt.exit");
@@ -142,9 +139,9 @@ public final class ModelMode {
 
         // 这三个键必须每 tick 都轮询：justPressed 靠「上一 tick 是否按下」判上升沿，
         // 中途跳过一次就会把长按误判成新的一次按下（哪怕当前还没进模型模式）。
-        final boolean modeKey = StaffEnhanceClientHandler.justPressed(StaffKeyMappings.MATE_MODE);
-        final boolean treeKey = StaffEnhanceClientHandler.justPressed(StaffKeyMappings.MATE_TREE);
-        final boolean cursorKey = StaffEnhanceClientHandler.justPressed(StaffKeyMappings.MATE_MOUSE);
+        final boolean modeKey = StaffEnhanceClientHandler.justPressed(StaffKeyMappings.MODEL_MODE);
+        final boolean treeKey = StaffEnhanceClientHandler.justPressed(StaffKeyMappings.MODEL_TREE);
+        final boolean cursorKey = StaffEnhanceClientHandler.justPressed(StaffKeyMappings.MODEL_CURSOR);
 
         if (player == null) {
             if (on) {

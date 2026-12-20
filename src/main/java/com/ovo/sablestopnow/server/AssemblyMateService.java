@@ -1,0 +1,452 @@
+package com.ovo.sablestopnow.server;
+
+import com.ovo.sablestopnow.SablestopNow;
+import com.ovo.sablestopnow.part.AssemblyMate;
+import com.ovo.sablestopnow.part.AssemblyMateKind;
+import com.ovo.sablestopnow.part.AssemblyMateNetworking;
+import com.ovo.sablestopnow.part.AssemblyMateSolver;
+import com.ovo.sablestopnow.part.BodyGeomRef;
+import com.ovo.sablestopnow.part.InstanceTransform;
+import com.ovo.sablestopnow.part.MateEndpoint;
+import com.ovo.sablestopnow.part.MateGeom;
+import com.ovo.sablestopnow.part.MateGeometryMath;
+import com.ovo.sablestopnow.part.PartGeomRef;
+import com.ovo.sablestopnow.part.PartInstance;
+import com.ovo.sablestopnow.part.PartInstanceData;
+import com.ovo.sablestopnow.part.PartNetworking;
+import com.ovo.sablestopnow.sketch.Sketch;
+import com.ovo.sablestopnow.sketch.SketchData;
+import com.ovo.sablestopnow.sketch.Solid;
+import com.ovo.sablestopnow.sketch.SolidData;
+import net.minecraft.nbt.CompoundTag;
+import net.minecraft.server.MinecraftServer;
+import net.minecraft.server.level.ServerLevel;
+import net.minecraft.server.level.ServerPlayer;
+import org.jetbrains.annotations.Nullable;
+
+import java.util.ArrayList;
+import java.util.HashMap;
+import java.util.HashSet;
+import java.util.List;
+import java.util.Map;
+import java.util.Set;
+import java.util.UUID;
+
+/**
+ * 服务端权威的新装配配合服务（P5）。
+ *
+ * <p>只处理同一 body 内的零件实例与所在结构面。客户端提交的几何必须与当前定义
+ * 重新计算出的候选严格匹配（featureId + 几何），否则拒绝；求解器收敛后才写入
+ * 实例变换，冲突时保存配合参数但不移动实例。
+ */
+public final class AssemblyMateService {
+
+    private AssemblyMateService() {
+    }
+
+    public record SolveApply(AssemblyMateSolver.SolveResult solve, boolean changed) {
+    }
+
+    // ============ 创建 / 更新 / 启停 / 删除 ============
+
+    public static void apply(final ServerLevel level, final ServerPlayer player,
+                             final AssemblyMate incoming) {
+        if (level == null || incoming == null) {
+            return;
+        }
+        final AssemblyMateData data = AssemblyMateData.get(level);
+        final AssemblyMate existing = data.byId(incoming.id());
+        if (existing != null && !existing.bodyId().equals(incoming.bodyId())) {
+            feedback(player, "part.mate.error.body_mismatch", true, "");
+            return;
+        }
+        if (incoming.bodyId() == null || incoming.kind() == null
+                || !PartLibraryService.bodyPresent(level, incoming.bodyId())) {
+            feedback(player, "part.mate.error.body_missing", true, "");
+            return;
+        }
+        final Validation checked = validateEndpoints(level, incoming);
+        if (checked.error() != null) {
+            feedback(player, checked.error(), true, "");
+            return;
+        }
+        double value = incoming.value();
+        if (incoming.kind() == AssemblyMateKind.DISTANCE) {
+            if (!Double.isFinite(value) || value < 0.0 || value > 4096.0) {
+                feedback(player, "part.mate.error.value", true, "");
+                return;
+            }
+        } else if (incoming.kind() == AssemblyMateKind.ANGLE) {
+            if (!Double.isFinite(value) || value < 0.0 || value > 180.0) {
+                feedback(player, "part.mate.error.value", true, "");
+                return;
+            }
+        } else {
+            value = 0.0;
+        }
+        final AssemblyMate normalized = new AssemblyMate(incoming.id(), incoming.bodyId(),
+                incoming.kind(), checked.mate().a(), checked.mate().b(), value, incoming.flip(),
+                incoming.enabled(), true, normalizeName(incoming.name()));
+        data.put(normalized);
+        final SolveApply solved = solveAndApply(level, normalized.bodyId());
+        AssemblyMateNetworking.broadcast(level);
+        if (solved.changed()) {
+            PartNetworking.broadcastInstances(level);
+        }
+        if (!solved.solve().converged()) {
+            feedback(player, "part.mate.conflict", true, conflictDetail(solved.solve()));
+            return;
+        }
+        feedback(player, existing == null ? "part.mate.applied" : "part.mate.updated",
+                false, "");
+    }
+
+    public static void setEnabled(final ServerLevel level, final ServerPlayer player,
+                                  final UUID mateId, final boolean enabled) {
+        if (level == null || mateId == null) {
+            return;
+        }
+        final AssemblyMateData data = AssemblyMateData.get(level);
+        final AssemblyMate mate = data.byId(mateId);
+        if (mate == null) {
+            feedback(player, "part.mate.error.missing", true, "");
+            return;
+        }
+        data.put(mate.withEnabled(enabled));
+        SolveApply solved = null;
+        if (enabled) {
+            solved = solveAndApply(level, mate.bodyId());
+        }
+        AssemblyMateNetworking.broadcast(level);
+        if (solved != null && solved.changed()) {
+            PartNetworking.broadcastInstances(level);
+        }
+        if (solved != null && !solved.solve().converged()) {
+            feedback(player, "part.mate.conflict", true, conflictDetail(solved.solve()));
+            return;
+        }
+        feedback(player, enabled ? "part.mate.enabled" : "part.mate.disabled", false, "");
+    }
+
+    public static void delete(final ServerLevel level, final ServerPlayer player,
+                              final UUID mateId) {
+        if (level == null || mateId == null) {
+            return;
+        }
+        final AssemblyMateData data = AssemblyMateData.get(level);
+        if (!data.remove(mateId)) {
+            feedback(player, "part.mate.error.missing", true, "");
+            return;
+        }
+        AssemblyMateNetworking.broadcast(level);
+        feedback(player, "part.mate.deleted", false, "");
+    }
+
+    // ============ 求解 / 拖动投影 ============
+
+    public static SolveApply solveAndApply(final ServerLevel level, final UUID bodyId) {
+        final PartInstanceData instances = PartInstanceData.get(level);
+        final List<PartInstance> list = instances.instancesOfBody(bodyId);
+        final List<AssemblyMate> mates = AssemblyMateData.get(level).ofBody(bodyId);
+        final AssemblyMateSolver.SolveResult result =
+                AssemblyMateSolver.solveBody(bodyId, list, mates);
+        boolean changed = false;
+        if (result.converged()) {
+            for (final PartInstance inst : list) {
+                final InstanceTransform next = result.transforms().get(inst.id());
+                if (next != null && !inst.transform().approxEquals(next, 1.0e-9)) {
+                    instances.put(inst.withTransform(next));
+                    changed = true;
+                }
+            }
+            if (changed) {
+                instances.recomputeDrivenTransforms();
+                SolidCollisionService.markDirty(level, bodyId);
+            }
+        }
+        return new SolveApply(result, changed);
+    }
+
+    /**
+     * 拖动一个实例：把候选位姿交给求解器投影，收敛时一次性写入所有受影响实例。
+     * 返回 {@code null} 表示不收敛（调用方应拒绝且不写入任何实例）。
+     */
+    @Nullable
+    public static SolveApply projectDragAndApply(final ServerLevel level, final PartInstance target,
+                                                 final InstanceTransform proposed) {
+        if (level == null || target == null || proposed == null) {
+            return null;
+        }
+        final PartInstanceData instances = PartInstanceData.get(level);
+        final UUID bodyId = target.bodyId();
+        final List<PartInstance> list = instances.instancesOfBody(bodyId);
+        final List<AssemblyMate> mates = AssemblyMateData.get(level).ofBody(bodyId);
+        final AssemblyMateSolver.SolveResult result =
+                AssemblyMateSolver.projectDrag(bodyId, list, mates, target.id(), proposed);
+        if (!result.converged()) {
+            return null;
+        }
+        boolean changed = false;
+        for (final PartInstance inst : list) {
+            final InstanceTransform next = result.transforms().get(inst.id());
+            if (next != null && !inst.transform().approxEquals(next, 1.0e-9)) {
+                instances.put(inst.withTransform(next));
+                changed = true;
+            }
+        }
+        if (changed) {
+            instances.recomputeDrivenTransforms();
+            SolidCollisionService.markDirty(level, bodyId);
+        }
+        return new SolveApply(result, changed);
+    }
+
+    // ============ 级联 / 定义变化 / 清理 ============
+
+    public static void onInstanceDeleted(final ServerLevel level, final UUID bodyId,
+                                         final UUID instanceId) {
+        if (level == null || bodyId == null || instanceId == null) {
+            return;
+        }
+        final AssemblyMateData data = AssemblyMateData.get(level);
+        int removed = data.removeForInstance(instanceId);
+        if (removed > 0) {
+            AssemblyMateNetworking.broadcast(level);
+        }
+    }
+
+    public static void pruneDangling(final ServerLevel level, final UUID bodyId) {
+        if (level == null || bodyId == null) {
+            return;
+        }
+        final Set<UUID> alive = new HashSet<>();
+        for (final PartInstance inst : PartInstanceData.get(level).instancesOfBody(bodyId)) {
+            alive.add(inst.id());
+        }
+        if (AssemblyMateData.get(level).pruneDangling(bodyId, alive) > 0) {
+            AssemblyMateNetworking.broadcast(level);
+        }
+    }
+
+    /** 复制为独立定义等导致实例引用定义变化：相关配合全部失效（等待重选端点）。 */
+    public static void invalidateMatesForInstance(final ServerLevel level, final UUID instanceId) {
+        if (level == null || instanceId == null) {
+            return;
+        }
+        final AssemblyMateData data = AssemblyMateData.get(level);
+        boolean changed = false;
+        for (final AssemblyMate mate : new ArrayList<>(data.all().values())) {
+            if (!mate.referencesInstance(instanceId)) {
+                continue;
+            }
+            final MateEndpoint a = invalidateEndpoint(mate.a(), instanceId);
+            final MateEndpoint b = invalidateEndpoint(mate.b(), instanceId);
+            final AssemblyMate next = mate.withEndpoints(a, b, mate.value(), mate.flip())
+                    .withValid(false);
+            data.put(next);
+            changed = true;
+        }
+        if (changed) {
+            AssemblyMateNetworking.broadcast(level);
+        }
+    }
+
+    private static MateEndpoint invalidateEndpoint(final MateEndpoint endpoint,
+                                                   final UUID instanceId) {
+        if (endpoint != null && endpoint.isPart()
+                && endpoint.part().instanceId().equals(instanceId)) {
+            return MateEndpoint.ofPart(endpoint.part().withValid(false));
+        }
+        return endpoint;
+    }
+
+    /**
+     * 定义几何变化后：在所有维度重算相关零件候选，同 featureId + 同指纹才保持有效；
+     * 否则标红失效等待重选（不按坐标最近静默换目标）。
+     */
+    public static void refreshDefinitionMates(final MinecraftServer server, final UUID partId) {
+        if (server == null || partId == null) {
+            return;
+        }
+        final ServerLevel overworld = server.overworld();
+        if (overworld == null) {
+            return;
+        }
+        final List<MateGeometryMath.Candidate> candidates = candidatesForPart(overworld, partId);
+        for (final ServerLevel level : server.getAllLevels()) {
+            final AssemblyMateData data = AssemblyMateData.get(level);
+            boolean changed = false;
+            for (final AssemblyMate mate : new ArrayList<>(data.all().values())) {
+                if (!mate.referencesPart(partId)) {
+                    continue;
+                }
+                final MateEndpoint a = refreshEndpoint(mate.a(), partId, candidates);
+                final MateEndpoint b = refreshEndpoint(mate.b(), partId, candidates);
+                boolean valid = true;
+                if (a != null && a.isPart() && a.part().partId().equals(partId)) {
+                    valid &= a.part().valid();
+                }
+                if (b != null && b.isPart() && b.part().partId().equals(partId)) {
+                    valid &= b.part().valid();
+                }
+                // 其它零件端点的既有 valid 也要保留。
+                if (a != null && a.isPart() && !a.part().partId().equals(partId)) {
+                    valid &= a.part().valid();
+                }
+                if (b != null && b.isPart() && !b.part().partId().equals(partId)) {
+                    valid &= b.part().valid();
+                }
+                final AssemblyMate next = mate.withEndpoints(a, b, mate.value(), mate.flip())
+                        .withValid(valid);
+                if (!sameMate(mate, next)) {
+                    data.put(next);
+                    changed = true;
+                }
+            }
+            if (changed) {
+                AssemblyMateNetworking.broadcast(level);
+            }
+        }
+    }
+
+    private static MateEndpoint refreshEndpoint(final MateEndpoint endpoint, final UUID partId,
+                                                final List<MateGeometryMath.Candidate> candidates) {
+        if (endpoint == null || !endpoint.isPart()
+                || !endpoint.part().partId().equals(partId)) {
+            return endpoint;
+        }
+        final PartGeomRef ref = endpoint.part();
+        final MateGeometryMath.Candidate match = MateGeometryMath.match(ref.featureId(),
+                ref.geom(), candidates);
+        if (match == null) {
+            return MateEndpoint.ofPart(ref.withValid(false));
+        }
+        return MateEndpoint.ofPart(new PartGeomRef(ref.instanceId(), ref.partId(),
+                ref.featureId(), match.geom(), match.fingerprint(), true));
+    }
+
+    private static boolean sameMate(final AssemblyMate a, final AssemblyMate b) {
+        return a.kind() == b.kind() && a.value() == b.value() && a.flip() == b.flip()
+                && a.enabled() == b.enabled() && a.valid() == b.valid()
+                && a.bodyId().equals(b.bodyId())
+                && a.a().save().equals(b.a().save())
+                && a.b().save().equals(b.b().save());
+    }
+
+    // ============ 校验 ============
+
+    public static List<MateGeometryMath.Candidate> candidatesForPart(final ServerLevel level,
+                                                                     final UUID partId) {
+        if (level == null || partId == null) {
+            return List.of();
+        }
+        final List<Solid> solids = SolidData.get(level).ofPart(partId);
+        if (solids.isEmpty()) {
+            return List.of();
+        }
+        final List<Sketch> sketches = SketchData.get(level).ofPart(partId);
+        final List<Solid.Placed> placed = Solid.placeAll(solids, sketches);
+        return MateGeometryMath.allCandidates(placed);
+    }
+
+    private record Validation(AssemblyMate mate, @Nullable String error) {
+    }
+
+    private static Validation validateEndpoints(final ServerLevel level, final AssemblyMate mate) {
+        final MateEndpoint a = mate.a();
+        final MateEndpoint b = mate.b();
+        if (!a.isPart() && !b.isPart()) {
+            return new Validation(mate, "part.mate.error.need_part");
+        }
+        if (a.isPart() && b.isPart()
+                && a.part().instanceId().equals(b.part().instanceId())) {
+            return new Validation(mate, "part.mate.error.same_instance");
+        }
+        if (!AssemblyMateSolver.compatible(mate.kind(), a.geom().kind(), b.geom().kind())) {
+            return new Validation(mate, "part.mate.error.unsupported");
+        }
+        final Map<UUID, List<MateGeometryMath.Candidate>> cache = new HashMap<>();
+        final MateEndpoint checkedA = validateEndpoint(level, mate.bodyId(), a, cache);
+        final MateEndpoint checkedB = validateEndpoint(level, mate.bodyId(), b, cache);
+        if (checkedA == null || checkedB == null) {
+            return new Validation(mate, "part.mate.error.endpoint");
+        }
+        // 服务端重新识别并规范化几何/指纹，客户端数据不可信。
+        return new Validation(mate.withEndpoints(checkedA, checkedB, mate.value(), mate.flip()),
+                null);
+    }
+
+    @Nullable
+    private static MateEndpoint validateEndpoint(final ServerLevel level, final UUID bodyId,
+                                                  final MateEndpoint endpoint,
+                                                  final Map<UUID, List<MateGeometryMath.Candidate>> cache) {
+        if (endpoint == null) {
+            return null;
+        }
+        if (endpoint.isBody()) {
+            final BodyGeomRef body = endpoint.body();
+            if (body == null || !body.bodyId().equals(bodyId)
+                    || !finite(body.geom())) {
+                return null;
+            }
+            return endpoint;
+        }
+        final PartGeomRef ref = endpoint.part();
+        final PartInstance inst = PartInstanceData.get(level).byId(ref.instanceId());
+        if (inst == null || !inst.bodyId().equals(bodyId)
+                || !inst.partId().equals(ref.partId())
+                || inst.driver() != null || !inst.mateEnabled()) {
+            return null;
+        }
+        final List<MateGeometryMath.Candidate> candidates = cache.computeIfAbsent(ref.partId(),
+                id -> candidatesForPart(level, id));
+        final MateGeometryMath.Candidate match = MateGeometryMath.match(ref.featureId(),
+                ref.geom(), candidates);
+        if (match == null) {
+            return null;
+        }
+        return MateEndpoint.ofPart(new PartGeomRef(ref.instanceId(), ref.partId(),
+                ref.featureId(), match.geom(), match.fingerprint(), true));
+    }
+
+    private static boolean finite(final MateGeom geom) {
+        return geom != null && geom.origin() != null && geom.direction() != null;
+    }
+
+    private static String normalizeName(final String raw) {
+        if (raw == null) {
+            return "";
+        }
+        final String trimmed = raw.trim();
+        return trimmed.length() > 64 ? trimmed.substring(0, 64) : trimmed;
+    }
+
+    private static String conflictDetail(final AssemblyMateSolver.SolveResult result) {
+        final StringBuilder sb = new StringBuilder();
+        for (final AssemblyMateSolver.Conflict conflict : result.conflicts()) {
+            if (conflict.mateId() == null) {
+                continue;
+            }
+            if (sb.length() > 0) {
+                sb.append(", ");
+            }
+            sb.append(conflict.mateId().toString(), 0, 8);
+            sb.append(" r=").append(String.format(java.util.Locale.ROOT, "%.4f",
+                    conflict.residual()));
+        }
+        return sb.toString();
+    }
+
+    private static void feedback(final ServerPlayer player, final String key,
+                                 final boolean error, final String detail) {
+        AssemblyMateNetworking.sendFeedback(player, key, error, detail);
+        if (player != null && error) {
+            final net.minecraft.network.chat.MutableComponent msg =
+                    net.minecraft.network.chat.Component.translatable(key);
+            if (detail != null && !detail.isEmpty()) {
+                msg.append(net.minecraft.network.chat.Component.literal(" · " + detail));
+            }
+            player.displayClientMessage(msg, false);
+        }
+    }
+}

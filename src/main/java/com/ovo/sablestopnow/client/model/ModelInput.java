@@ -57,6 +57,17 @@ public final class ModelInput {
     /** 客户端的拖动目标点（绝对世界坐标，每帧发给服务端）。 */
     private static final Vector3d dragTarget = new Vector3d();
 
+    /** P5：Alt+左键拖动零件实例（与拖动整个结构区分开，保留旧结构拖动）。 */
+    @Nullable
+    private static UUID pendingDragInstance;
+    @Nullable
+    private static UUID draggingInstance;
+    @Nullable
+    private static UUID draggingInstanceBody;
+    @Nullable
+    private static com.ovo.sablestopnow.part.InstanceTransform draggingInstanceStart;
+    private static final Vector3d draggingInstanceOffset = new Vector3d();
+
     private ModelInput() {
     }
 
@@ -86,6 +97,7 @@ public final class ModelInput {
         final long window = mc.getWindow().getWindow();
         tickSketchHotkeys(window);
         com.ovo.sablestopnow.client.part.PartPlacement.tick(mc);
+        com.ovo.sablestopnow.client.part.AssemblyMateUi.tick(mc);
         com.ovo.sablestopnow.client.model.ModelUi.tickFeaturePreview(); // item 5 线框预览
         com.ovo.sablestopnow.client.model.ModelUi.syncFeatureHover();     // item 6 树行悬停高亮
         final double x = mc.mouseHandler.xpos();
@@ -368,20 +380,45 @@ public final class ModelInput {
         final boolean left = GLFW.glfwGetMouseButton(window, BUTTON_LEFT) == GLFW.GLFW_PRESS;
         if (!left || ModelUi.pointerOverPanel()) {
             endModelDrag();
+            endInstanceDrag(mc);
             pendingDragModel = null;
+            pendingDragInstance = null;
             accumulated = 0.0;
             return;
         }
-        if (draggingModel == null) {
-            if (pendingDragModel == null) {
+        if (draggingModel == null && draggingInstance == null) {
+            if (pendingDragInstance != null) {
+                accumulated += Math.abs(dx) + Math.abs(dy);
+                if (accumulated < DRAG_THRESHOLD) {
+                    return;
+                }
+                startInstanceDrag(mc, pendingDragInstance);
+                pendingDragInstance = null;
+                if (draggingInstance == null) {
+                    accumulated = 0.0;
+                    return;
+                }
+            } else if (pendingDragModel != null) {
+                accumulated += Math.abs(dx) + Math.abs(dy);
+                if (accumulated < DRAG_THRESHOLD) {
+                    return;
+                }
+                startModelDrag(pendingDragModel);
+                pendingDragModel = null;
+                if (draggingModel == null) {
+                    accumulated = 0.0;
+                    return;
+                }
+            } else {
                 return;
             }
-            accumulated += Math.abs(dx) + Math.abs(dy);
-            if (accumulated < DRAG_THRESHOLD) {
+        }
+        if (draggingInstance != null) {
+            if (dx == 0.0 && dy == 0.0) {
                 return;
             }
-            startModelDrag(pendingDragModel);
-            pendingDragModel = null;
+            updateInstanceDrag(mc, dx, dy);
+            return;
         }
         if (dx == 0.0 && dy == 0.0) {
             return;
@@ -396,6 +433,96 @@ public final class ModelInput {
                 right.z * dx * scale + up.z * -dy * scale);
         VeilPacketManager.server().sendPacket(new ModelMoveNetworking.ModelMovePayload(
                 draggingModel, dragTarget.x, dragTarget.y, dragTarget.z, false));
+    }
+
+    // ============ P5：零件实例拖动（Alt+左键，受新配合约束投影）============
+
+    private static void startInstanceDrag(final Minecraft mc, final UUID instanceId) {
+        if (mc == null || mc.level == null || instanceId == null) {
+            return;
+        }
+        final var inst = com.ovo.sablestopnow.part.PartClientState.instance(
+                mc.level.dimension().location(), instanceId);
+        if (inst == null || inst.driver() != null || !inst.draggable()) {
+            ModelMode.prompt("part.drag.blocked");
+            return;
+        }
+        if (ModelPick.byId(inst.bodyId()) == null) {
+            return;
+        }
+        draggingInstance = instanceId;
+        draggingInstanceBody = inst.bodyId();
+        draggingInstanceStart = inst.transform();
+        draggingInstanceOffset.zero();
+        ModelMode.selectModel(inst.bodyId());
+        ModelMode.prompt("part.drag.dragging");
+    }
+
+    private static void updateInstanceDrag(final Minecraft mc, final double dx, final double dy) {
+        if (draggingInstance == null || draggingInstanceStart == null) {
+            return;
+        }
+        final Vec3 look = ModelCamera.lookVector();
+        final Vec3 right = new Vec3(-look.z, 0.0, look.x).normalize();
+        final Vec3 up = right.cross(look).normalize();
+        final double scale = DRAG_SCALE * Math.max(2.0, ModelCamera.distance());
+        final double wx = right.x * dx * scale + up.x * -dy * scale;
+        final double wy = right.y * dx * scale + up.y * -dy * scale;
+        final double wz = right.z * dx * scale + up.z * -dy * scale;
+        final SubLevel sub = ModelPick.byId(draggingInstanceBody);
+        if (sub == null) {
+            endInstanceDrag(mc);
+            return;
+        }
+        final var bodyPose = ModelPick.poseOf(sub);
+        if (bodyPose == null) {
+            return;
+        }
+        final Vector3d zero = bodyPose.transformPositionInverse(new Vector3d(0, 0, 0),
+                new Vector3d());
+        final Vector3d moved = bodyPose.transformPositionInverse(new Vector3d(wx, wy, wz),
+                new Vector3d());
+        draggingInstanceOffset.add(moved.sub(zero));
+        sendInstanceDragTarget(mc);
+    }
+
+    private static void sendInstanceDragTarget(final Minecraft mc) {
+        if (draggingInstance == null || draggingInstanceStart == null
+                || mc == null || mc.level == null) {
+            return;
+        }
+        final var start = draggingInstanceStart;
+        final var proposed = new com.ovo.sablestopnow.part.InstanceTransform(
+                start.x() + draggingInstanceOffset.x,
+                start.y() + draggingInstanceOffset.y,
+                start.z() + draggingInstanceOffset.z,
+                start.qx(), start.qy(), start.qz(), start.qw(), start.mirrored());
+        final var dim = mc.level.dimension().location();
+        final var bodyId = draggingInstanceBody;
+        final var list = com.ovo.sablestopnow.part.PartClientState.instancesOfBody(dim, bodyId);
+        final var mates = com.ovo.sablestopnow.part.AssemblyMateClientState.ofBody(dim, bodyId);
+        final var result = com.ovo.sablestopnow.part.AssemblyMateSolver.projectDrag(bodyId,
+                list, mates, draggingInstance, proposed);
+        if (!result.converged()) {
+            ModelMode.prompt("part.drag.conflict");
+            return;
+        }
+        final var projected = result.transforms().getOrDefault(draggingInstance, proposed);
+        final net.minecraft.nbt.CompoundTag data = new net.minecraft.nbt.CompoundTag();
+        data.put("transform", projected.save());
+        com.ovo.sablestopnow.part.PartNetworking.sendInstanceAction("set_transform",
+                draggingInstance, null, "", data);
+    }
+
+    private static void endInstanceDrag(final Minecraft mc) {
+        if (draggingInstance == null) {
+            return;
+        }
+        sendInstanceDragTarget(mc);
+        draggingInstance = null;
+        draggingInstanceBody = null;
+        draggingInstanceStart = null;
+        draggingInstanceOffset.zero();
     }
 
     private static void startModelDrag(final UUID body) {
@@ -444,7 +571,9 @@ public final class ModelInput {
         if (action == GLFW.GLFW_RELEASE) {
             if (button == BUTTON_LEFT) {
                 endModelDrag();
+                endInstanceDrag(mc);
                 pendingDragModel = null;
+                pendingDragInstance = null;
                 accumulated = 0.0;
             }
             return button == BUTTON_LEFT || button == BUTTON_MIDDLE;
@@ -471,8 +600,28 @@ public final class ModelInput {
         final boolean shift = (modifiers & GLFW.GLFW_MOD_SHIFT) != 0;
         switch (button) {
             case BUTTON_LEFT -> {
+                // P5：配合选点优先于普通选择/撤销；左键用于依次选两端。
+                if (com.ovo.sablestopnow.client.part.AssemblyMateUi.active()
+                        || ModelTools.MATE_PICK.equals(ModelMode.tool())) {
+                    if (com.ovo.sablestopnow.client.part.AssemblyMateUi.active()) {
+                        com.ovo.sablestopnow.client.part.AssemblyMateUi.onWorldClick();
+                    }
+                    return true;
+                }
                 if (shift) {
                     ModelMode.undoPick();
+                    return true;
+                }
+                if ((modifiers & GLFW.GLFW_MOD_ALT) != 0
+                        && ModelTools.NONE.equals(ModelMode.tool())) {
+                    final var partHit = BoxPick.nearest(mc);
+                    if (partHit != null && partHit.instanceId() != null) {
+                        pendingDragInstance = partHit.instanceId();
+                        pendingDragModel = null;
+                        accumulated = 0.0;
+                        return true;
+                    }
+                    ModelMode.prompt("part.drag.no_instance");
                     return true;
                 }
                 onLeftPress(mc);
@@ -672,6 +821,11 @@ public final class ModelInput {
                 }
             }
         }
+        if (com.ovo.sablestopnow.client.part.AssemblyMateUi.active()
+                && keyCode == GLFW.GLFW_KEY_ESCAPE) {
+            com.ovo.sablestopnow.client.part.AssemblyMateUi.cancel();
+            return true;
+        }
         // ★ 草图撤销/重做的**事件路径**：轮询仍然保留（两条路互为主备），
         //   但两条路都必须经过 SketchClient.undoOnce/redoOnce 的 100ms 去重，
         //   否则一次按键会撤两步。输入框聚焦时上面已经 return，不会抢文本框的 Ctrl+Z。
@@ -793,6 +947,13 @@ public final class ModelInput {
     private static void onLeftPress(final Minecraft mc) {
         if (com.ovo.sablestopnow.client.part.PartPlacement.active()) {
             com.ovo.sablestopnow.client.part.PartPlacement.confirm();
+            return;
+        }
+        if (com.ovo.sablestopnow.client.part.AssemblyMateUi.active()
+                || ModelTools.MATE_PICK.equals(ModelMode.tool())) {
+            if (com.ovo.sablestopnow.client.part.AssemblyMateUi.active()) {
+                com.ovo.sablestopnow.client.part.AssemblyMateUi.onWorldClick();
+            }
             return;
         }
         com.ovo.sablestopnow.SablestopNow.LOGGER.info(

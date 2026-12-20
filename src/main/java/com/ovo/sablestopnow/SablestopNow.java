@@ -49,6 +49,8 @@ public class SablestopNow {
         com.ovo.sablestopnow.network.SolidNetworking.init();
         // 零件定义/实例全局库基础同步
         com.ovo.sablestopnow.part.PartNetworking.init();
+        // P5：装配体内部新配合（独立通道，旧 MateNetworking 已删除）
+        com.ovo.sablestopnow.part.AssemblyMateNetworking.init();
         // 功能触发点：座位实体 + 右键包（坐下）
         com.ovo.sablestopnow.entity.SeatEntity.register(modEventBus);
         com.ovo.sablestopnow.network.TriggerNetworking.init();

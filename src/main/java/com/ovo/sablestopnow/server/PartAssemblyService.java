@@ -70,6 +70,7 @@ public final class PartAssemblyService {
         if (inst == null) {
             return false;
         }
+        final boolean wasMateEnabled = inst.mateEnabled();
         String name = inst.name();
         if (data.contains("name")) {
             final String requested = data.getString("name").trim();
@@ -92,6 +93,10 @@ public final class PartAssemblyService {
         instances.put(new PartInstance(inst.id(), inst.partId(), inst.bodyId(), inst.instanceNo(),
                 name, inst.transform(), visible, translucent, draggable, mateEnabled,
                 inst.driver(), inst.order()));
+        // 重新启用“参与配合”时按现有活动配合重新求解（关闭时既有配合被抑制但保留）。
+        if (!wasMateEnabled && mateEnabled) {
+            AssemblyMateService.solveAndApply(level, inst.bodyId());
+        }
         // 可见/半透明/名称/可拖动/配合参与都不影响碰撞（§4.6 仅渲染/控制状态）。
         PartNetworking.broadcastInstances(level);
         return true;
@@ -107,9 +112,12 @@ public final class PartAssemblyService {
         if (inst == null || inst.driver() != null || !inst.draggable()) {
             return false;
         }
-        instances.put(inst.withTransform(transform));
-        instances.recomputeDrivenTransforms();
-        SolidCollisionService.markDirty(level, inst.bodyId());
+        // P5：实例拖动走新配合求解器投影（约束方向锁死、自由方向保留）。
+        final AssemblyMateService.SolveApply solved =
+                AssemblyMateService.projectDragAndApply(level, inst, transform);
+        if (solved == null) {
+            return false;
+        }
         PartNetworking.broadcastInstances(level);
         return true;
     }
@@ -150,6 +158,8 @@ public final class PartAssemblyService {
         if (!instances.removeInstanceCascade(instanceId)) {
             return false;
         }
+        // P5：级联删除引用被删实例（以及被级联删除的操作结果）的配合。
+        AssemblyMateService.pruneDangling(level, bodyId);
         SolidCollisionService.markDirty(level, bodyId);
         PartNetworking.broadcastInstances(level);
         return true;
@@ -194,6 +204,8 @@ public final class PartAssemblyService {
                 after.translucent(), after.draggable(), after.mateEnabled(), null, after.order());
         instances.put(updated);
         instances.recomputeDrivenTransforms();
+        // 定义已复制且特征 id 重映射，旧配合引用严格判定失效，等待重选端点。
+        AssemblyMateService.invalidateMatesForInstance(level, instanceId);
         SolidCollisionService.markDirty(level, updated.bodyId());
         PartNetworking.broadcastInstances(level);
         return true;
@@ -278,6 +290,7 @@ public final class PartAssemblyService {
             return false;
         }
         data.removeOperationCascade(opId);
+        AssemblyMateService.pruneDangling(level, op.bodyId());
         SolidCollisionService.markDirty(level, op.bodyId());
         PartNetworking.broadcastInstances(level);
         return true;

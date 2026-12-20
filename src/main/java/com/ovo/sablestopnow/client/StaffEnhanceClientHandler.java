@@ -144,8 +144,6 @@ public final class StaffEnhanceClientHandler {
     private static int newIndexNormal;
     private static int newIndexMulti;
     private static int newIndexDrag;
-    /** 配合模式自己的功能下标（与其它模式互不干扰）。 */
-    private static int newIndexMate;
     /** 「归中」功能：按住左键期间为 true（对应原来的长按 C）。 */
     private static boolean centerHold;
     /** 「视角锁定」功能：按住左键期间为 true（对应原来的长按 C）。 */
@@ -402,10 +400,6 @@ public final class StaffEnhanceClientHandler {
 
     /** 由运行时状态推导当前模式。 */
     public static StaffControl.Mode newControlMode() {
-        // 配合模式优先级最高：它同样是一等模式，与普通/多选/拖拽同级
-        if (com.ovo.sablestopnow.client.MateClientState.inMode()) {
-            return StaffControl.Mode.MATE;
-        }
         if (groupDrag != null) {
             return StaffControl.Mode.DRAG;
         }
@@ -424,7 +418,6 @@ public final class StaffEnhanceClientHandler {
             case NORMAL -> newIndexNormal;
             case MULTI -> newIndexMulti;
             case DRAG -> newIndexDrag;
-            case MATE -> newIndexMate;
         };
         return Math.max(0, Math.min(list.size() - 1, raw));
     }
@@ -444,7 +437,6 @@ public final class StaffEnhanceClientHandler {
             case NORMAL -> newIndexNormal = index;
             case MULTI -> newIndexMulti = index;
             case DRAG -> newIndexDrag = index;
-            case MATE -> newIndexMate = index;
         }
     }
 

@@ -22,6 +22,20 @@ public class Tabs extends Widget {
         public Component label;
         @Nullable
         public ResourceLocation icon;
+        /** 横向 3D 动图 sprite sheet（未选中 tab / 悬停播放)。 */
+        @Nullable
+        public ResourceLocation iconSheet;
+        /** 当前 tab（米白底）使用的深色线稿 sheet；为空时退回 iconSheet。 */
+        @Nullable
+        public ResourceLocation iconSheetActive;
+        public int sheetFrameW = 36;
+        public int sheetFrameH = 36;
+        public int sheetFrameCount = 24;
+        public double iconFps = 10.0;
+        /** 绘制尺寸（逻辑像素）。36px 帧按 GUI scale=2 画成 18 逻辑像素 = 36 屏幕像素，1px 线条即 1 屏幕像素。 */
+        public int iconSize = 18;
+        private double iconClock;
+        private boolean iconHovered;
         public boolean enabled = true;
         /** 窄屏时的短标签（见 {@link Layouts#hboxFit(int, int)}、{@link #setCompact(boolean)}）。 */
         @Nullable
@@ -41,6 +55,23 @@ public class Tabs extends Widget {
 
         public Tab icon(@Nullable final ResourceLocation texture) {
             this.icon = texture;
+            return this;
+        }
+
+        /** 3D 动图 sheet（inactive）及对应深色 active 版本。 */
+        public Tab iconSheet(@Nullable final ResourceLocation inactive,
+                             @Nullable final ResourceLocation active,
+                             final int frameSize, final int frames, final double fps,
+                             final int drawSize) {
+            this.iconSheet = inactive;
+            this.iconSheetActive = active;
+            this.sheetFrameW = Math.max(1, frameSize);
+            this.sheetFrameH = Math.max(1, frameSize);
+            this.sheetFrameCount = Math.max(0, frames);
+            if (fps > 0.0) {
+                this.iconFps = fps;
+            }
+            this.iconSize = Math.max(1, drawSize);
             return this;
         }
 
@@ -118,7 +149,26 @@ public class Tabs extends Widget {
     }
 
     private int tabW(final UiContext ctx, final Tab tab) {
-        return ctx.textW(labelOf(tab)) + padX * 2 + (tab.icon != null ? 11 : 0);
+        final int iconW = iconWidth(tab);
+        return ctx.textW(labelOf(tab)) + padX * 2 + (iconW > 0 ? iconW + 3 : 0);
+    }
+
+    private static int iconWidth(final Tab tab) {
+        if (tab.iconSheet != null && tab.sheetFrameCount > 0) {
+            return Math.max(1, tab.iconSize);
+        }
+        return tab.icon != null ? 8 : 0;
+    }
+
+    /** 与 Button 一致的乒乓循环：sheet 只存正放帧，播放到底再倒放。 */
+    private static int iconFrameIndex(final Tab tab) {
+        final int count = tab.sheetFrameCount;
+        if (count <= 1) {
+            return 0;
+        }
+        final int total = count * 2 - 2;
+        final int step = (int) Math.floor(Math.max(0.0, tab.iconClock) * tab.iconFps) % total;
+        return step < count ? step : total - step;
     }
 
     private String labelOf(final Tab tab) {
@@ -147,8 +197,18 @@ public class Tabs extends Widget {
                     indicatorW.to(tw);
                 }
             }
-            if (ctx.isHovered(this) && ctx.mouseX >= cursor && ctx.mouseX < cursor + tw
-                    && tab.enabled && !tab.id.equals(selected())) {
+            final boolean overTab = ctx.isHovered(this) && ctx.mouseX >= cursor
+                    && ctx.mouseX < cursor + tw;
+            if (overTab && tab.enabled) {
+                tab.iconHovered = true;
+                if (ctx.animations && tab.iconSheet != null) {
+                    tab.iconClock += Math.max(0.0, dt);
+                }
+            } else {
+                tab.iconHovered = false;
+                tab.iconClock = 0.0;
+            }
+            if (overTab && tab.enabled && !tab.id.equals(selected())) {
                 hoverAt = i;
                 hoverPos = cursor;
                 hoverWidth = tw;
@@ -223,7 +283,20 @@ public class Tabs extends Widget {
             }
 
             int tx = cursor + padX;
-            if (tab.icon != null) {
+            final int iconW = iconWidth(tab);
+            if (tab.iconSheet != null && tab.sheetFrameCount > 0) {
+                final ResourceLocation sheet = active && tab.iconSheetActive != null
+                        ? tab.iconSheetActive : tab.iconSheet;
+                final int idx = tab.iconHovered && ctx.animations
+                        ? iconFrameIndex(tab) : tab.sheetFrameCount - 1;
+                UiDraw.crisp(sheet);
+                UiDraw.iconFrame(g, sheet, tx, bodyY + (bodyH - iconW) / 2, iconW,
+                        (float) (idx * tab.sheetFrameW), 0.0f,
+                        tab.sheetFrameW, tab.sheetFrameH,
+                        tab.sheetFrameW * tab.sheetFrameCount, tab.sheetFrameH,
+                        0xFFFFFFFF);
+                tx += iconW + 3;
+            } else if (tab.icon != null) {
                 UiDraw.icon(g, tab.icon, tx, bodyY + (bodyH - 8) / 2, 8, 0xFFFFFFFF);
                 tx += 11;
             }

@@ -3,7 +3,7 @@
 #
 # Checks, in order:
 #   1. full-source type check + geometry harness + GUI self-check harness
-#      (delegates to run-mate-check-nogradle.ps1)
+#      (delegates to run-typecheck.ps1; old mate geometry harness removed in P5)
 #   2. mixin config vs mixin sources (a mismatch here means the game will not start)
 #   3. lang keys referenced from Java vs keys defined in zh_cn.json (a miss shows a raw key in game)
 #   4. raw GuiGraphics drawing outside the GUI library (violates "UI must go through the library")
@@ -156,10 +156,10 @@ if ($skipParam) {
 
 if ((Want 'types') -and -not $skipTypes) {
     Set-Step 'type check'
-Write-Host '=== 1/5 mate geometry + type check + GUI/outline self-checks ==='
-& powershell -NoProfile -ExecutionPolicy Bypass -File (Join-Path $PSScriptRoot 'run-mate-check-nogradle.ps1') 2>&1 |
-    Select-String -Pattern 'FULL_TYPECHECK|checks,|HARNESS_EXIT|GUI_LINT|OUTLINE_CHECK' | ForEach-Object { Write-Host ('  ' + $_.Line) }
-if ($LASTEXITCODE -ne 0) { $failed.Add('mate check / type check reported a non-zero exit') }
+Write-Host '=== 1/5 full-source type check + GUI/outline self-checks ==='
+& powershell -NoProfile -ExecutionPolicy Bypass -File (Join-Path $PSScriptRoot 'run-typecheck.ps1') 2>&1 |
+    Select-String -Pattern 'FULL_TYPECHECK|GUI_LINT|OUTLINE_CHECK' | ForEach-Object { Write-Host ('  ' + $_.Line) }
+if ($LASTEXITCODE -ne 0) { $failed.Add('type check / GUI self-check reported a non-zero exit') }
 }
 
 Set-Step 'mixins'
@@ -524,6 +524,16 @@ if (Want 'part') {
             ($partDir + '\PartOperation.java'),
             ($partDir + '\PartOperationMath.java'),
             ($partDir + '\PartPlacementMath.java'),
+            ($partDir + '\MateGeomKind.java'),
+            ($partDir + '\MateGeom.java'),
+            ($partDir + '\PartGeomRef.java'),
+            ($partDir + '\BodyGeomRef.java'),
+            ($partDir + '\MateEndpoint.java'),
+            ($partDir + '\AssemblyMateKind.java'),
+            ($partDir + '\AssemblyMate.java'),
+            ($partDir + '\MateGeometryMath.java'),
+            ($partDir + '\AssemblyMateSolver.java'),
+            ($srcRoot + '\com\ovo\sablestopnow\server\AssemblyMateData.java'),
             ($partDir + '\PartNbtCopy.java'),
             ($partDir + '\PartInstanceData.java'),
             ($partDir + '\PartValidation.java'),

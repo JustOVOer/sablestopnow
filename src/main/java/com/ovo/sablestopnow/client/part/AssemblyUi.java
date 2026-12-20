@@ -163,6 +163,11 @@ public final class AssemblyUi {
                 SELECTED_SOURCES.size())).color(0xFFB9C0EE));
         body.add(new Separator());
 
+        // ---- P5：新装配配合（类型 / 参数 / 两端 / 应用 / 顶层列表）----
+        AssemblyMateUi.buildLeft(body, bodyId);
+
+        body.add(new Separator());
+
         // ---- 实例列表 / 多选源 ----
         body.add(new Label(Component.translatable("part.assembly.instances"))
                 .color(0xFF8FA0D8));
@@ -586,7 +591,8 @@ public final class AssemblyUi {
         sb.append(ModelMode.selectedModel()).append('|').append(lastStatus)
                 .append('|').append(lastStatusError).append('|').append(editingOperationId)
                 .append('|').append(inspectedInstance).append('|').append(propNameFor)
-                .append('|').append(mirrorAxis);
+                .append('|').append(mirrorAxis)
+                .append('#').append(AssemblyMateUi.signature());
         for (final UUID id : SELECTED_SOURCES) {
             sb.append('|').append(id);
         }

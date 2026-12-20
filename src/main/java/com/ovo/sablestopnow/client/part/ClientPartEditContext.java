@@ -26,6 +26,8 @@ public final class ClientPartEditContext {
 
     /** 进入零件空间前的上下文（退出后恢复，§5.4）。 */
     private static EditContext previousBeforeSpace;
+    /** 进入零件空间前的相机视角（退出时恢复，否则世界画面停在原点附近看不见结构）。 */
+    private static ModelCamera.View previousBeforeSpaceView;
 
     /** 服务端在新建零件/实例后回的聚焦请求；定义/实例同步还没到时先挂起。 */
     private static EditContext pending;
@@ -72,6 +74,7 @@ public final class ClientPartEditContext {
     public static void reset() {
         pending = null;
         previousBeforeSpace = null;
+        previousBeforeSpaceView = null;
         current = EditContext.normal();
     }
 
@@ -108,6 +111,7 @@ public final class ClientPartEditContext {
         }
         if (current.kind() != EditContext.Kind.PART_SPACE) {
             previousBeforeSpace = current;
+            previousBeforeSpaceView = ModelCamera.captureView();
         }
         current = EditContext.partSpace(definitionId);
         pending = null;
@@ -139,12 +143,21 @@ public final class ClientPartEditContext {
     public static void leavePartSpace() {
         if (current.kind() == EditContext.Kind.PART_SPACE) {
             final EditContext restore = previousBeforeSpace;
+            final ModelCamera.View restoreView = previousBeforeSpaceView;
             previousBeforeSpace = null;
+            previousBeforeSpaceView = null;
             current = restore == null ? EditContext.normal() : restore;
             if (current.activeBody() != null) {
                 ModelMode.selectModel(current.activeBody());
             }
+            // 恢复进入零件空间前的相机视角；没有快照时至少聚焦回选中的结构。
+            if (restoreView != null) {
+                ModelCamera.restoreView(restoreView);
+            } else if (ModelMode.selectedModel() != null) {
+                ModelCamera.focus(ModelMode.selectedModel());
+            }
             ModelUi.refreshTreeNow();
+            ModelUi.forceRefreshTop();
             ModelUi.forceRefreshLeft();
         }
     }

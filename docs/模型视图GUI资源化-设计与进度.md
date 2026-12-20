@@ -91,10 +91,21 @@
 | 项 | 要求/实现 |
 |---|---|
 | 零件/装配体功能键统一动图 | 上边栏零件 tab（新建零件/零件库/收藏夹/放置/退出编辑）与装配体 tab（配合/放置/实例/克隆/阵列/镜像）改用 `ModelUi.animatedFunctionButton`：与模型 tab 特征键同款 36×44 竖向键、18 逻辑像素图标、36×36×24 帧、悬停播放、`< >` 翻页。 |
-| 新动图资源 | `tools/gen_function_icons.py` 生成 `textures/gui/function/*.png` 共 7 张 3D 线稿 sheet（part_new/part_library/part_favorites/part_place/part_exit/mate/instance_props）；克隆/阵列/镜像复用 feature 目录已有 24 帧 sheet。 |
+| 新动图资源 | `tools/gen_function_icons.py` 生成 `textures/gui/function/*.png` 共 6 张 3D 线稿 sheet（part_new/part_library/part_favorites/part_exit/mate/instance_props）；放置入口已按第二轮反馈移回零件库，不再占用上边栏；克隆/阵列/镜像复用 feature 目录已有 24 帧 sheet。 |
 | 独立功能入口 | 点击 tab 只切页并显示“请点击上方功能入口”；`PartUi.Function` / `AssemblyUi.Function` 保存当前功能，按键点击后才由左栏构建对应面板；库/收藏夹/新建/配合/实例/克隆/阵列/镜像拆分独立；`ModelUi.forceRefreshTop` 刷新选中态；右键/树入口显式设置功能。 |
 | 树首子项刷新 | `TreeView.RowWidget.rebind` 同步缩进与 `chevron.visible`；`ModelUi` 记录 `TREE_WAS_LEAF`，叶节点第一次出现子项自动展开，修复创建首个特征后无展开键/需重进问题。 |
 | 验证 | `gradlew build --offline` 成功；`verify-all` PASS（lang 1223/1223 未定义 0）；零件空间天空/原点轴/悬停高亮详见零件系统文档 §0.0 实机反馈修复节；待用户复测。 |
+
+### 0.3.3 实机反馈第二轮修复（2026-12-20，用户 #1/#2/#3/#5）
+
+| 项 | 要求/实现 |
+|---|---|
+| 上边栏按键命中区 | `PartUi` / `AssemblyUi` 的工具行容器 `prefH` 设为 44（按钮实际高度）；修复旧值 15 导致 `Container.hitTest` 只覆盖顶部图标区、文字区点击落到后面 Panel 的问题。 |
+| 文字泛蓝/状态泄漏 | `LevelRendererPartSpaceMixin` 天空改用 `GameRenderer::getPositionShader`，天空后重置 `shaderColor`；finally 补做原版 `renderLevel` 结尾清理（depthMask(true)、disableBlend、defaultBlendFunc、FogRenderer.setupNoFog、shaderColor 白）。 |
+| 退出世界恢复 | `ModelCamera.View` 快照（target/distance/yaw/pitch/roll）进入零件空间前保存、退出恢复；`ClientPartEditContext.leavePartSpace` 恢复视角并刷新顶栏/左栏/树。 |
+| 放置入口归位 | 移除零件/装配体上边栏“放置”键及 `function/part_place.png`（function 动图 6 张，生成器同步）；放置保留在零件库/右键。 |
+| 放置预览与坐标 | `PartPlacement.pickSurface` 改用 `ModelPick.BoxHit.baseHit()` 的体局部坐标（不再二次逆变换）；`PartPlacement.signature()` 去掉悬停/阻塞/状态瞬态字段，法线变化不再触发左栏重建动画；预览与落盘实例位置一致、可见可选。 |
+| 验证 | `gradlew build --offline` 成功、`verify-all` PASS；详见零件系统文档 §0.0 第二轮修复节；待用户复测。 |
 
 
 ### 0.4 第二轮配色补充

@@ -350,13 +350,17 @@ public final class PartPlacement {
             final SubLevel sub = box.body();
             final UUID bodyId = sub.getUniqueId();
             if (targetBodyId == null || targetBodyId.equals(bodyId)) {
-                final Pose3dc pose = ModelPick.poseOf(sub);
-                final Vector3d world = new Vector3d(box.baseHit().x, box.baseHit().y,
+                // ⚠ box.baseHit() 已经是**体 plot 局部坐标**（ModelPick 的约定）：
+                // 以前把它当世界坐标再逆变换一次，导致预览/落下的实例跑到几千万格外，
+                // 画面里看不到、也选不到，只有右树里有记录（用户实测反馈 #6）。
+                final Vector3d p = new Vector3d(box.baseHit().x, box.baseHit().y,
                         box.baseHit().z);
-                final Vector3d p = pose.transformPositionInverse(world, new Vector3d());
                 final Vector3d n = new Vector3d(box.baseFace().getStepX(),
                         box.baseFace().getStepY(), box.baseFace().getStepZ());
-                final double dist = world.distanceSquared(new Vector3d(from.x, from.y, from.z));
+                final Vector3d worldHit = ModelPick.poseOf(sub).transformPosition(p,
+                        new Vector3d());
+                final double dist = worldHit.distanceSquared(
+                        new Vector3d(from.x, from.y, from.z));
                 if (dist < bestDist + 1.0e-12) {
                     best = new SurfaceHit(bodyId, p, n.normalize(), box.baseBlock());
                 }
@@ -466,9 +470,14 @@ public final class PartPlacement {
         return new double[] {minX, minY, minZ, maxX, maxY, maxZ};
     }
 
-    /** 左栏重建签名（只放稳定状态，不把每帧坐标塞进去，避免边移动鼠标边重建面板）。 */
+    /**
+     * 左栏重建签名：只含放置会话本身，**不含**悬停结构/法线/阻塞/状态。
+     *
+     * <p>放置预览的法线、外移量和状态已有动态标签 supplier 实时读取；
+     * 以前把 hoverBodyId/blocked/statusKey 放进来，鼠标扫过不同面时签名每帧变化，
+     * 左栏反复重建并触发滑入动画（用户反馈 #6）。
+     */
     public static String signature() {
-        return active + "|" + definitionId + "|" + targetBodyId + "|" + hoverBodyId
-                + "|" + blocked + "|" + statusKey;
+        return active + "|" + definitionId + "|" + targetBodyId;
     }
 }

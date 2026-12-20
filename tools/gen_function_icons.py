@@ -182,7 +182,6 @@ SCENES = {
     "part_new": (scene_part_new, 0.48, 0.35, 0.55),
     "part_library": (scene_part_library, 0.52, 0.28, 0.45),
     "part_favorites": (scene_part_favorites, 0.42, 0.50, 0.60),
-    "part_place": (scene_part_place, 0.58, 0.30, 0.40),
     "part_exit": (scene_part_exit, 0.46, 0.25, 0.35),
     "mate": (scene_mate, 0.54, 0.25, 0.45),
     "instance_props": (scene_instance_props, 0.48, 0.25, 0.50),

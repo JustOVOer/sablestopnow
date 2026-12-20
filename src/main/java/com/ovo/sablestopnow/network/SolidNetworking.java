@@ -107,8 +107,15 @@ public final class SolidNetworking {
             }
             data.put(solid);
             // P5：定义几何变化后严格重匹配新装配配合引用（不一致则失效标红）。
-            com.ovo.sablestopnow.server.AssemblyMateService.refreshDefinitionMates(
-                    level.getServer(), solid.body());
+            // 配合刷新失败绝不能阻断特征保存/广播（否则一次失败会让后续保存全部失败）。
+            try {
+                com.ovo.sablestopnow.server.AssemblyMateService.refreshDefinitionMates(
+                        level.getServer(), solid.body());
+            } catch (final RuntimeException mateError) {
+                com.ovo.sablestopnow.SablestopNow.LOGGER.warn(
+                        "[solid] refreshDefinitionMates failed for {} (feature still saved)",
+                        solid.body().toString().substring(0, 8), mateError);
+            }
             com.ovo.sablestopnow.part.PartCompat.ensureOwner(level, solid.body());
             com.ovo.sablestopnow.part.PartNetworking.broadcastDefinitions(level);
             com.ovo.sablestopnow.part.PartNetworking.broadcastInstances(level);

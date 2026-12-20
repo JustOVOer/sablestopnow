@@ -170,25 +170,6 @@ public final class AssemblyUi {
         pager.addItem(ModelUi.animatedFunctionButton("part.assembly.fn.mates", "function/mate.png",
                 () -> selectFunction(Function.MATES), "part.mate.filter_hint",
                 function == Function.MATES));
-        pager.addItem(ModelUi.animatedFunctionButton("part.assembly.fn.place", "function/part_place.png",
-                () -> {
-                    if (PartPlacement.active()) {
-                        PartPlacement.cancel();
-                        ModelUi.forceRefreshTop();
-                        ModelUi.forceRefreshLeft();
-                        return;
-                    }
-                    final UUID def = PartUi.selectedDefinition();
-                    if (def == null) {
-                        setStatus("part.assembly.place_no_definition", true);
-                        ModelUi.forceRefreshLeft();
-                        return;
-                    }
-                    PartPlacement.start(def, null);
-                    setStatus("part.placement.started", false);
-                    ModelUi.forceRefreshTop();
-                    ModelUi.forceRefreshLeft();
-                }, "part.assembly.fn.place.hint", PartPlacement.active()));
         pager.addItem(ModelUi.animatedFunctionButton("part.assembly.fn.instances", "function/instance_props.png",
                 () -> selectFunction(Function.INSTANCES), "part.assembly.fn.instances.hint",
                 function == Function.INSTANCES));
@@ -202,6 +183,8 @@ public final class AssemblyUi {
                 () -> selectFunction(Function.MIRROR), "part.assembly.fn.mirror.hint",
                 function == Function.MIRROR));
         row.add(pager);
+        // 容器高度必须覆盖 44px 按钮，否则父容器命中只在上 15px（只有图标区可点）。
+        row.prefH = 44;
     }
 
     public static void buildLeft(final Container body) {

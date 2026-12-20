@@ -439,6 +439,32 @@ public final class ModelCamera {
     /** roll 诊断日志的去重值 ✓ */
     private static float lastRollLog;
 
+    /** 相机视角快照：进入零件编辑空间前保存，退出时原样恢复，避免还停在零件空间原点。 */
+    public record View(Vector3d target, double distance, float yaw, float pitch, float roll) {
+    }
+
+    public static View captureView() {
+        return new View(new Vector3d(target), distance, yaw, pitch, roll);
+    }
+
+    public static void restoreView(@Nullable final View view) {
+        if (view == null) {
+            return;
+        }
+        target.set(view.target());
+        targetGoal.set(view.target());
+        distance = view.distance();
+        distanceGoal = view.distance();
+        yaw = view.yaw();
+        yawGoal = view.yaw();
+        pitch = view.pitch();
+        pitchGoal = view.pitch();
+        roll = view.roll();
+        rollGoal = view.roll();
+        alignAnimating = false;
+        initialized = true;
+    }
+
     /** 忘记当前状态：退出模型模式/断线时调用，下次进入重新按玩家视角摆位。 */
     public static void forget() {
         initialized = false;

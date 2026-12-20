@@ -132,24 +132,6 @@ public final class PartUi {
         pager.addItem(ModelUi.animatedFunctionButton("part.top.favorites", "function/part_favorites.png",
                 () -> selectFunction(Function.FAVORITES), "part.favorites.hint",
                 function == Function.FAVORITES));
-        pager.addItem(ModelUi.animatedFunctionButton("part.top.place", "function/part_place.png",
-                () -> {
-                    if (PartPlacement.active()) {
-                        PartPlacement.cancel();
-                        ModelUi.forceRefreshTop();
-                        return;
-                    }
-                    if (selectedDefinition == null) {
-                        selectFunction(Function.LIBRARY);
-                        setStatus("part.placement.select_definition", true);
-                        ModelUi.forceRefreshLeft();
-                        return;
-                    }
-                    PartPlacement.start(selectedDefinition, null);
-                    setStatus("part.placement.started", false);
-                    ModelUi.forceRefreshTop();
-                    ModelUi.forceRefreshLeft();
-                }, "part.placement.button_hint", PartPlacement.active()));
         if (ClientPartEditContext.current().kind() != EditContext.Kind.NORMAL_WORLD) {
             pager.addItem(ModelUi.animatedFunctionButton("part.top.exit", "function/part_exit.png",
                     () -> {
@@ -158,6 +140,9 @@ public final class PartUi {
                     }, "part.exit.hint", false));
         }
         row.add(pager);
+        // 容器自身高度必须覆盖 44px 按钮；否则 hboxWrap 只量 15px，
+        // 父容器 hitTest 只在上 15px 生效 ⇒ 点击图标下方文字区域无反应。
+        row.prefH = 44;
     }
 
     public static void exitEditingContext() {
@@ -407,7 +392,8 @@ public final class PartUi {
         }
         // 快捷放置：与右键“创建实例”共用放置预览（§5.6 / §10.1 #18）。
         body.add(new Button(Component.translatable("part.library.create_instance"), () -> {
-            PartPlacement.start(id, null);
+            // 按钮语义是“在选中结构上放置”；有选中结构时限制目标，没有时允许任意结构表面。
+            PartPlacement.start(id, ModelMode.selectedModel());
             setStatus("part.placement.started", false);
             ModelUi.forceRefreshLeft();
         }).width(Widget.FILL));

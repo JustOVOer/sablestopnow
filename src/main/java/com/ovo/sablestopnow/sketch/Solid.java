@@ -1960,7 +1960,7 @@ public record Solid(UUID id, UUID body, UUID sketchId, int index, Solid.Shape sh
             // ⚠ 平面法线要带上：SolidMesh.faceKind 靠它判断"这个面是盖子还是侧面"。
             final Vector3d normal = sketch == null ? null : sketch.plane().normal();
             final List<double[]> rawBoxes = solid.boxes(sketch);
-            final List<CutFeat> feats = cutters.get(solid.body());
+            final List<CutFeat> feats = cutters.getOrDefault(solid.body(), List.of());
             trace("[csg] target idx=" + solid.index()
                     + " shape=" + solid.shape().getClass().getSimpleName()
                     + " sketch=" + shortId(solid.sketchId())

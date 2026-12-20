@@ -65,11 +65,14 @@ public abstract class LevelRendererPartSpaceMixin {
                         || mc.gui.getBossOverlay().shouldCreateWorldFog();
                 FogRenderer.setupFog(camera, FogRenderer.FogMode.FOG_SKY, renderDistance,
                         foggy, partialTick);
-                RenderSystem.setShader(GameRenderer::getPositionTexShader);
+                // 与原版 renderLevel 一致：天空 shader 是 POSITION，不是 POSITION_TEX。
+                RenderSystem.setShader(GameRenderer::getPositionShader);
                 ((LevelRenderer) (Object) this).renderSky(
                         frustumMatrix, projectionMatrix, partialTick, camera, foggy,
                         () -> FogRenderer.setupFog(camera, FogRenderer.FogMode.FOG_SKY,
                                 renderDistance, foggy, partialTick));
+                // 清掉天空渲染可能留下的着色器颜色，避免把后续文字染成天蓝色。
+                RenderSystem.setShaderColor(1.0f, 1.0f, 1.0f, 1.0f);
             }
             final PoseStack poseStack = new PoseStack();
             final RenderLevelStageEvent synthetic = new RenderLevelStageEvent(
@@ -80,6 +83,13 @@ public abstract class LevelRendererPartSpaceMixin {
         } finally {
             RenderSystem.getModelViewStack().popMatrix();
             RenderSystem.applyModelViewMatrix();
+            // 对应原版 renderLevel 结尾的清理：取消世界通道时这些不会替我们执行。
+            // 不清理会让雾/混合/着色器颜色泄漏到 HUD 文字和退出后的世界渲染。
+            RenderSystem.depthMask(true);
+            RenderSystem.disableBlend();
+            RenderSystem.defaultBlendFunc();
+            FogRenderer.setupNoFog();
+            RenderSystem.setShaderColor(1.0f, 1.0f, 1.0f, 1.0f);
         }
         ci.cancel();
     }

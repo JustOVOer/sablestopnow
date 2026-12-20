@@ -272,6 +272,22 @@ public final class AssemblyMateService {
         if (overworld == null) {
             return;
         }
+        // 没有任何配合引用这个定义时无需重算几何候选（避免每次保存特征都跑一遍 CSG/特征图）。
+        boolean relevant = false;
+        for (final ServerLevel level : server.getAllLevels()) {
+            for (final AssemblyMate mate : AssemblyMateData.get(level).all().values()) {
+                if (mate.referencesPart(partId)) {
+                    relevant = true;
+                    break;
+                }
+            }
+            if (relevant) {
+                break;
+            }
+        }
+        if (!relevant) {
+            return;
+        }
         final List<MateGeometryMath.Candidate> candidates = candidatesForPart(overworld, partId);
         for (final ServerLevel level : server.getAllLevels()) {
             final AssemblyMateData data = AssemblyMateData.get(level);

@@ -7,6 +7,7 @@ import org.joml.Vector3d;
 
 import java.util.ArrayList;
 import java.util.Collection;
+import java.util.HashMap;
 import java.util.LinkedHashMap;
 import java.util.LinkedHashSet;
 import java.util.List;
@@ -231,10 +232,11 @@ public final class AssemblyMateSolver {
         if (active.isEmpty()) {
             return new SolveResult(original, true, List.of(), 0);
         }
-        // 对每个 part-part 配合选择“活动端”：若 original movable 已经被其它配合固定到结构上，
-        // 而另一侧仍自由，则改为移动另一侧。否则用户先点自由零件、再点已配合零件时，
-        // 求解会试图搬动已受约束的零件并报冲突（“已有配合的零件后再配什么都失败”）。
-        final List<OrientedMate> oriented = new ArrayList<>();
+        // 对每个 part-part 配合选择“活动端”：优先移动约束更少的一侧。约束分数由
+        // 与实例相连的其它配合数量构成，已连到机身的实例再给高权重。这样已有相切/
+        // 机身配合的零件也能被移动（只要它比另一侧自由度更多），而完全被锁死的一侧
+        // 不会被硬拉导致冲突。
+        final List<OrientedMate> base = new ArrayList<>();
         for (final AssemblyMate mate : active) {
             final Pair pair = normalizedPair(mate);
             if (pair == null) {
@@ -242,15 +244,58 @@ public final class AssemblyMateSolver {
             }
             boolean swap = false;
             if (pair.anchor.isPart() && pair.movable.isPart()) {
-                final Set<UUID> grounded = groundedParts(active, mate.id());
-                final UUID aId = pair.anchor.part().instanceId();
-                final UUID bId = pair.movable.part().instanceId();
-                swap = grounded.contains(bId) && !grounded.contains(aId);
+                final Map<UUID, Integer> scores = constraintScores(active, mate.id());
+                final int scoreA = scores.getOrDefault(pair.anchor.part().instanceId(), 0);
+                final int scoreB = scores.getOrDefault(pair.movable.part().instanceId(), 0);
+                swap = scoreB > scoreA;
             }
-            oriented.add(swap
+            base.add(swap
                     ? new OrientedMate(mate, pair.movable, pair.anchor, true)
                     : new OrientedMate(mate, pair.anchor, pair.movable, false));
         }
+        SolveResult first = solveOriented(byId, active, base, original);
+        if (first.converged()) {
+            return first;
+        }
+        // 双方约束分数相同而启发式选错时，逐个翻转 part-part 配合的活动端再试。
+        for (int i = 0; i < base.size(); i++) {
+            final OrientedMate om = base.get(i);
+            if (!om.mate().a().isPart() || !om.mate().b().isPart()) {
+                continue;
+            }
+            final List<OrientedMate> alt = new ArrayList<>(base);
+            alt.set(i, new OrientedMate(om.mate(), om.movable(), om.anchor(), !om.swapped()));
+            final SolveResult retry = solveOriented(byId, active, alt, original);
+            if (retry.converged()) {
+                return retry;
+            }
+        }
+        // 最后再试一次：把所有 part-part 配合的活动端整体反向。
+        final List<OrientedMate> allFlipped = new ArrayList<>(base.size());
+        boolean anyPair = false;
+        for (final OrientedMate om : base) {
+            if (om.mate().a().isPart() && om.mate().b().isPart()) {
+                anyPair = true;
+                allFlipped.add(new OrientedMate(om.mate(), om.movable(), om.anchor(),
+                        !om.swapped()));
+            } else {
+                allFlipped.add(om);
+            }
+        }
+        if (anyPair) {
+            final SolveResult retry = solveOriented(byId, active, allFlipped, original);
+            if (retry.converged()) {
+                return retry;
+            }
+        }
+        return first;
+    }
+
+    /** 按指定活动端方向执行迭代投影求解。 */
+    private static SolveResult solveOriented(final Map<UUID, PartInstance> byId,
+                                              final List<AssemblyMate> active,
+                                              final List<OrientedMate> oriented,
+                                              final Map<UUID, InstanceTransform> original) {
         final Map<UUID, InstanceTransform> current = new LinkedHashMap<>(original);
         boolean converged = false;
         int iterations = 0;
@@ -330,6 +375,27 @@ public final class AssemblyMateSolver {
             }
         }
         return new SolveResult(current, true, List.of(), iterations);
+    }
+
+    /** 某实例在其它配合里的“约束分数”（相连配合数 + 已接地权重 50）。 */
+    private static Map<UUID, Integer> constraintScores(final List<AssemblyMate> active,
+                                                       final UUID excludedMateId) {
+        final Map<UUID, Integer> scores = new HashMap<>();
+        for (final AssemblyMate mate : active) {
+            if (excludedMateId != null && excludedMateId.equals(mate.id())) {
+                continue;
+            }
+            if (mate.a().isPart()) {
+                scores.merge(mate.a().part().instanceId(), 1, Integer::sum);
+            }
+            if (mate.b().isPart()) {
+                scores.merge(mate.b().part().instanceId(), 1, Integer::sum);
+            }
+        }
+        for (final UUID id : groundedParts(active, excludedMateId)) {
+            scores.merge(id, 50, Integer::sum);
+        }
+        return scores;
     }
 
     /** 单条配合的残差（距离单位 + 角度/方向无量纲误差合并；用于诊断/测试）。 */

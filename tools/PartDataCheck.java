@@ -1374,6 +1374,49 @@ public final class PartDataCheck {
         near(res.transforms().get(distFree.id()).z(), -1.0, 1e-4,
                 "plane-plane distance moved free part to the constrained side");
 
+        // 已有相切配合且只部分约束的零件：与已完全锁死的零件新增配合时，
+        // 应移动约束更少（相切）的那一侧，而不是硬拉锁死的零件。
+        final MateEndpoint bodyPlaneX = bodyEndpoint(body,
+                MateGeom.plane(new Vector3d(), new Vector3d(1, 0, 0), 1.0));
+        final MateEndpoint bodyPlaneY = bodyEndpoint(body,
+                MateGeom.plane(new Vector3d(), new Vector3d(0, 1, 0), 1.0));
+        final PartInstance locked = mateInstance(UUID.randomUUID(), body, part,
+                InstanceTransform.IDENTITY, true);
+        final PartInstance tangentPart = mateInstance(UUID.randomUUID(), body, part,
+                InstanceTransform.translation(4, 5, 6), true);
+        final MateEndpoint lockedX = MateEndpoint.ofPart(new PartGeomRef(locked.id(), part, fA,
+                MateGeom.plane(new Vector3d(), new Vector3d(1, 0, 0), 1.0), "", true));
+        final MateEndpoint lockedY = MateEndpoint.ofPart(new PartGeomRef(locked.id(), part, fA,
+                MateGeom.plane(new Vector3d(), new Vector3d(0, 1, 0), 1.0), "", true));
+        final MateEndpoint lockedZ = MateEndpoint.ofPart(new PartGeomRef(locked.id(), part, fA,
+                MateGeom.plane(new Vector3d(), new Vector3d(0, 0, 1), 1.0), "", true));
+        final MateEndpoint tangentCylinder = MateEndpoint.ofPart(new PartGeomRef(
+                tangentPart.id(), part, fB,
+                MateGeom.cylinderAxis(new Vector3d(), new Vector3d(0, 0, 1), 0.5, 1.0),
+                "", true));
+        final MateEndpoint tangentPlane = MateEndpoint.ofPart(new PartGeomRef(
+                tangentPart.id(), part, fB,
+                MateGeom.plane(new Vector3d(), new Vector3d(0, 0, 1), 1.0), "", true));
+        final AssemblyMate lockX = AssemblyMate.create(UUID.randomUUID(), body,
+                AssemblyMateKind.COINCIDENT, bodyPlaneX, lockedX, 0.0, false);
+        final AssemblyMate lockY = AssemblyMate.create(UUID.randomUUID(), body,
+                AssemblyMateKind.COINCIDENT, bodyPlaneY, lockedY, 0.0, false);
+        final AssemblyMate lockZ = AssemblyMate.create(UUID.randomUUID(), body,
+                AssemblyMateKind.COINCIDENT, bodyPlaneZ, lockedZ, 0.0, false);
+        final AssemblyMate tangentToBody = AssemblyMate.create(UUID.randomUUID(), body,
+                AssemblyMateKind.TANGENT, bodyPlaneZ, tangentCylinder, 0.0, false);
+        final AssemblyMate extraMate = AssemblyMate.create(UUID.randomUUID(), body,
+                AssemblyMateKind.COINCIDENT, tangentPlane, lockedX, 0.0, false);
+        res = AssemblyMateSolver.solveBody(body, List.of(locked, tangentPart),
+                List.of(lockX, lockY, lockZ, tangentToBody, extraMate));
+        check(res.converged(), "new mate on tangent-constrained part moves the less-constrained side");
+        near(res.transforms().get(tangentPart.id()).x(), 0.0, 1e-4,
+                "tangent part aligns to new coincident mate");
+        near(res.transforms().get(tangentPart.id()).z(), 0.5, 1e-4,
+                "tangent part keeps cylinder tangent to body plane");
+        near(res.transforms().get(locked.id()).x(), 0.0, 1e-6,
+                "fully locked part stays fixed");
+
         // 定义编辑后的引用严格重匹配：同 featureId+几何才有效。
         final List<Vector3d> ring = circlePoints(new Vector3d(), new Vector3d(0, 0, 1), 1.0, 24);
         final List<double[]> ringSegs = new java.util.ArrayList<>();

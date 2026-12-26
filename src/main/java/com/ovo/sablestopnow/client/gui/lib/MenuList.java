@@ -171,11 +171,16 @@ public class MenuList extends Container {
         renderChildren(ctx, g);
     }
 
-    /** 一行的点击处理由 {@link MenuRow} 负责。 */
+    /** 一行的点击处理由 {@link MenuRow} 负责，外观/按下反馈与 {@link Button} 完全一致。 */
     static class MenuRow extends Widget {
+        private static final double SWEEP_SECONDS = 0.16;
+        private static final double FADE_SECONDS = 0.20;
+
         private final Entry entry;
         private final MenuList owner;
-        private final Anim hover = Anim.of(0.0).speed(22.0);
+        private final Anim hover = Anim.of(0.0).speed(20.0);
+        private boolean held;
+        private double sweepClock = -1.0;
 
         MenuRow(final Entry entry, final MenuList owner) {
             this.entry = entry;
@@ -186,24 +191,46 @@ public class MenuList extends Container {
 
         @Override
         public void update(final UiContext ctx, final double dt) {
-            // 右键菜单滑出后立即跟手高亮：用屏幕几何直接判悬停（不完全依赖 mouseMoved 派发）。
+            // 用屏幕几何直接判悬停，保证弹出菜单出现后立刻跟手高亮。
             final boolean over = entry.enabled && ctx.mouseX >= x && ctx.mouseX < x + w
                     && ctx.mouseY >= y && ctx.mouseY < y + h;
             hover.to(over ? 1.0 : 0.0).tick(ctx.animations, Math.min(dt, 0.05));
+            if (sweepClock >= 0.0) {
+                sweepClock += ctx.animations ? dt : SWEEP_SECONDS + FADE_SECONDS + 1.0;
+                if (sweepClock > SWEEP_SECONDS + FADE_SECONDS) {
+                    sweepClock = -1.0;
+                }
+            }
         }
 
         @Override
         public boolean mouseDown(final UiContext ctx, final double mx, final double my, final int button) {
-            if (!entry.enabled || button != 0) {
+            if (!entry.enabled || button != 0 || entry.separator) {
                 return true;
             }
+            held = true;
+            return true;
+        }
+
+        @Override
+        public void mouseUp(final UiContext ctx, final double mx, final double my, final int button) {
+            final boolean wasPressed = held;
+            held = false;
+            if (!entry.enabled || button != 0 || entry.separator) {
+                return;
+            }
+            final boolean inside = ctx.mouseX >= x && ctx.mouseX < x + w
+                    && ctx.mouseY >= y && ctx.mouseY < y + h;
+            if (!wasPressed || !inside) {
+                return;
+            }
+            sweepClock = 0.0;
             if (entry.action != null) {
                 entry.action.run();
             }
             if (entry.closeOnClick && ctx.root != null) {
                 ctx.root.closePopup();
             }
-            return true;
         }
 
         @Override
@@ -213,41 +240,61 @@ public class MenuList extends Container {
                 UiDraw.rect(g, x, y + h / 2, w, 1, th.borderSoft);
                 return;
             }
-            final float hot = hover.f();
-            if (hot > 0.001f) {
-                // 更亮、更明确的高亮，让鼠标当前指向的选项一眼可见。
-                UiDraw.rect(g, x, y, w, h, Anim.lerpColor(0x00000000, th.accentHover,
-                        Math.min(1.0f, hot * 0.95f)));
-                UiDraw.rect(g, x, y, 2, h, Anim.lerpColor(0x00000000, th.sweep, hot));
+            // ---- 与 Button 同一套绘制：普通/悬停/按下/禁用/扫光 ----
+            final boolean sunk = held;
+            final int vy = sunk ? y + 1 : y;
+            final int vh = sunk ? Math.max(1, h - 1) : h;
+            if (sunk) {
+                UiDraw.rect(g, x, y, w, 1, 0x66000000);
+            }
+            if (!entry.enabled) {
+                UiDraw.buttonTexture(g, UiTextures.BUTTON_DISABLED, x, vy, w, vh, 0xFFFFFFFF);
+            } else if (sunk) {
+                UiDraw.buttonTexture(g, UiTextures.BUTTON_PRESSED, x, vy, w, vh, 0xFFFFFFFF);
+            } else {
+                UiDraw.buttonTexture(g, UiTextures.BUTTON_NORMAL, x, vy, w, vh, 0xFFFFFFFF);
+                if (hover.value() > 0.001f) {
+                    final int a = Math.max(0, Math.min(255, Math.round(hover.f() * 235.0f)));
+                    UiDraw.buttonTexture(g, UiTextures.BUTTON_HOVER, x, vy, w, vh,
+                            (a << 24) | 0xFFFFFF);
+                }
+            }
+            if (sweepClock >= 0.0) {
+                final float progress = sweepClock <= SWEEP_SECONDS
+                        ? (float) Math.min(1.0, sweepClock / SWEEP_SECONDS) : 1.0f;
+                final float alpha = sweepClock <= SWEEP_SECONDS ? 1.0f
+                        : (float) Math.max(0.0,
+                        1.0 - (sweepClock - SWEEP_SECONDS) / FADE_SECONDS);
+                if (progress > 0.0f && alpha > 0.01f) {
+                    UiDraw.rect(g, x, vy, Math.round(w * progress), vh,
+                            UiDraw.fade(th.sweep, alpha));
+                }
             }
             final int accent = entry.accent != 0 ? entry.accent : th.accentHover;
             if (entry.checked) {
-                UiDraw.rect(g, x, y, 2, h, accent);
+                UiDraw.rect(g, x, vy, 2, vh, accent);
             }
             int tx = x + 4;
             // ⚠ 优先画**图集精灵**（方块贴图是图集里的一小块）。
-            //   绝不能用下面的 icon() 去画它 —— 那会画出图集左上角的 16×16，
-            //   看起来像"随便一个贴图"，极难查。见 UiDraw.sprite 的注释。
             if (entry.sprite != null) {
-                UiDraw.sprite(g, entry.sprite, tx, y + (h - 8) / 2, 8, 0xFFFFFFFF);
+                UiDraw.sprite(g, entry.sprite, tx, vy + (vh - 8) / 2, 8, 0xFFFFFFFF);
                 tx += 10;
             } else if (entry.icon != null) {
-                UiDraw.icon(g, entry.icon, tx, y + (h - 8) / 2, 8, 0xFFFFFFFF);
+                UiDraw.icon(g, entry.icon, tx, vy + (vh - 8) / 2, 8, 0xFFFFFFFF);
                 tx += 10;
             }
             if (entry.checked) {
-                UiDraw.check(g, tx, y + 2, h - 4, h - 4, th.ok);
-                tx += h - 3;
+                UiDraw.check(g, tx, vy + 2, vh - 4, vh - 4, th.ok);
+                tx += vh - 3;
             }
             final int shortcutW = entry.shortcut == null ? 0 : ctx.textW(entry.shortcut) + 4;
-            final int color = !entry.enabled ? th.textDisabled
-                    : hot > 0.35f ? 0xFFFFFFFF : th.text;
+            final int color = entry.enabled ? 0xFFFFFFFF : th.textDisabled;
             UiDraw.text(g, ctx.font, UiDraw.ellipsize(ctx.font, entry.label.getString(),
                             w - (tx - x) - shortcutW - 4, th.fontScale),
-                    tx, textY(ctx, y, h), color, th.fontScale, false);
+                    tx, textY(ctx, vy, vh), color, th.fontScale, false);
             if (entry.shortcut != null) {
-                UiDraw.textRight(g, ctx.font, entry.shortcut, x + w - 4, textY(ctx, y, h), th.textDim,
-                        th.fontScale, false);
+                UiDraw.textRight(g, ctx.font, entry.shortcut, x + w - 4, textY(ctx, vy, vh),
+                        th.textDim, th.fontScale, false);
             }
         }
     }

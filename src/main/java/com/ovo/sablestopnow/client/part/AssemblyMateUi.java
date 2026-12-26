@@ -171,16 +171,17 @@ public final class AssemblyMateUi {
         ModelUi.forceRefreshLeft();
     }
 
-    /** 取消/退出：清空草稿并关闭左栏界面。 */
+    /** 取消/退出：清空草稿、关闭配合功能界面并回到左栏基本页面。 */
     public static void cancel() {
         final boolean had = active || ModelTools.MATE_PICK.equals(ModelMode.tool());
         resetSilent();
+        AssemblyUi.resetFunction();
         if (had && ModelTools.MATE_PICK.equals(ModelMode.tool())) {
             ModelMode.setTool(ModelTools.NONE);
         }
+        ModelUi.forceRefreshTop();
         ModelUi.forceRefreshLeft();
         ModelUi.forceRefreshTree();
-        ModelUi.hideLeftPanel();
     }
 
     /** 关闭模型模式 / 切换上下文时清空状态，不主动改工具、不主动关面板。 */
@@ -403,12 +404,14 @@ public final class AssemblyMateUi {
         setStatus("part.mate.sending", false, "");
         AssemblyMateNetworking.sendApply(mate);
         resetSilent();
+        // 保存后关闭配合功能界面，回到左栏基本页面（用户反馈 R4-4/R4-7）。
+        AssemblyUi.resetFunction();
         if (ModelTools.MATE_PICK.equals(ModelMode.tool())) {
             ModelMode.setTool(ModelTools.NONE);
         }
+        ModelUi.forceRefreshTop();
         ModelUi.forceRefreshLeft();
         ModelUi.forceRefreshTree();
-        ModelUi.hideLeftPanel();
         return true;
     }
 
@@ -493,6 +496,11 @@ public final class AssemblyMateUi {
                 body.add(row);
             }
         }
+        final Button create = new Button(Component.translatable("part.mate.create"),
+                AssemblyMateUi::apply);
+        create.enabled = draftKind != null && usable.contains(draftKind);
+        create.width(Widget.FILL);
+        body.add(create);
         if (draftKind != null) {
             final AssemblyMateKind chosen = draftKind;
             body.add(new Label(Component.translatable("part.mate.current",

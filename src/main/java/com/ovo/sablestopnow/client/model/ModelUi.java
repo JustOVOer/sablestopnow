@@ -1882,15 +1882,21 @@ public final class ModelUi {
         refreshLeftPanel();
     }
 
-    /** 关闭左栏界面（零件/装配体操作“完成/取消”后调用）。 */
+    /**
+     * 关闭左栏里的“功能界面”，回到最基本页面（用户反馈 R4-4/R4-7）。
+     *
+     * <p>左栏面板本身始终保留；调用方应先把 PartUi/AssemblyUi 的当前功能重置为
+     * {@code NONE}，这里只负责保证面板可见并重建基础页内容。
+     */
     public static void hideLeftPanel() {
-        leftPanelVisible = false;
-        pendingLeftSignature = null;
+        leftPanelVisible = true;
         final UiLayer layer = Ui.layer(LAYER_LEFT);
         if (layer != null) {
-            layer.visible = false;
-            layer.root.closePopup();
+            layer.visible = true;
         }
+        lastLeftSignature = null;
+        pendingLeftSignature = null;
+        refreshLeftPanel();
     }
 
     /** 把水平滑动量写到左栏内容的每个直接子元素上（面板/标题/底部按钮不跟着动）。 */
@@ -7437,6 +7443,9 @@ public final class ModelUi {
         // 零件/装配体左栏底部“完成”：保存当前操作并关闭左栏界面（用户反馈 #6）。
         if (com.ovo.sablestopnow.client.part.PartPlacement.active()) {
             if (com.ovo.sablestopnow.client.part.PartPlacement.confirm()) {
+                com.ovo.sablestopnow.client.part.PartUi.resetFunction();
+                com.ovo.sablestopnow.client.part.AssemblyUi.resetFunction();
+                buildTop();
                 hideLeftPanel();
             }
             return;
@@ -7448,21 +7457,23 @@ public final class ModelUi {
                         || ModelTools.NONE.equals(ModelMode.tool()))) {
             final boolean ok = com.ovo.sablestopnow.client.part.AssemblyUi.commit();
             if (ok) {
+                com.ovo.sablestopnow.client.part.AssemblyUi.finishPanel();
                 if (ModelTools.MATE_PICK.equals(ModelMode.tool())) {
                     ModelMode.setTool(ModelTools.NONE);
                 }
-                hideLeftPanel();
                 buildTop();
                 refreshTreeNow();
+                hideLeftPanel();
             }
             return;
         }
         if (ModelTools.TAB_PART.equals(TAB.get())
                 && ModelTools.NONE.equals(ModelMode.tool())) {
             com.ovo.sablestopnow.client.part.PartUi.commit();
-            hideLeftPanel();
+            com.ovo.sablestopnow.client.part.PartUi.resetFunction();
             buildTop();
             refreshTreeNow();
+            hideLeftPanel();
             return;
         }
         if (com.ovo.sablestopnow.client.part.AssemblyMateUi.active()) {
@@ -7922,7 +7933,7 @@ public final class ModelUi {
             if (!layer.visible) {
                 continue;
             }
-            final Widget hit = layer.root.hitTest(Ui.mouseXd(), Ui.mouseYd());
+            final Widget hit = layer.root.hitWithPopups(Ui.mouseXd(), Ui.mouseYd());
             if (hit != null && hit != layer.root) {
                 return true;
             }
@@ -7935,7 +7946,7 @@ public final class ModelUi {
             if (!layer.visible) {
                 continue;
             }
-            final Widget hit = layer.root.hitTest(Ui.mouseXd(), Ui.mouseYd());
+            final Widget hit = layer.root.hitWithPopups(Ui.mouseXd(), Ui.mouseYd());
             if (hit != null && hit != layer.root) {
                 return true;
             }

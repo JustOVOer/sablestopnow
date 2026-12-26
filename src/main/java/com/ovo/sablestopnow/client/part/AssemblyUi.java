@@ -98,6 +98,12 @@ public final class AssemblyUi {
         if (target == Function.MATES) {
             // 用户反馈 #8：点配合先进入“选元素”状态，选完两端后再在左栏选可用类型。
             AssemblyMateUi.begin();
+        } else if (!com.ovo.sablestopnow.client.part.PartPlacement.active()) {
+            // 克隆/阵列/镜像要在 3D 视图点选源实例：确保当前没有别的模型工具拦截左键。
+            if (!com.ovo.sablestopnow.client.model.ModelTools.NONE.equals(ModelMode.tool())) {
+                ModelMode.setTool(com.ovo.sablestopnow.client.model.ModelTools.NONE);
+                ModelMode.clearPicks();
+            }
         }
         ModelUi.showLeftPanel();
         ModelUi.forceRefreshTop();
@@ -108,12 +114,25 @@ public final class AssemblyUi {
         function = Function.NONE;
     }
 
-    /** 取消/关闭左栏：清空当前功能草稿。 */
+    /** 取消/关闭功能界面：清空当前功能草稿，回到左栏基本页面。 */
     public static void cancelPanel() {
         function = Function.NONE;
         editingOperationId = null;
         SELECTED_SOURCES.clear();
         inspectedInstance = null;
+        lastStatus = "";
+        if (AssemblyMateUi.active()) {
+            AssemblyMateUi.resetSilent();
+        }
+        if (com.ovo.sablestopnow.client.model.ModelTools.MATE_PICK.equals(ModelMode.tool())) {
+            ModelMode.setTool(com.ovo.sablestopnow.client.model.ModelTools.NONE);
+        }
+    }
+
+    /** 保存后关闭功能界面：回到左栏基本页面（保留选中结构）。 */
+    public static void finishPanel() {
+        function = Function.NONE;
+        editingOperationId = null;
         lastStatus = "";
         if (AssemblyMateUi.active()) {
             AssemblyMateUi.resetSilent();
@@ -186,6 +205,11 @@ public final class AssemblyUi {
             resetDefaults(kind);
             setStatus("part.assembly.prefilled", false);
             function = functionForKind(kind);
+        }
+        if (!com.ovo.sablestopnow.client.part.PartPlacement.active()
+                && !com.ovo.sablestopnow.client.model.ModelTools.NONE.equals(ModelMode.tool())) {
+            ModelMode.setTool(com.ovo.sablestopnow.client.model.ModelTools.NONE);
+            ModelMode.clearPicks();
         }
         ModelUi.switchTab(com.ovo.sablestopnow.client.model.ModelTools.TAB_ASSEMBLY);
         ModelUi.showLeftPanel();
@@ -334,8 +358,55 @@ public final class AssemblyUi {
     private static void buildOperationPanel(final Container body, final List<PartInstance> instances,
                                             final PartOperation.Kind kind) {
         buildSourceList(body, instances);
+        body.add(new Label(Component.translatable("part.assembly.view_pick_hint"))
+                .color(0xFFB9C0EE).overflow(Label.Overflow.WRAP));
         body.add(new Separator());
         buildOperationParams(body, kind);
+    }
+
+    /** 当前功能是否允许直接在 3D 视图里点选/取消源实例（克隆/阵列/镜像）。 */
+    public static boolean isSourcePickActive() {
+        return function == Function.CLONE || function == Function.PATTERN
+                || function == Function.MIRROR;
+    }
+
+    public static Set<UUID> selectedSourceIds() {
+        return Set.copyOf(SELECTED_SOURCES);
+    }
+
+    /** 3D 视图点击零件实例：切换它是否作为当前克隆/阵列/镜像的源。 */
+    public static void toggleSourceFromView(final UUID instanceId) {
+        if (!isSourcePickActive() || instanceId == null) {
+            return;
+        }
+        final Minecraft mc = Minecraft.getInstance();
+        if (mc == null || mc.level == null) {
+            return;
+        }
+        final UUID bodyId = ModelMode.selectedModel();
+        final PartInstance inst = PartClientState.instance(mc.level.dimension().location(),
+                instanceId);
+        if (inst == null) {
+            return;
+        }
+        if (bodyId != null && !bodyId.equals(inst.bodyId())) {
+            setStatus("part.assembly.source_other_body", true);
+            ModelUi.forceRefreshLeft();
+            return;
+        }
+        if (inst.driver() != null) {
+            setStatus("part.assembly.linked_source_blocked", true);
+            ModelUi.forceRefreshLeft();
+            return;
+        }
+        if (!SELECTED_SOURCES.remove(instanceId)) {
+            SELECTED_SOURCES.add(instanceId);
+            inspectedInstance = instanceId;
+            setStatus("part.assembly.source_added", false);
+        } else {
+            setStatus("part.assembly.source_removed", false);
+        }
+        ModelUi.forceRefreshLeft();
     }
 
     /** 已创建操作的编辑/更新/删除列表。 */
@@ -527,7 +598,9 @@ public final class AssemblyUi {
                 addField(body, "part.assembly.clone.rz", cloneRz, v -> cloneRz = v);
                 body.add(new Button(Component.translatable("part.assembly.create_clone"), () -> {
                     if (createOperation(PartOperation.Kind.CLONE)) {
-                        ModelUi.hideLeftPanel();
+                        finishPanel();
+                        ModelUi.forceRefreshTop();
+                        ModelUi.forceRefreshLeft();
                     }
                 }).width(Widget.FILL));
             }
@@ -546,7 +619,9 @@ public final class AssemblyUi {
                 addField(body, "part.assembly.pattern.s2", patS2, v -> patS2 = v);
                 body.add(new Button(Component.translatable("part.assembly.create_pattern"), () -> {
                     if (createOperation(PartOperation.Kind.PATTERN)) {
-                        ModelUi.hideLeftPanel();
+                        finishPanel();
+                        ModelUi.forceRefreshTop();
+                        ModelUi.forceRefreshLeft();
                     }
                 }).width(Widget.FILL));
             }
@@ -571,7 +646,9 @@ public final class AssemblyUi {
                         .color(0xFFB9C0EE));
                 body.add(new Button(Component.translatable("part.assembly.create_mirror"), () -> {
                     if (createOperation(PartOperation.Kind.MIRROR)) {
-                        ModelUi.hideLeftPanel();
+                        finishPanel();
+                        ModelUi.forceRefreshTop();
+                        ModelUi.forceRefreshLeft();
                     }
                 }).width(Widget.FILL));
             }

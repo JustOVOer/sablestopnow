@@ -554,6 +554,34 @@ public final class Features {
     private static final Map<PlacedKey, Graph> CACHE =
             java.util.Collections.synchronizedMap(new java.util.WeakHashMap<>());
 
+    /**
+     * 同步取特征图（服务端配合校验等需要“立即拿到重建几何”的路径用）。
+     *
+     * <p>{@link #of} 是异步的：第一次遇到新的 {@code Placed} 只入队并返回空图；
+     * 服务端验证配合时如果拿到空图，会把所有端点都判成“几何不匹配”而拒绝创建。
+     * 这里在缓存缺失时当场构建（同一份缓存，后续调用走缓存）。
+     */
+    public static Graph ofNow(final Solid.Placed placed) {
+        if (placed == null) {
+            return EMPTY;
+        }
+        Graph cached = CACHE.get(new PlacedKey(placed));
+        if (cached != null) {
+            return cached;
+        }
+        if (FAILED.contains(placed)) {
+            return EMPTY;
+        }
+        try {
+            buildInto(placed);
+        } catch (final Throwable t) {
+            FAILED.add(placed);
+            System.err.println("[features] synchronous build failed: " + t);
+        }
+        cached = CACHE.get(new PlacedKey(placed));
+        return cached == null ? EMPTY : cached;
+    }
+
     /** 取（或建）一个实体的特征图 ✓。 */
     public static Graph of(final Solid.Placed placed) {
         if (placed == null) {

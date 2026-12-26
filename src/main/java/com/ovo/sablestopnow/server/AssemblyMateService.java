@@ -304,6 +304,10 @@ public final class AssemblyMateService {
             return;
         }
         final List<MateGeometryMath.Candidate> candidates = candidatesForPart(overworld, partId);
+        if (candidates.isEmpty()) {
+            SablestopNow.LOGGER.warn("[mate] definition has no reconstructed candidates for part={}",
+                    partId);
+        }
         for (final ServerLevel level : server.getAllLevels()) {
             final AssemblyMateData data = AssemblyMateData.get(level);
             boolean changed = false;
@@ -443,8 +447,9 @@ public final class AssemblyMateService {
             }
         }
         if (match == null) {
-            SablestopNow.LOGGER.warn("[mate] endpoint not found in rebuilt geometry: feature={} kind={} geom={}",
-                    ref.featureId().toString().substring(0, 8), ref.geom().kind(), ref.geom().describe());
+            SablestopNow.LOGGER.warn("[mate] endpoint not found in rebuilt geometry: feature={} kind={} geom={} candidates={}",
+                    ref.featureId().toString().substring(0, 8), ref.geom().kind(), ref.geom().describe(),
+                    candidates.size());
             return null;
         }
         return MateEndpoint.ofPart(new PartGeomRef(ref.instanceId(), ref.partId(),

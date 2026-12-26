@@ -353,6 +353,12 @@ public class UiRoot extends Container {
         }
     }
 
+    /** 输入/几何命中：弹出层打开时优先判定弹出层（供 Ui/ModelUi 统一使用）。 */
+    @Nullable
+    public Widget hitWithPopups(final double mx, final double my) {
+        return popups.isEmpty() ? hitTest(mx, my) : topPopupHit(mx, my);
+    }
+
     @Nullable
     private Widget topPopupHit(final double mx, final double my) {
         for (int i = popups.size() - 1; i >= 0; i--) {

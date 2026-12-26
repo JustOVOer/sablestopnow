@@ -329,20 +329,28 @@ public final class Ui {
                 continue;
             }
             CTX.begin(layer.root, lastDt(), mouseX, mouseY, guiW, guiH);
-            // ★ 只在**真的点中控件**时才交给这一层 ✓
+            // ★ 只在**真的点中控件（含弹出层）**时才交给这一层 ✓
             //   模型视图的几个图层根容器铺满全屏，若直接 `root.mouseDown` 就会把
             //   "点在模型空地/树空白处"也吞掉 ⇒ 模型拾取与树行交互全部失效（实测）✗
-            final Widget underCursor = layer.root.hitTest(mouseX, mouseY);
-            if (underCursor == null || underCursor == layer.root) {
+            final boolean popupOpen = layer.root.hasPopup();
+            final Widget underCursor = layer.root.hitWithPopups(mouseX, mouseY);
+            if (action == GLFW.GLFW_RELEASE) {
+                // 松开事件必须送回按下时捕获了控件的层（即使指针已移出弹出层/控件）。
+                if (!popupOpen && layer.root.dragTarget == null && layer.root.pressedWidget == null
+                        && (underCursor == null || underCursor == layer.root)) {
+                    continue;
+                }
+                if (layer.root.mouseReleased(CTX, mouseX, mouseY, button)) {
+                    consumed = true;
+                    break;
+                }
+                continue;
+            }
+            if ((underCursor == null || underCursor == layer.root) && !popupOpen) {
                 continue;
             }
             if (action == GLFW.GLFW_PRESS) {
                 if (layer.root.mouseDown(CTX, mouseX, mouseY, button)) {
-                    consumed = true;
-                    break;
-                }
-            } else if (action == GLFW.GLFW_RELEASE) {
-                if (layer.root.mouseReleased(CTX, mouseX, mouseY, button)) {
                     consumed = true;
                     break;
                 }

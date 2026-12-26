@@ -203,7 +203,7 @@ public final class MateGeometryMath {
         if (placed == null || placed.solid() == null) {
             return List.of();
         }
-        final Features.Graph graph = Features.of(placed);
+        final Features.Graph graph = Features.ofNow(placed);
         return candidates(graph.solidId(), graph.faces(), graph.edges());
     }
 
@@ -259,7 +259,7 @@ public final class MateGeometryMath {
             if (placed == null || placed.solid() == null) {
                 continue;
             }
-            final Features.Graph graph = Features.of(placed);
+            final Features.Graph graph = Features.ofNow(placed);
             if (!featureId.equals(graph.solidId())) {
                 continue;
             }

@@ -609,11 +609,19 @@ public final class ModelInput {
         }
         if (action == GLFW.GLFW_RELEASE) {
             if (button == BUTTON_LEFT) {
+                final UUID clickInstance = pendingDragInstance;
+                final boolean wasDragging = draggingInstance != null || draggingModel != null;
                 endModelDrag();
                 endInstanceDrag(mc);
                 pendingDragModel = null;
                 pendingDragInstance = null;
                 accumulated = 0.0;
+                // 装配体克隆/阵列/镜像面板：在 3D 视图直接点零件实例（未拖动）切换源选择。
+                if (!wasDragging && clickInstance != null
+                        && com.ovo.sablestopnow.client.part.AssemblyUi.isSourcePickActive()) {
+                    com.ovo.sablestopnow.client.part.AssemblyUi
+                            .toggleSourceFromView(clickInstance);
+                }
             }
             return button == BUTTON_LEFT || button == BUTTON_MIDDLE;
         }

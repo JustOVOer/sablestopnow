@@ -5,6 +5,7 @@ import com.mojang.blaze3d.vertex.PoseStack;
 import com.mojang.blaze3d.vertex.VertexConsumer;
 import com.ovo.sablestopnow.SablestopNow;
 import com.ovo.sablestopnow.client.ModRenderTypes;
+import com.ovo.sablestopnow.client.model.FeatureHover;
 import com.ovo.sablestopnow.client.model.ModelMode;
 import com.ovo.sablestopnow.geom.BodyFaceRef;
 import com.ovo.sablestopnow.geom.ModelPick;
@@ -48,16 +49,16 @@ import java.util.UUID;
 public final class AssemblyMateRenderer {
 
     // {r, g, b, a}
-    private static final float[] HOVER_FILL = {1.00f, 0.72f, 0.18f, 0.30f};
-    private static final float[] HOVER_LINE = {1.00f, 0.62f, 0.08f, 0.95f};
-    private static final float[] SELECTED_FILL = {0.95f, 0.45f, 0.05f, 0.42f};
-    private static final float[] SELECTED_LINE = {0.90f, 0.38f, 0.02f, 1.00f};
-    private static final float[] LOCATED_FILL = {1.00f, 0.55f, 0.10f, 0.36f};
+    private static final float[] HOVER_FILL = {1.00f, 0.72f, 0.18f, 0.38f};
+    private static final float[] HOVER_LINE = {1.00f, 0.62f, 0.08f, 1.00f};
+    private static final float[] SELECTED_FILL = {0.95f, 0.45f, 0.05f, 0.55f};
+    private static final float[] SELECTED_LINE = {0.95f, 0.40f, 0.02f, 1.00f};
+    private static final float[] LOCATED_FILL = {1.00f, 0.55f, 0.10f, 0.46f};
     private static final float[] LOCATED_LINE = {1.00f, 0.48f, 0.05f, 1.00f};
-    private static final float[] INVALID_FILL = {0.95f, 0.18f, 0.15f, 0.36f};
+    private static final float[] INVALID_FILL = {0.95f, 0.18f, 0.15f, 0.46f};
     private static final float[] INVALID_LINE = {0.95f, 0.18f, 0.15f, 1.00f};
-    private static final float[] DISABLED_FILL = {0.55f, 0.62f, 0.78f, 0.25f};
-    private static final float[] DISABLED_LINE = {0.55f, 0.62f, 0.78f, 0.90f};
+    private static final float[] DISABLED_FILL = {0.55f, 0.62f, 0.78f, 0.32f};
+    private static final float[] DISABLED_LINE = {0.55f, 0.62f, 0.78f, 1.00f};
 
     private AssemblyMateRenderer() {
     }
@@ -74,7 +75,8 @@ public final class AssemblyMateRenderer {
         }
         final GeomPick.Hit hover = GeomPick.hover();
         final UUID highlighted = AssemblyMateUi.highlightedMateId();
-        if (!AssemblyMateUi.active() && hover == null && highlighted == null) {
+        final boolean sourcePick = AssemblyUi.isSourcePickActive();
+        if (!AssemblyMateUi.active() && hover == null && highlighted == null && !sourcePick) {
             return;
         }
         final Camera camera = event.getCamera();
@@ -93,7 +95,9 @@ public final class AssemblyMateRenderer {
             final MultiBufferSource.BufferSource lineBuf =
                     MultiBufferSource.immediate(lineBuilder);
             final VertexConsumer fill = fillBuf.getBuffer(ModRenderTypes.SKETCH_GRID);
-            final VertexConsumer line = lineBuf.getBuffer(ModRenderTypes.SKETCH_LINES_ON_TOP);
+            // 描边也用 POSITION_COLOR 四边形画成粗带：GL 线宽在 Windows/Intel 驱动上常被限制为 1px，
+            // 用户反馈描边太细几乎看不见（R4-1）。
+            final VertexConsumer line = lineBuf.getBuffer(ModRenderTypes.SKETCH_GRID);
             int drawn = 0;
             if (AssemblyMateUi.active()) {
                 for (final AssemblyMateUi.DraftEndpoint ep : AssemblyMateUi.selectedEndpoints()) {
@@ -128,6 +132,22 @@ public final class AssemblyMateRenderer {
                 drawn += drawEndpoint(mc, fill, line, pose, cameraPos, hover.bodyId(),
                         hover.endpoint(), HOVER_FILL, HOVER_LINE);
             }
+            if (sourcePick) {
+                final float[] srcFill = {1.00f, 0.55f, 0.10f, 0.20f};
+                final float[] srcLine = {1.00f, 0.55f, 0.10f, 0.85f};
+                final float[] hovFill = {1.00f, 0.85f, 0.30f, 0.26f};
+                final float[] hovLine = {1.00f, 0.80f, 0.20f, 0.95f};
+                for (final UUID id : AssemblyUi.selectedSourceIds()) {
+                    drawn += drawInstanceTint(mc, fill, line, pose, cameraPos, id,
+                            srcFill, srcLine);
+                }
+                final FeatureHover.Hit fh = FeatureHover.get();
+                if (fh != null && fh.instanceId() != null
+                        && !AssemblyUi.selectedSourceIds().contains(fh.instanceId())) {
+                    drawn += drawInstanceTint(mc, fill, line, pose, cameraPos, fh.instanceId(),
+                            hovFill, hovLine);
+                }
+            }
             if (drawn > 0) {
                 fillBuf.endBatch();
                 lineBuf.endBatch();
@@ -148,6 +168,61 @@ public final class AssemblyMateRenderer {
                 }
             }
         }
+    }
+
+    /** 装配体源选择：把某个零件实例整体染上淡色并描出边，便于在 3D 视图确认选中。 */
+    private static int drawInstanceTint(final Minecraft mc, final VertexConsumer fill,
+                                        final VertexConsumer line, final PoseStack.Pose pose,
+                                        final Vec3 cameraPos, final UUID instanceId,
+                                        final float[] fillColor, final float[] lineColor) {
+        if (instanceId == null || mc.level == null) {
+            return 0;
+        }
+        final PartInstance inst = PartClientState.instance(
+                mc.level.dimension().location(), instanceId);
+        if (inst == null) {
+            return 0;
+        }
+        final var sub = ModelPick.byId(inst.bodyId());
+        if (sub == null) {
+            return 0;
+        }
+        final Pose3dc bodyPose = ModelPick.poseOf(sub);
+        final Pose3dc pose3 = ClientPartInstances.pose(bodyPose, inst);
+        if (pose3 == null) {
+            return 0;
+        }
+        int drawn = 0;
+        for (final Solid.Placed placed : SolidClientState.placedOfPart(mc.level, inst.partId())) {
+            if (placed == null) {
+                continue;
+            }
+            final Features.Graph graph = Features.ofNow(placed);
+            for (final Features.Face face : graph.faces()) {
+                if (face.triangles() != null) {
+                    for (final Vector3d[] tri : face.triangles()) {
+                        if (tri == null || tri.length < 3) {
+                            continue;
+                        }
+                        quad(fill, pose, rel(cameraPos, pose3, tri[0]),
+                                rel(cameraPos, pose3, tri[1]),
+                                rel(cameraPos, pose3, tri[2]),
+                                rel(cameraPos, pose3, tri[2]), fillColor);
+                        drawn++;
+                    }
+                }
+                if (face.segments() != null) {
+                    for (final double[] s : face.segments()) {
+                        lineA(line, pose,
+                                rel(cameraPos, pose3, new Vector3d(s[0], s[1], s[2])),
+                                rel(cameraPos, pose3, new Vector3d(s[3], s[4], s[5])),
+                                lineColor);
+                        drawn++;
+                    }
+                }
+            }
+        }
+        return drawn;
     }
 
     private static int drawEndpoint(final Minecraft mc, final VertexConsumer fill,
@@ -328,12 +403,38 @@ public final class AssemblyMateRenderer {
 
     private static void lineA(final VertexConsumer vc, final PoseStack.Pose pose,
                               final Vector3d a, final Vector3d b, final float[] color) {
-        vc.addVertex(pose, (float) a.x, (float) a.y, (float) a.z)
-                .setColor(color[0], color[1], color[2], color[3])
-                .setNormal(pose, 0.0f, 1.0f, 0.0f);
-        vc.addVertex(pose, (float) b.x, (float) b.y, (float) b.z)
-                .setColor(color[0], color[1], color[2], color[3])
-                .setNormal(pose, 0.0f, 1.0f, 0.0f);
+        // 相机相对空间：把线段画成面向相机的粗带（宽度随距离自适应），
+        // 不依赖被驱动限制的 glLineWidth。
+        final Vector3d edge = new Vector3d(b).sub(a);
+        final double len = edge.length();
+        if (len < 1.0e-7) {
+            return;
+        }
+        edge.div(len);
+        final Vector3d mid = new Vector3d(a).add(b).mul(0.5);
+        final double dist = Math.max(0.25, mid.length());
+        final double width = Math.max(0.045, dist * 0.012);
+        Vector3d view = mid.lengthSquared() < 1.0e-12
+                ? new Vector3d(0, 1, 0) : new Vector3d(mid).normalize();
+        Vector3d side = new Vector3d(edge).cross(view);
+        if (side.lengthSquared() < 1.0e-8) {
+            side = new Vector3d(edge).cross(new Vector3d(0, 1, 0));
+            if (side.lengthSquared() < 1.0e-8) {
+                side = new Vector3d(edge).cross(new Vector3d(1, 0, 0));
+            }
+        }
+        if (side.lengthSquared() < 1.0e-12) {
+            return;
+        }
+        side.normalize().mul(width * 0.5);
+        final Vector3d a0 = new Vector3d(a).sub(side);
+        final Vector3d a1 = new Vector3d(a).add(side);
+        final Vector3d b0 = new Vector3d(b).sub(side);
+        final Vector3d b1 = new Vector3d(b).add(side);
+        vertex(vc, pose, a0, color);
+        vertex(vc, pose, a1, color);
+        vertex(vc, pose, b1, color);
+        vertex(vc, pose, b0, color);
     }
 
     private static void quad(final VertexConsumer vc, final PoseStack.Pose pose,

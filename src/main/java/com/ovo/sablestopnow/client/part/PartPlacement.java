@@ -205,10 +205,11 @@ public final class PartPlacement {
         if (ModelTools.PLACE.equals(ModelMode.tool())) {
             ModelMode.setTool(ModelTools.NONE);
         }
+        PartUi.resetFunction();
+        AssemblyUi.resetFunction();
         ModelUi.forceRefreshTop();
         ModelUi.forceRefreshLeft();
         ModelUi.forceRefreshTree();
-        ModelUi.hideLeftPanel();
     }
 
     private static void clearHit() {
@@ -299,9 +300,11 @@ public final class PartPlacement {
             ModelMode.setTool(ModelTools.NONE);
         }
         ModelMode.prompt("part.placement.placed");
+        PartUi.resetFunction();
+        AssemblyUi.resetFunction();
+        ModelUi.forceRefreshTop();
         ModelUi.forceRefreshTree();
         ModelUi.forceRefreshLeft();
-        ModelUi.hideLeftPanel();
         return true;
     }
 

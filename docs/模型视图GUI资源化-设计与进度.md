@@ -121,6 +121,18 @@
 | 右键菜单悬停 | `MenuList.MenuRow.update` 改为每帧按屏幕矩形几何判断悬停并立即高亮（accentHover 背景 + 亮色左条 + 白字）；世界右键改走 `PartContextMenu.openWorld`。 |
 | 验证 | `gradlew build --offline` BUILD SUCCESSFUL；`verify-all` VERIFY_ALL=PASS（lang zh/en=1231/1231 未定义 0、PART_DATA_CHECK 307/0、GUI spec 111/layout 3/lang 156）；详见零件系统文档 §0.0 第三轮修复节；待用户复测。 |
 
+### 0.3.5 实机反馈第四轮修复（2026-12-26，用户 R4-1–R4-7）
+
+| 项 | 要求/实现 |
+|---|---|
+| 配合描边 | `AssemblyMateRenderer.lineA` 改为 `SKETCH_GRID` 四边形粗带（宽度随相机距离 `max(0.045, dist*0.012)`），不再依赖 1px 的 GL 线宽；面填充透明度同步提高。 |
+| 配合无效根因 | 服务端 `MateGeometryMath.candidates` 用异步 `Features.of` 首次得到空图 ⇒ 所有端点被拒；新增 `Features.ofNow` 同步构建/取缓存并在 MateGeometryMath 使用；服务端日志带 `[mate]` 与 candidates 数量。 |
+| 创建按钮 | `AssemblyMateUi` 新增 `part.mate.create` 创建配合按钮（选类型后可用），提交保存并关闭功能界面；底部完成等效。 |
+| 左栏关闭语义 | `ModelUi.hideLeftPanel` 不再隐藏左栏，只刷新基础页；所有完成/取消先重置功能为 `NONE`；不再整个左栏消失（用户 R4-4/R4-7 澄清）。 |
+| 克隆/阵列/镜像视图选源 | `AssemblyUi.isSourcePickActive/toggleSourceFromView/selectedSourceIds`；`ModelInput` 左键松开未拖动时切换视图中实例的源；进入功能切工具为 NONE；`AssemblyMateRenderer` 对选中源实例淡橙填充+粗边、悬停实例淡黄高亮。 |
+| 右键菜单按钮式高亮/按下 | `MenuList.MenuRow` 重写为与 `Button` 同一套贴图/悬停/按下/松开扫光与“松开在项内才触发”；新增 `UiRoot.hitWithPopups`，`Ui.handleMouse` 与 `ModelUi.pointerOverWidget/Panel` 认弹出层并正确派发松开。 |
+| 验证 | `gradlew build --offline` BUILD SUCCESSFUL；`verify-all` VERIFY_ALL=PASS（lang zh/en=1236/1236 未定义 0、PART_DATA_CHECK 307/0、SKETCH_SOLVER 51/MODEL 2483/DATA 193、GUI spec 111/layout 3/lang 156）；详见零件系统文档 §0.0 第四轮修复节。 |
+
 
 ### 0.4 第二轮配色补充
 

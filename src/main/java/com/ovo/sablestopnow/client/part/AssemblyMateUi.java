@@ -35,11 +35,11 @@ import java.util.Locale;
 import java.util.UUID;
 
 /**
- * 装配体 tab 的新配合 UI 与选点流程（P5，§6.4）。
+ * 装配体 tab 的新配合 UI 与选点流程（P5，§6.4；按用户反馈 #8 调整顺序）。
  *
- * <p>流程：点击配合类型 → 左栏显示参数/元素过滤 → 模型上依次选两端（不同实例，
- * 其中一端可为所在结构面）→ 调整参数 → “应用”。第一次应用创建，后续改参数再按
- * “应用”更新同一配合；首次应用后保持编辑态，直到取消或切换类型。
+ * <p>新流程：点击配合功能 → **先在模型上直接选择两个重建出来的几何元素**（面/棱/点，
+ * 不同实例；一端可为所在结构面）→ 左栏只列出这对元素**可用的配合类型** → 选择类型、
+ * 调整距离/角度/反转 → 点击左栏底部「完成」保存并关闭；「取消」直接关闭并放弃。
  */
 public final class AssemblyMateUi {
 
@@ -109,32 +109,29 @@ public final class AssemblyMateUi {
 
     // ============ 开始 / 编辑 / 取消 ============
 
-    public static void begin(final AssemblyMateKind kind) {
+    /** 点击装配体 tab「配合」功能：进入“先选元素”的状态。 */
+    public static void begin() {
         final UUID body = ModelMode.selectedModel();
-        if (kind == null || body == null) {
+        if (body == null) {
             setStatus("part.mate.error.body_missing", true, "");
+            ModelUi.showLeftPanel();
             ModelUi.forceRefreshLeft();
             return;
         }
-        if (active && kind == draftKind && body.equals(draftBodyId) && !DRAFT_ENDPOINTS.isEmpty()) {
-            // 同类型再次点击不丢已选端点；给出当前步骤提示。
-            setStatus(DRAFT_ENDPOINTS.size() < 2 ? "part.mate.pick_next"
-                    : "part.mate.ready_apply", false, "");
-            return;
-        }
         active = true;
-        draftKind = kind;
+        draftKind = null;
         draftBodyId = body;
         DRAFT_ENDPOINTS.clear();
         editingMateId = null;
         draftFlip = false;
         draftEnabled = true;
-        draftValue = defaultText(kind);
+        draftValue = "1";
         highlightedMateId = null;
         if (ModelMode.isOn()) {
             ModelMode.setTool(ModelTools.MATE_PICK);
         }
         setStatus("part.mate.pick_first", false, "");
+        ModelUi.showLeftPanel();
         ModelUi.forceRefreshLeft();
         ModelUi.forceRefreshTree();
     }
@@ -162,16 +159,19 @@ public final class AssemblyMateUi {
             ModelMode.selectModel(mate.bodyId());
         }
         setStatus("part.mate.editing", false, "");
+        ModelUi.showLeftPanel();
         ModelUi.forceRefreshLeft();
         ModelUi.forceRefreshTree();
     }
 
     public static void resetPicks() {
         DRAFT_ENDPOINTS.clear();
-        setStatus(draftKind == null ? "part.mate.select_kind" : "part.mate.pick_first", false, "");
+        draftKind = null;
+        setStatus("part.mate.pick_first", false, "");
         ModelUi.forceRefreshLeft();
     }
 
+    /** 取消/退出：清空草稿并关闭左栏界面。 */
     public static void cancel() {
         final boolean had = active || ModelTools.MATE_PICK.equals(ModelMode.tool());
         resetSilent();
@@ -180,9 +180,10 @@ public final class AssemblyMateUi {
         }
         ModelUi.forceRefreshLeft();
         ModelUi.forceRefreshTree();
+        ModelUi.hideLeftPanel();
     }
 
-    /** 关闭模型模式 / 切换上下文时清空状态，不主动改工具。 */
+    /** 关闭模型模式 / 切换上下文时清空状态，不主动改工具、不主动关面板。 */
     public static void resetSilent() {
         active = false;
         draftKind = null;
@@ -202,6 +203,45 @@ public final class AssemblyMateUi {
         }
     }
 
+    // ============ 类型可用性（先选元素后选类型） ============
+
+    public static List<AssemblyMateKind> availableKinds() {
+        final List<AssemblyMateKind> out = new ArrayList<>();
+        if (DRAFT_ENDPOINTS.size() < 2) {
+            return out;
+        }
+        final MateEndpoint a = DRAFT_ENDPOINTS.get(0).endpoint();
+        final MateEndpoint b = DRAFT_ENDPOINTS.get(1).endpoint();
+        for (final AssemblyMateKind kind : AssemblyMateKind.values()) {
+            if (AssemblyMateSolver.compatible(kind, a.geom().kind(), b.geom().kind())) {
+                out.add(kind);
+            }
+        }
+        return out;
+    }
+
+    /** 左栏点击“可用配合类型”：只选中类型并显示参数，点底部“完成”才真正保存。 */
+    public static void chooseKind(final AssemblyMateKind kind) {
+        if (DRAFT_ENDPOINTS.size() < 2) {
+            setStatus("part.mate.error.need_two", true, "");
+            ModelUi.forceRefreshLeft();
+            return;
+        }
+        if (kind == null || !availableKinds().contains(kind)) {
+            setStatus("part.mate.error.unsupported", true, "");
+            ModelUi.forceRefreshLeft();
+            return;
+        }
+        if (draftKind != kind) {
+            draftKind = kind;
+            if (kind.needsValue()) {
+                draftValue = defaultText(kind);
+            }
+        }
+        setStatus("part.mate.ready_apply", false, "");
+        ModelUi.forceRefreshLeft();
+    }
+
     // ============ 每帧拾取 / 点击 ============
 
     public static void tick(final Minecraft mc) {
@@ -213,7 +253,7 @@ public final class AssemblyMateUi {
                 ModelUi.forceRefreshTree();
             }
         }
-        if (!active || draftKind == null || draftBodyId == null) {
+        if (!active || draftBodyId == null) {
             GeomPick.clear();
             return;
         }
@@ -232,17 +272,12 @@ public final class AssemblyMateUi {
         }
         final MateEndpoint first = DRAFT_ENDPOINTS.isEmpty() ? null
                 : DRAFT_ENDPOINTS.get(0).endpoint();
-        if (first != null) {
-            GeomPick.update(mc, draftBodyId, draftKind, first.geom().kind(),
-                    first.isPart() ? first.part().instanceId() : null, first.isBody());
-        } else {
-            GeomPick.update(mc, draftBodyId, draftKind, null, null, false);
-        }
+        GeomPick.update(mc, draftBodyId, first);
     }
 
     /** true 表示本次点击被配合选点消费。 */
     public static boolean onWorldClick() {
-        if (!active || draftKind == null || draftBodyId == null) {
+        if (!active || draftBodyId == null) {
             return false;
         }
         final GeomPick.Hit hit = GeomPick.hover();
@@ -262,18 +297,38 @@ public final class AssemblyMateUi {
             return true;
         }
         final MateEndpoint endpoint = hit.endpoint();
-        final String validate = validateEndpoint(endpoint, DRAFT_ENDPOINTS.isEmpty()
-                ? null : DRAFT_ENDPOINTS.get(0).endpoint());
+        final MateEndpoint first = DRAFT_ENDPOINTS.isEmpty()
+                ? null : DRAFT_ENDPOINTS.get(0).endpoint();
+        final String validate = validateEndpoint(endpoint, first);
         if (validate != null) {
             setStatus(validate, true, "");
             ModelUi.forceRefreshLeft();
             return true;
         }
+        if (first != null && !hasAnyKind(first, endpoint)) {
+            setStatus("part.mate.error.unsupported", true, "");
+            ModelUi.forceRefreshLeft();
+            return true;
+        }
         DRAFT_ENDPOINTS.add(new DraftEndpoint(hit.bodyId(), endpoint, hit.label()));
-        setStatus(DRAFT_ENDPOINTS.size() < 2 ? "part.mate.pick_second" : "part.mate.ready_apply",
-                false, "");
+        // 重新选择两端时，类型要等选完元素后再选（用户反馈 #8）。
+        draftKind = null;
+        setStatus(DRAFT_ENDPOINTS.size() < 2 ? "part.mate.pick_second"
+                : "part.mate.ready_pick_kind", false, "");
         ModelUi.forceRefreshLeft();
         return true;
+    }
+
+    private static boolean hasAnyKind(final MateEndpoint a, final MateEndpoint b) {
+        if (a == null || b == null) {
+            return false;
+        }
+        for (final AssemblyMateKind kind : AssemblyMateKind.values()) {
+            if (AssemblyMateSolver.compatible(kind, a.geom().kind(), b.geom().kind())) {
+                return true;
+            }
+        }
+        return false;
     }
 
     @Nullable
@@ -303,20 +358,27 @@ public final class AssemblyMateUi {
                 && first.part().instanceId().equals(endpoint.part().instanceId())) {
             return "part.mate.error.same_instance";
         }
-        if (!AssemblyMateSolver.compatible(draftKind, first.geom().kind(),
-                endpoint.geom().kind())) {
-            return "part.mate.error.unsupported";
-        }
         return null;
     }
 
     // ============ 应用 / 反馈 ============
 
-    public static void apply() {
-        if (!active || draftKind == null || draftBodyId == null || DRAFT_ENDPOINTS.size() < 2) {
+    /** 底部“完成”调用：保存配合并关闭左栏。返回 true 表示已提交。 */
+    public static boolean apply() {
+        if (!active || draftBodyId == null || DRAFT_ENDPOINTS.size() < 2) {
             setStatus("part.mate.error.need_two", true, "");
             ModelUi.forceRefreshLeft();
-            return;
+            return false;
+        }
+        if (draftKind == null) {
+            setStatus("part.mate.select_kind_after", true, "");
+            ModelUi.forceRefreshLeft();
+            return false;
+        }
+        if (!availableKinds().contains(draftKind)) {
+            setStatus("part.mate.error.unsupported", true, "");
+            ModelUi.forceRefreshLeft();
+            return false;
         }
         double value = 0.0;
         if (draftKind.needsValue()) {
@@ -329,20 +391,25 @@ public final class AssemblyMateUi {
                     || (draftKind == AssemblyMateKind.ANGLE && value > 180.0)) {
                 setStatus("part.mate.error.value", true, "");
                 ModelUi.forceRefreshLeft();
-                return;
+                return false;
             }
         }
         final UUID id = editingMateId != null ? editingMateId : UUID.randomUUID();
-        editingMateId = id;
-        final AssemblyMate existing = AssemblyMateClientState.byId(
-                dim(), id);
+        final AssemblyMate existing = AssemblyMateClientState.byId(dim(), id);
         final String name = existing == null ? "" : existing.name();
         final AssemblyMate mate = new AssemblyMate(id, draftBodyId, draftKind,
                 DRAFT_ENDPOINTS.get(0).endpoint(), DRAFT_ENDPOINTS.get(1).endpoint(),
                 value, draftFlip, draftEnabled, true, name);
         setStatus("part.mate.sending", false, "");
         AssemblyMateNetworking.sendApply(mate);
+        resetSilent();
+        if (ModelTools.MATE_PICK.equals(ModelMode.tool())) {
+            ModelMode.setTool(ModelTools.NONE);
+        }
         ModelUi.forceRefreshLeft();
+        ModelUi.forceRefreshTree();
+        ModelUi.hideLeftPanel();
+        return true;
     }
 
     /** 由客户端反馈包反射调用。 */
@@ -369,44 +436,69 @@ public final class AssemblyMateUi {
     public static void buildLeft(final Container body, final UUID bodyId) {
         body.add(new Separator());
         body.add(new Label(Component.translatable("part.mate.title")).color(0xFF8FA0D8));
-        body.add(new Label(Component.translatable("part.mate.filter_hint"))
+        body.add(new Label(Component.translatable("part.mate.hint_select_first"))
                 .color(0xFFB9C0EE).overflow(Label.Overflow.WRAP));
-        final AssemblyMateKind[] kinds = AssemblyMateKind.values();
-        for (int i = 0; i < kinds.length; i += 2) {
-            final Container row = new Container();
-            row.layout = Layouts.hbox(2, 2);
-            row.prefH = 13;
-            for (int k = i; k < Math.min(i + 2, kinds.length); k++) {
-                final AssemblyMateKind kind = kinds[k];
-                final Button btn = new Button(Component.translatable(kind.labelKey()),
-                        () -> begin(kind));
-                btn.toggled = active && kind == draftKind && bodyId.equals(draftBodyId);
-                btn.width(Widget.FILL);
-                row.add(btn);
+        if (!active || draftBodyId == null || !draftBodyId.equals(bodyId)) {
+            body.add(new Button(Component.translatable("part.mate.start"),
+                    () -> {
+                        if (bodyId != null) {
+                            ModelMode.selectModel(bodyId);
+                        }
+                        begin();
+                    }).width(Widget.FILL));
+            if (!lastStatus.isEmpty()) {
+                addStatus(body);
             }
-            body.add(row);
+            buildMateList(body, bodyId);
+            return;
         }
-        if (active && bodyId.equals(draftBodyId) && draftKind != null) {
-            body.add(new Label(() -> Component.translatable("part.mate.current",
-                    Component.translatable(draftKind.labelKey()))).color(0xFFFFCC55));
-            for (int i = 0; i < DRAFT_ENDPOINTS.size(); i++) {
-                final int index = i + 1;
-                final DraftEndpoint ep = DRAFT_ENDPOINTS.get(i);
-                body.add(new Label(() -> Component.translatable("part.mate.picked_row",
-                        index, ep.label())).color(0xFF7CE7FF).overflow(Label.Overflow.WRAP));
+        final int count = DRAFT_ENDPOINTS.size();
+        for (int i = 0; i < count; i++) {
+            final int index = i + 1;
+            final String label = DRAFT_ENDPOINTS.get(i).label();
+            body.add(new Label(() -> Component.translatable("part.mate.picked_row",
+                    index, label)).color(0xFF7CE7FF).overflow(Label.Overflow.WRAP));
+        }
+        if (count < 2) {
+            body.add(new Label(Component.translatable(count == 0
+                    ? "part.mate.pick_first" : "part.mate.pick_second"))
+                    .color(0xFFB9C0EE));
+            body.add(new Button(Component.translatable("part.mate.cancel"),
+                    AssemblyMateUi::cancel).width(Widget.FILL));
+            if (!lastStatus.isEmpty()) {
+                addStatus(body);
             }
-            if (DRAFT_ENDPOINTS.isEmpty()) {
-                body.add(new Label(Component.translatable("part.mate.pick_first"))
-                        .color(0xFFB9C0EE));
-            } else if (DRAFT_ENDPOINTS.size() == 1) {
-                body.add(new Label(Component.translatable("part.mate.pick_second"))
-                        .color(0xFFB9C0EE));
-            } else {
-                body.add(new Label(Component.translatable("part.mate.ready_apply"))
-                        .color(0xFF88DD99));
+            buildMateList(body, bodyId);
+            return;
+        }
+        final List<AssemblyMateKind> usable = availableKinds();
+        if (usable.isEmpty()) {
+            body.add(new Label(Component.translatable("part.mate.no_kind"))
+                    .color(0xFFFF6655).overflow(Label.Overflow.WRAP));
+        } else {
+            body.add(new Label(Component.translatable("part.mate.choose_kind_after"))
+                    .color(0xFFFFCC55));
+            for (int i = 0; i < usable.size(); i += 2) {
+                final Container row = new Container();
+                row.layout = Layouts.hbox(2, 2);
+                row.prefH = 13;
+                for (int k = i; k < Math.min(i + 2, usable.size()); k++) {
+                    final AssemblyMateKind kind = usable.get(k);
+                    final Button btn = new Button(Component.translatable(kind.labelKey()),
+                            () -> chooseKind(kind));
+                    btn.toggled = kind == draftKind;
+                    btn.width(Widget.FILL);
+                    row.add(btn);
+                }
+                body.add(row);
             }
-            if (draftKind.needsValue()) {
-                final String key = draftKind == AssemblyMateKind.ANGLE
+        }
+        if (draftKind != null) {
+            final AssemblyMateKind chosen = draftKind;
+            body.add(new Label(Component.translatable("part.mate.current",
+                    Component.translatable(chosen.labelKey()))).color(0xFFFFCC55));
+            if (chosen.needsValue()) {
+                final String key = chosen == AssemblyMateKind.ANGLE
                         ? "part.mate.value.angle" : "part.mate.value.distance";
                 body.add(new Label(Component.translatable(key)).color(0xFF8FA0D8));
                 final TextField field = new TextField(draftValue);
@@ -416,28 +508,31 @@ public final class AssemblyMateUi {
                 field.changed(v -> draftValue = v);
                 body.add(field);
             }
-            body.add(new Checkbox(() -> draftFlip, on -> {
-                draftFlip = on;
-            }, () -> Component.translatable("part.mate.flip")));
-            final Button apply = new Button(Component.translatable("part.mate.apply"),
-                    AssemblyMateUi::apply);
-            apply.enabled = DRAFT_ENDPOINTS.size() == 2;
-            apply.width(Widget.FILL);
-            body.add(apply);
-            body.add(new Button(Component.translatable("part.mate.reset_picks"),
-                    AssemblyMateUi::resetPicks).width(Widget.FILL));
-            body.add(new Button(Component.translatable("part.mate.cancel"),
-                    AssemblyMateUi::cancel).width(Widget.FILL));
+            body.add(new Checkbox(() -> draftFlip, on -> draftFlip = on,
+                    () -> Component.translatable("part.mate.flip")));
+            body.add(new Label(Component.translatable("part.mate.finish_hint"))
+                    .color(0xFF88DD99).overflow(Label.Overflow.WRAP));
         }
+        body.add(new Button(Component.translatable("part.mate.reset_picks"),
+                AssemblyMateUi::resetPicks).width(Widget.FILL));
+        body.add(new Button(Component.translatable("part.mate.cancel"),
+                AssemblyMateUi::cancel).width(Widget.FILL));
         if (!lastStatus.isEmpty()) {
-            final Component status = Component.translatable(lastStatus);
-            final Component full = lastStatusDetail == null || lastStatusDetail.isEmpty()
-                    ? status : status.copy().append(Component.literal(" · " + lastStatusDetail));
-            body.add(new Label(() -> full)
-                    .color(lastStatusError ? 0xFFFF6655 : 0xFF88DD99)
-                    .overflow(Label.Overflow.WRAP));
+            addStatus(body);
         }
         buildMateList(body, bodyId);
+    }
+
+    private static void addStatus(final Container body) {
+        final String key = lastStatus;
+        final boolean error = lastStatusError;
+        final String detail = lastStatusDetail == null ? "" : lastStatusDetail;
+        final Component status = Component.translatable(key);
+        final Component full = detail.isEmpty()
+                ? status : status.copy().append(Component.literal(" · " + detail));
+        body.add(new Label(() -> full)
+                .color(error ? 0xFFFF6655 : 0xFF88DD99)
+                .overflow(Label.Overflow.WRAP));
     }
 
     private static void buildMateList(final Container body, final UUID bodyId) {
@@ -463,8 +558,9 @@ public final class AssemblyMateUi {
             final Component line = Component.translatable(mate.kind().labelKey())
                     .copy().append(Component.literal(" · " + shortId(mate.id()) + valueText
                             + (mate.flip() ? " · ⇄" : "")));
+            final String statusKey = statusKey(status);
             final Label row = new Label(() -> line.copy().append(Component.literal(" · "))
-                    .append(Component.translatable(statusKey(status))));
+                    .append(Component.translatable(statusKey)));
             row.color(status == AssemblyMateSolver.Status.ACTIVE ? 0xFFCFD8FF
                     : status == AssemblyMateSolver.Status.DISABLED
                     ? 0xFF8FA0D8 : 0xFFFF6655);

@@ -349,8 +349,10 @@ public final class SketchRenderer {
         }
         // 不能因为「没有草图」就提前返回：选面阶段恰恰是一张草图都还没有的时候，
         // 那三块基准板必须画出来，否则玩家看不到该点哪里。
+        final List<PartInstance> assemblyPreviews = partSpace ? List.of()
+                : com.ovo.sablestopnow.client.part.AssemblyUi.previewInstances();
         if (sketches.isEmpty() && !SketchClient.active() && solids.isEmpty()
-                && !PartPlacement.active() && !partSpace) {
+                && !PartPlacement.active() && assemblyPreviews.isEmpty() && !partSpace) {
             return;
         }
         final Map<UUID, ClientSubLevel> byId = new HashMap<>();
@@ -382,8 +384,12 @@ public final class SketchRenderer {
                 if (sub.isRemoved() || sub.renderPose() == null) {
                     continue;
                 }
-                for (final PartInstance instance
+                for (final PartInstance rawInstance
                         : ClientPartInstances.renderableOfBody(level, sub.getUniqueId())) {
+                    final com.ovo.sablestopnow.part.InstanceTransform dragPreview =
+                            com.ovo.sablestopnow.client.model.ModelInput.dragPreviewFor(rawInstance.id());
+                    final PartInstance instance = dragPreview == null ? rawInstance
+                            : rawInstance.withTransform(dragPreview);
                     final Pose3dc ipose = ClientPartInstances.pose(sub, instance);
                     if (ipose == null) {
                         continue;
@@ -402,6 +408,20 @@ public final class SketchRenderer {
                     if (ppose != null) {
                         renderInstances.add(new RenderInstance(ppose, preview,
                                 SolidClientState.placedOfPart(level, preview.partId())));
+                    }
+                }
+            }
+            // P4：克隆/阵列/镜像参数预览（不落盘；半透明显示当前参数的结果）。
+            if (!assemblyPreviews.isEmpty()) {
+                final ClientSubLevel psub = byId.get(
+                        com.ovo.sablestopnow.client.model.ModelMode.selectedModel());
+                if (psub != null && psub.renderPose() != null) {
+                    for (final PartInstance preview : assemblyPreviews) {
+                        final Pose3dc ppose = ClientPartInstances.pose(psub, preview);
+                        if (ppose != null) {
+                            renderInstances.add(new RenderInstance(ppose, preview,
+                                    SolidClientState.placedOfPart(level, preview.partId())));
+                        }
                     }
                 }
             }

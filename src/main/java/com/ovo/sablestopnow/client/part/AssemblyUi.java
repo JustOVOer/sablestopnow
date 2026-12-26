@@ -87,13 +87,71 @@ public final class AssemblyUi {
     }
 
     public static void selectFunction(@Nullable final Function next) {
-        function = next == null ? Function.NONE : next;
+        final Function target = next == null ? Function.NONE : next;
+        if (target != Function.MATES && AssemblyMateUi.active()) {
+            AssemblyMateUi.resetSilent();
+            if (com.ovo.sablestopnow.client.model.ModelTools.MATE_PICK.equals(ModelMode.tool())) {
+                ModelMode.setTool(com.ovo.sablestopnow.client.model.ModelTools.NONE);
+            }
+        }
+        function = target;
+        if (target == Function.MATES) {
+            // 用户反馈 #8：点配合先进入“选元素”状态，选完两端后再在左栏选可用类型。
+            AssemblyMateUi.begin();
+        }
+        ModelUi.showLeftPanel();
         ModelUi.forceRefreshTop();
         ModelUi.forceRefreshLeft();
     }
 
     public static void resetFunction() {
         function = Function.NONE;
+    }
+
+    /** 取消/关闭左栏：清空当前功能草稿。 */
+    public static void cancelPanel() {
+        function = Function.NONE;
+        editingOperationId = null;
+        SELECTED_SOURCES.clear();
+        inspectedInstance = null;
+        lastStatus = "";
+        if (AssemblyMateUi.active()) {
+            AssemblyMateUi.resetSilent();
+        }
+        if (com.ovo.sablestopnow.client.model.ModelTools.MATE_PICK.equals(ModelMode.tool())) {
+            ModelMode.setTool(com.ovo.sablestopnow.client.model.ModelTools.NONE);
+        }
+    }
+
+    /**
+     * 左栏底部“完成”：保存当前装配体操作并关闭左栏。
+     * 返回 true 表示保存成功或没有待保存内容，可以关闭。
+     */
+    public static boolean commit() {
+        if (function == Function.MATES) {
+            return !AssemblyMateUi.active() || AssemblyMateUi.apply();
+        }
+        if (editingOperationId != null) {
+            final Minecraft mc = Minecraft.getInstance();
+            final ResourceLocation dim = mc == null || mc.level == null
+                    ? null : mc.level.dimension().location();
+            final PartInstanceData data = dim == null ? null : PartClientState.instanceData(dim);
+            final PartOperation op = data == null ? null : data.operations().get(editingOperationId);
+            if (op != null) {
+                PartNetworking.sendInstanceAction("update_operation", op.id(), null, "",
+                        paramsFor(op.kind()));
+                setStatus("part.assembly.updated", false);
+            }
+            editingOperationId = null;
+            return true;
+        }
+        if (function == Function.CLONE || function == Function.PATTERN
+                || function == Function.MIRROR) {
+            return createOperation(function == Function.CLONE ? PartOperation.Kind.CLONE
+                    : function == Function.PATTERN ? PartOperation.Kind.PATTERN
+                    : PartOperation.Kind.MIRROR);
+        }
+        return true;
     }
 
     public static Function function() {
@@ -130,6 +188,8 @@ public final class AssemblyUi {
             function = functionForKind(kind);
         }
         ModelUi.switchTab(com.ovo.sablestopnow.client.model.ModelTools.TAB_ASSEMBLY);
+        ModelUi.showLeftPanel();
+        ModelUi.forceRefreshLeft();
     }
 
     private static void resetDefaults(final PartOperation.Kind kind) {
@@ -312,6 +372,8 @@ public final class AssemblyUi {
                     + "→" + op.resultInstanceIds().size();
             body.add(new Button(Component.literal(label), () -> {
                 editingOperationId = op.id();
+                SELECTED_SOURCES.clear();
+                SELECTED_SOURCES.addAll(op.sourceInstanceIds());
                 prefillFrom(op);
                 setStatus("part.assembly.edit_loaded", false);
                 ModelUi.forceRefreshLeft();
@@ -463,8 +525,11 @@ public final class AssemblyUi {
                 addField(body, "part.assembly.clone.rx", cloneRx, v -> cloneRx = v);
                 addField(body, "part.assembly.clone.ry", cloneRy, v -> cloneRy = v);
                 addField(body, "part.assembly.clone.rz", cloneRz, v -> cloneRz = v);
-                body.add(new Button(Component.translatable("part.assembly.create_clone"), () ->
-                        createOperation(PartOperation.Kind.CLONE)).width(Widget.FILL));
+                body.add(new Button(Component.translatable("part.assembly.create_clone"), () -> {
+                    if (createOperation(PartOperation.Kind.CLONE)) {
+                        ModelUi.hideLeftPanel();
+                    }
+                }).width(Widget.FILL));
             }
             case PATTERN -> {
                 body.add(new Label(Component.translatable("part.assembly.pattern_params"))
@@ -479,8 +544,11 @@ public final class AssemblyUi {
                 addField(body, "part.assembly.pattern.d2z", patD2z, v -> patD2z = v);
                 addField(body, "part.assembly.pattern.n2", patN2, v -> patN2 = v);
                 addField(body, "part.assembly.pattern.s2", patS2, v -> patS2 = v);
-                body.add(new Button(Component.translatable("part.assembly.create_pattern"), () ->
-                        createOperation(PartOperation.Kind.PATTERN)).width(Widget.FILL));
+                body.add(new Button(Component.translatable("part.assembly.create_pattern"), () -> {
+                    if (createOperation(PartOperation.Kind.PATTERN)) {
+                        ModelUi.hideLeftPanel();
+                    }
+                }).width(Widget.FILL));
             }
             case MIRROR -> {
                 body.add(new Label(Component.translatable("part.assembly.mirror_params"))
@@ -501,8 +569,11 @@ public final class AssemblyUi {
                 addField(body, "part.assembly.mirror.offset", mirrorOffset, v -> mirrorOffset = v);
                 body.add(new Label(() -> Component.translatable("part.assembly.mirror.axis_now", mirrorAxis))
                         .color(0xFFB9C0EE));
-                body.add(new Button(Component.translatable("part.assembly.create_mirror"), () ->
-                        createOperation(PartOperation.Kind.MIRROR)).width(Widget.FILL));
+                body.add(new Button(Component.translatable("part.assembly.create_mirror"), () -> {
+                    if (createOperation(PartOperation.Kind.MIRROR)) {
+                        ModelUi.hideLeftPanel();
+                    }
+                }).width(Widget.FILL));
             }
         }
     }
@@ -517,13 +588,13 @@ public final class AssemblyUi {
         body.add(field);
     }
 
-    private static void createOperation(final PartOperation.Kind kind) {
+    private static boolean createOperation(final PartOperation.Kind kind) {
         final Minecraft mc = Minecraft.getInstance();
         final UUID bodyId = ModelMode.selectedModel();
         if (mc == null || mc.level == null || bodyId == null || SELECTED_SOURCES.isEmpty()) {
             setStatus("part.assembly.need_sources", true);
             ModelUi.forceRefreshLeft();
-            return;
+            return false;
         }
         final PartInstanceData live = PartClientState.instanceData(mc.level.dimension().location());
         for (final UUID id : SELECTED_SOURCES) {
@@ -531,12 +602,12 @@ public final class AssemblyUi {
             if (inst == null || !bodyId.equals(inst.bodyId())) {
                 setStatus("part.assembly.need_sources", true);
                 ModelUi.forceRefreshLeft();
-                return;
+                return false;
             }
             if (inst.driver() != null) {
                 setStatus("part.assembly.linked_source_blocked", true);
                 ModelUi.forceRefreshLeft();
-                return;
+                return false;
             }
         }
         final CompoundTag data = new CompoundTag();
@@ -546,6 +617,72 @@ public final class AssemblyUi {
         PartNetworking.sendInstanceAction("create_operation", bodyId, UUID.randomUUID(), "", data);
         setStatus("part.assembly.created", false);
         ModelUi.forceRefreshLeft();
+        return true;
+    }
+
+    /**
+     * 当前阵列/克隆/镜像参数下的实时预览实例（不落盘）。
+     * 渲染层把它们与真实实例一起画出来，参数一改预览立刻跟变。
+     */
+    public static List<PartInstance> previewInstances() {
+        final PartOperation.Kind kind = switch (function) {
+            case CLONE -> PartOperation.Kind.CLONE;
+            case PATTERN -> PartOperation.Kind.PATTERN;
+            case MIRROR -> PartOperation.Kind.MIRROR;
+            default -> null;
+        };
+        if (kind == null || SELECTED_SOURCES.isEmpty()) {
+            return List.of();
+        }
+        final Minecraft mc = Minecraft.getInstance();
+        if (mc == null || mc.level == null) {
+            return List.of();
+        }
+        final UUID bodyId = ModelMode.selectedModel();
+        if (bodyId == null) {
+            return List.of();
+        }
+        final ResourceLocation dim = mc.level.dimension().location();
+        final List<PartInstance> sources = new ArrayList<>();
+        for (final UUID id : SELECTED_SOURCES) {
+            final PartInstance inst = PartClientState.instance(dim, id);
+            if (inst != null && inst.bodyId().equals(bodyId) && inst.driver() == null) {
+                sources.add(inst);
+            }
+        }
+        if (sources.isEmpty()) {
+            return List.of();
+        }
+        final CompoundTag params = paramsFor(kind);
+        final org.joml.Vector3d centroid = new org.joml.Vector3d();
+        for (final PartInstance src : sources) {
+            centroid.add(src.transform().x(), src.transform().y(), src.transform().z());
+        }
+        centroid.div(sources.size());
+        final List<PartInstance> out = new ArrayList<>();
+        for (final PartInstance src : sources) {
+            final int slots = kind == PartOperation.Kind.PATTERN
+                    ? com.ovo.sablestopnow.part.PartOperationMath.slotCount(kind, params) : 1;
+            for (int slot = kind == PartOperation.Kind.PATTERN ? 1 : 0; slot <= slots; slot++) {
+                final com.ovo.sablestopnow.part.InstanceTransform next =
+                        com.ovo.sablestopnow.part.PartOperationMath.resultTransform(kind, params, src.transform(),
+                                centroid, slot);
+                if (next == null) {
+                    continue;
+                }
+                final long msb = 0x50524556494557L ^ src.id().getMostSignificantBits()
+                        ^ ((long) slot * 0x9E3779B97F4A7C15L);
+                final long lsb = src.id().getLeastSignificantBits()
+                        ^ ((long) kind.ordinal() * 0xBF58476D1CE4E5B9L);
+                out.add(new PartInstance(new UUID(msb, lsb), src.partId(), bodyId, 1,
+                        "preview", next, true, true, false, false, null, 0));
+            }
+        }
+        return out;
+    }
+
+    public static boolean hasPreview() {
+        return !previewInstances().isEmpty();
     }
 
     private static CompoundTag paramsFor(final PartOperation.Kind kind) {

@@ -186,7 +186,10 @@ public class MenuList extends Container {
 
         @Override
         public void update(final UiContext ctx, final double dt) {
-            hover.to(ctx.isHovered(this) && entry.enabled ? 1.0 : 0.0).tick(ctx.animations, dt);
+            // 右键菜单滑出后立即跟手高亮：用屏幕几何直接判悬停（不完全依赖 mouseMoved 派发）。
+            final boolean over = entry.enabled && ctx.mouseX >= x && ctx.mouseX < x + w
+                    && ctx.mouseY >= y && ctx.mouseY < y + h;
+            hover.to(over ? 1.0 : 0.0).tick(ctx.animations, Math.min(dt, 0.05));
         }
 
         @Override
@@ -210,8 +213,12 @@ public class MenuList extends Container {
                 UiDraw.rect(g, x, y + h / 2, w, 1, th.borderSoft);
                 return;
             }
-            if (hover.value() > 0.001) {
-                UiDraw.rect(g, x, y, w, h, Anim.lerpColor(0x00000000, th.accent, hover.f() * 0.85f));
+            final float hot = hover.f();
+            if (hot > 0.001f) {
+                // 更亮、更明确的高亮，让鼠标当前指向的选项一眼可见。
+                UiDraw.rect(g, x, y, w, h, Anim.lerpColor(0x00000000, th.accentHover,
+                        Math.min(1.0f, hot * 0.95f)));
+                UiDraw.rect(g, x, y, 2, h, Anim.lerpColor(0x00000000, th.sweep, hot));
             }
             final int accent = entry.accent != 0 ? entry.accent : th.accentHover;
             if (entry.checked) {
@@ -233,7 +240,8 @@ public class MenuList extends Container {
                 tx += h - 3;
             }
             final int shortcutW = entry.shortcut == null ? 0 : ctx.textW(entry.shortcut) + 4;
-            final int color = entry.enabled ? th.text : th.textDisabled;
+            final int color = !entry.enabled ? th.textDisabled
+                    : hot > 0.35f ? 0xFFFFFFFF : th.text;
             UiDraw.text(g, ctx.font, UiDraw.ellipsize(ctx.font, entry.label.getString(),
                             w - (tx - x) - shortcutW - 4, th.fontScale),
                     tx, textY(ctx, y, h), color, th.fontScale, false);

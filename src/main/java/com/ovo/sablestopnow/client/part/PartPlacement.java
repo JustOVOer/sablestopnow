@@ -208,6 +208,7 @@ public final class PartPlacement {
         ModelUi.forceRefreshTop();
         ModelUi.forceRefreshLeft();
         ModelUi.forceRefreshTree();
+        ModelUi.hideLeftPanel();
     }
 
     private static void clearHit() {
@@ -300,6 +301,7 @@ public final class PartPlacement {
         ModelMode.prompt("part.placement.placed");
         ModelUi.forceRefreshTree();
         ModelUi.forceRefreshLeft();
+        ModelUi.hideLeftPanel();
         return true;
     }
 

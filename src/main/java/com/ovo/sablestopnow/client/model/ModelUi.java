@@ -89,6 +89,7 @@ public final class ModelUi {
         }
         LEFT_SLIDE.snap(0.0);
         pendingLeftSignature = null;
+        leftPanelVisible = true;
         // 选择标记层先开：它是 HUD 层里最底下的一层，面板会画在它上面（层顺序 = 注册顺序）
         buildPicks();
         // 左右栏先注册、上边栏后注册 ⇒ 上边栏始终画在最上层，动画期间也不会被侧栏盖住。
@@ -108,6 +109,7 @@ public final class ModelUi {
         LEFT_SLIDE.snap(0.0);
         pendingLeftSignature = null;
         leftPanelInitialized = false;
+        leftPanelVisible = false;
         lastLeftMenuKey = null;
         tree = null;
         leftBody = null;
@@ -1859,6 +1861,37 @@ public final class ModelUi {
     private static String lastLeftMenuKey;
     /** 是否完成过至少一次左栏构建；不能用 lastLeftSignature==null 判断，forceRefreshLeft 会主动清空它。 */
     private static boolean leftPanelInitialized;
+    /** 左栏是否显示（零件/装配体面板点“完成/取消”后可关闭，点功能键再打开）。 */
+    private static boolean leftPanelVisible = true;
+
+    /** 显示左栏（零件/装配体功能入口、工具启动时调用）。 */
+    public static void showLeftPanel() {
+        if (!ModelMode.isOn()) {
+            return;
+        }
+        if (Ui.layer(LAYER_LEFT) == null) {
+            buildLeft();
+        }
+        leftPanelVisible = true;
+        final UiLayer layer = Ui.layer(LAYER_LEFT);
+        if (layer != null) {
+            layer.visible = true;
+        }
+        lastLeftSignature = null;
+        pendingLeftSignature = null;
+        refreshLeftPanel();
+    }
+
+    /** 关闭左栏界面（零件/装配体操作“完成/取消”后调用）。 */
+    public static void hideLeftPanel() {
+        leftPanelVisible = false;
+        pendingLeftSignature = null;
+        final UiLayer layer = Ui.layer(LAYER_LEFT);
+        if (layer != null) {
+            layer.visible = false;
+            layer.root.closePopup();
+        }
+    }
 
     /** 把水平滑动量写到左栏内容的每个直接子元素上（面板/标题/底部按钮不跟着动）。 */
     private static void applyLeftSlide(final float offset) {
@@ -3921,6 +3954,7 @@ public final class ModelUi {
         }
         TAB.set(tab);
         buildTop();
+        showLeftPanel();
         refreshLeftPanel();
     }
 
@@ -6193,7 +6227,7 @@ public final class ModelUi {
         refreshLeftPanel();
 
         layer.root.add(panel);
-        layer.visible = true;
+        layer.visible = leftPanelVisible;
     }
 
     /**
@@ -6456,7 +6490,7 @@ public final class ModelUi {
 
     public static void refreshLeftPanel() {
         final Container body = leftBody;
-        if (body == null) {
+        if (body == null || !leftPanelVisible) {
             return;
         }
         // ⚠ 只在「内容真的会变」时才重建：以前每 12 帧无条件重建一次，
@@ -7400,8 +7434,35 @@ public final class ModelUi {
 
     /** 文本编辑/贴图等其它“完成”动作的原始入口（供上面的分支复用）✓。 */
     public static void completeTool() {
+        // 零件/装配体左栏底部“完成”：保存当前操作并关闭左栏界面（用户反馈 #6）。
         if (com.ovo.sablestopnow.client.part.PartPlacement.active()) {
-            com.ovo.sablestopnow.client.part.PartPlacement.confirm();
+            if (com.ovo.sablestopnow.client.part.PartPlacement.confirm()) {
+                hideLeftPanel();
+            }
+            return;
+        }
+        // 零件空间/世界内编辑里正在创建特征（草图/拉伸/圆角等）时，底部“完成”仍归特征工具，
+        // 不能被零件 tab 的确认逻辑抢走。
+        if (ModelTools.TAB_ASSEMBLY.equals(TAB.get())
+                && (com.ovo.sablestopnow.client.part.AssemblyMateUi.active()
+                        || ModelTools.NONE.equals(ModelMode.tool()))) {
+            final boolean ok = com.ovo.sablestopnow.client.part.AssemblyUi.commit();
+            if (ok) {
+                if (ModelTools.MATE_PICK.equals(ModelMode.tool())) {
+                    ModelMode.setTool(ModelTools.NONE);
+                }
+                hideLeftPanel();
+                buildTop();
+                refreshTreeNow();
+            }
+            return;
+        }
+        if (ModelTools.TAB_PART.equals(TAB.get())
+                && ModelTools.NONE.equals(ModelMode.tool())) {
+            com.ovo.sablestopnow.client.part.PartUi.commit();
+            hideLeftPanel();
+            buildTop();
+            refreshTreeNow();
             return;
         }
         if (com.ovo.sablestopnow.client.part.AssemblyMateUi.active()) {
@@ -7500,8 +7561,17 @@ public final class ModelUi {
      * 取消都必须回到干净状态。以前它只清工具，施力点/耦合的选中会留着，
      * 于是左栏看起来「取消失败了」。 */
     public static void cancelTool() {
+        final boolean closePartPanel = com.ovo.sablestopnow.client.part.PartPlacement.active()
+                || com.ovo.sablestopnow.client.part.AssemblyMateUi.active()
+                || ((ModelTools.TAB_PART.equals(TAB.get())
+                        || ModelTools.TAB_ASSEMBLY.equals(TAB.get()))
+                        && ModelTools.NONE.equals(ModelMode.tool()));
         if (com.ovo.sablestopnow.client.part.PartPlacement.active()) {
             com.ovo.sablestopnow.client.part.PartPlacement.resetSilent();
+        }
+        if (closePartPanel) {
+            com.ovo.sablestopnow.client.part.PartUi.cancelPanel();
+            com.ovo.sablestopnow.client.part.AssemblyUi.cancelPanel();
         }
         com.ovo.sablestopnow.client.anim.AnimUi.cancel();
         textEditingSolid = null;
@@ -7522,6 +7592,9 @@ public final class ModelUi {
         sketchAwaitingStart = false;
         ModelMode.setTool(ModelTools.NONE);
         ModelMode.clearPicks();
+        if (closePartPanel) {
+            hideLeftPanel();
+        }
         afterEdit();
     }
 
@@ -7639,6 +7712,12 @@ public final class ModelUi {
           }
         ModelMode.setTool(toolId);
         ModelMode.clearPicks();
+        // 进入任何模型工具时左栏必须显示（之前可能在零件/装配体面板被关闭）。
+        leftPanelVisible = true;
+        final UiLayer leftLayer = Ui.layer(LAYER_LEFT);
+        if (leftLayer != null) {
+            leftLayer.visible = true;
+        }
         // 工具切换/重置后强制重建左栏：同一工具再点一次时签名可能没变，
         // 不重建会留下上一次的源列表/参数（"第二次进入还留着上次状态"）
         lastLeftSignature = null;

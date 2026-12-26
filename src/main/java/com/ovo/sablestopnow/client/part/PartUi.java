@@ -77,17 +77,65 @@ public final class PartUi {
     public static void setLibraryOpen(final boolean open) {
         if (open) {
             function = Function.LIBRARY;
+            ModelUi.showLeftPanel();
         }
     }
 
     public static void selectFunction(@Nullable final Function next) {
         function = next == null ? Function.NONE : next;
+        ModelUi.showLeftPanel();
         ModelUi.forceRefreshTop();
         ModelUi.forceRefreshLeft();
     }
 
     public static void resetFunction() {
         function = Function.NONE;
+    }
+
+    /** 左栏底部“取消”：清空当前零件面板状态并关闭。 */
+    public static void cancelPanel() {
+        function = Function.NONE;
+        lastStatus = "";
+    }
+
+    /**
+     * 左栏底部“完成”：保存当前零件面板里可提交的内容（新建名称/重命名），
+     * 返回后由 ModelUi 关闭左栏。
+     */
+    public static boolean commit() {
+        final Minecraft mc = Minecraft.getInstance();
+        final Level level = mc == null ? null : mc.level;
+        if (function == Function.NEW) {
+            final String name = draftName == null ? "" : draftName.trim();
+            if (!name.isEmpty()) {
+                PartNetworking.sendAction("create_space", UUID.randomUUID(),
+                        PartNetworking.ZERO, name, null);
+                draftName = "";
+                setStatus("part.new.created_space", false);
+            }
+            return true;
+        }
+        final PartDefinition selected = selectedDefinition == null ? null
+                : PartClientState.definition(selectedDefinition);
+        if (selected != null && function == Function.LIBRARY
+                && renameDraft != null && !renameDraft.trim().isEmpty()
+                && !renameDraft.trim().equals(selected.name())) {
+            PartNetworking.sendAction("rename", selected.id(), PartNetworking.ZERO,
+                    renameDraft.trim(), null);
+            setStatus("part.library.renamed", false);
+        }
+        if (selected != null && function == Function.FAVORITES) {
+            final PartFavorite fav = selectedFavorite == null ? null
+                    : liveFavorite(selected.id(), selectedFavorite);
+            if (fav != null && favoriteRenameDraft != null
+                    && !favoriteRenameDraft.trim().isEmpty()
+                    && !favoriteRenameDraft.trim().equals(fav.name())) {
+                PartNetworking.sendInstanceAction("favorite_rename", selected.id(),
+                        fav.id(), favoriteRenameDraft.trim(), new CompoundTag());
+                setStatus("part.favorites.renamed", false);
+            }
+        }
+        return true;
     }
 
     public static Function function() {
@@ -100,6 +148,7 @@ public final class PartUi {
         renameDraftFor = null;
         setStatus("part.library.rename_hint", false);
         ModelUi.switchTab(com.ovo.sablestopnow.client.model.ModelTools.TAB_PART);
+        ModelUi.showLeftPanel();
         ModelUi.forceRefreshLeft();
     }
 
@@ -109,6 +158,7 @@ public final class PartUi {
         selectedFavoriteFor = definitionId;
         favoriteRenameFor = null;
         function = Function.FAVORITES;
+        ModelUi.showLeftPanel();
         ModelUi.forceRefreshLeft();
     }
 

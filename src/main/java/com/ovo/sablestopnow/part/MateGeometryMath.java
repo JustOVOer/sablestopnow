@@ -236,6 +236,44 @@ public final class MateGeometryMath {
         return out;
     }
 
+    /** 从某个重建面直接提取候选（客户端拾取/高亮共用，保证与模型重建面一致）。 */
+    public static List<Candidate> faceCandidates(final UUID featureId, final Features.Face face) {
+        if (featureId == null || face == null) {
+            return List.of();
+        }
+        return candidates(featureId, List.of(face), List.of());
+    }
+
+    /**
+     * 在重建特征图中找出某个配合几何实际来自的那个重建面。
+     *
+     * <p>渲染高亮用它直接高亮鼠标所指的真实面（三角形填充 + 边界），而不是抽象线框。
+     */
+    @Nullable
+    public static Features.Face sourceFace(final UUID featureId, final MateGeom expected,
+                                           final List<Solid.Placed> placedList) {
+        if (featureId == null || expected == null || placedList == null) {
+            return null;
+        }
+        for (final Solid.Placed placed : placedList) {
+            if (placed == null || placed.solid() == null) {
+                continue;
+            }
+            final Features.Graph graph = Features.of(placed);
+            if (!featureId.equals(graph.solidId())) {
+                continue;
+            }
+            for (final Features.Face face : graph.faces()) {
+                for (final Candidate candidate : faceCandidates(featureId, face)) {
+                    if (expected.approxEquals(candidate.geom(), DIRECTION_EPS)) {
+                        return face;
+                    }
+                }
+            }
+        }
+        return null;
+    }
+
     /**
      * 严格重匹配：同 featureId 且几何近似一致；不按最近坐标猜别的几何。
      */
@@ -254,6 +292,37 @@ public final class MateGeometryMath {
             }
         }
         return null;
+    }
+
+    /**
+     * 创建配合时的宽容匹配：同 featureId 且同几何类型，取几何最接近的一个候选。
+     * 只用于“用户刚在模型上选中并提交”的端点（几何应由重建面重新规范化）；
+     * 定义编辑后的自动重匹配仍走严格的 {@link #match}。
+     */
+    @Nullable
+    public static Candidate matchLoose(final UUID featureId, final MateGeom expected,
+                                       final List<Candidate> candidates) {
+        if (featureId == null || expected == null || candidates == null) {
+            return null;
+        }
+        Candidate best = null;
+        double bestScore = Double.MAX_VALUE;
+        for (final Candidate candidate : candidates) {
+            if (!candidate.featureId().equals(featureId)
+                    || candidate.geom().kind() != expected.kind()) {
+                continue;
+            }
+            final MateGeom g = candidate.geom();
+            final double score = expected.origin().distance(g.origin())
+                    + expected.direction().distance(g.direction())
+                    + Math.abs(expected.radius() - g.radius())
+                    + Math.abs(expected.length() - g.length());
+            if (score < bestScore) {
+                bestScore = score;
+                best = candidate;
+            }
+        }
+        return best;
     }
 
     private static void addFaces(final Map<String, Candidate> out, final UUID featureId,

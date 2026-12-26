@@ -62,11 +62,18 @@ public final class AssemblyMateService {
         }
         if (incoming.bodyId() == null || incoming.kind() == null
                 || !PartLibraryService.bodyPresent(level, incoming.bodyId())) {
+            SablestopNow.LOGGER.warn("[mate] apply rejected (body missing): body={} kind={} present={}",
+                    incoming.bodyId(), incoming.kind(),
+                    incoming.bodyId() != null && PartLibraryService.bodyPresent(level, incoming.bodyId()));
             feedback(player, "part.mate.error.body_missing", true, "");
             return;
         }
         final Validation checked = validateEndpoints(level, incoming);
         if (checked.error() != null) {
+            SablestopNow.LOGGER.warn("[mate] apply rejected ({}): body={} kind={} a={} b={}",
+                    checked.error(), incoming.bodyId(), incoming.kind(),
+                    incoming.a().isPart() ? incoming.a().part().geom().describe() : incoming.a().body().describe(),
+                    incoming.b().isPart() ? incoming.b().part().geom().describe() : incoming.b().body().describe());
             feedback(player, checked.error(), true, "");
             return;
         }
@@ -93,6 +100,10 @@ public final class AssemblyMateService {
         if (solved.changed()) {
             PartNetworking.broadcastInstances(level);
         }
+        SablestopNow.LOGGER.info("[mate] apply id={} body={} kind={} value={} converged={} changed={} iters={}",
+                normalized.id().toString().substring(0, 8), normalized.bodyId(),
+                normalized.kind(), normalized.value(), solved.solve().converged(),
+                solved.changed(), solved.solve().iterations());
         if (!solved.solve().converged()) {
             feedback(player, "part.mate.conflict", true, conflictDetail(solved.solve()));
             return;
@@ -150,6 +161,10 @@ public final class AssemblyMateService {
         final List<AssemblyMate> mates = AssemblyMateData.get(level).ofBody(bodyId);
         final AssemblyMateSolver.SolveResult result =
                 AssemblyMateSolver.solveBody(bodyId, list, mates);
+        if (!result.converged()) {
+            SablestopNow.LOGGER.warn("[mate] solve failed body={} iterations={} conflicts={}",
+                    bodyId, result.iterations(), conflictDetail(result));
+        }
         boolean changed = false;
         if (result.converged()) {
             for (final PartInstance inst : list) {
@@ -416,9 +431,20 @@ public final class AssemblyMateService {
         }
         final List<MateGeometryMath.Candidate> candidates = cache.computeIfAbsent(ref.partId(),
                 id -> candidatesForPart(level, id));
-        final MateGeometryMath.Candidate match = MateGeometryMath.match(ref.featureId(),
+        MateGeometryMath.Candidate match = MateGeometryMath.match(ref.featureId(),
                 ref.geom(), candidates);
         if (match == null) {
+            // 建模/客户端缓存可能有极小数值差异：创建配合时按同 featureId+同几何类型取最近候选，
+            // 并用服务端重建几何规范化；之后定义编辑的自动重匹配仍走严格 match。
+            match = MateGeometryMath.matchLoose(ref.featureId(), ref.geom(), candidates);
+            if (match != null) {
+                SablestopNow.LOGGER.info("[mate] endpoint normalized by loose match: feature={} kind={}",
+                        ref.featureId().toString().substring(0, 8), ref.geom().kind());
+            }
+        }
+        if (match == null) {
+            SablestopNow.LOGGER.warn("[mate] endpoint not found in rebuilt geometry: feature={} kind={} geom={}",
+                    ref.featureId().toString().substring(0, 8), ref.geom().kind(), ref.geom().describe());
             return null;
         }
         return MateEndpoint.ofPart(new PartGeomRef(ref.instanceId(), ref.partId(),

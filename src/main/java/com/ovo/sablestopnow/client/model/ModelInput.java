@@ -57,7 +57,7 @@ public final class ModelInput {
     /** 客户端的拖动目标点（绝对世界坐标，每帧发给服务端）。 */
     private static final Vector3d dragTarget = new Vector3d();
 
-    /** P5：Alt+左键拖动零件实例（与拖动整个结构区分开，保留旧结构拖动）。 */
+    /** P5：左键直接拖动零件实例（Alt 仍可作为辅助修饰键）。 */
     @Nullable
     private static UUID pendingDragInstance;
     @Nullable
@@ -67,6 +67,12 @@ public final class ModelInput {
     @Nullable
     private static com.ovo.sablestopnow.part.InstanceTransform draggingInstanceStart;
     private static final Vector3d draggingInstanceOffset = new Vector3d();
+    /** 客户端本地拖动预览：松手后等服务端同步追平再清除，避免回弹一帧。 */
+    @Nullable
+    private static UUID dragPreviewInstance;
+    @Nullable
+    private static com.ovo.sablestopnow.part.InstanceTransform dragPreviewTransform;
+    private static long dragPreviewUntil;
 
     private ModelInput() {
     }
@@ -116,9 +122,36 @@ public final class ModelInput {
         tickCameraDrag(window, mc, dx, dy);
         tickKeyboardMove(window, mc);
         tickModelDrag(window, mc, dx, dy);
+        tickDragPreviewSync(mc);
         tickSketchRightClick(window, mc);
         tickDimLabelDrag(window, mc);
         tickSketchEntityDrag(window, mc);
+    }
+
+    /** 当前实例的本地拖动预览变换（供渲染层立刻显示移动；松手后由服务端同步追平）。 */
+    @Nullable
+    public static com.ovo.sablestopnow.part.InstanceTransform dragPreviewFor(final UUID instanceId) {
+        if (instanceId == null || dragPreviewInstance == null
+                || dragPreviewTransform == null || !dragPreviewInstance.equals(instanceId)) {
+            return null;
+        }
+        return dragPreviewTransform;
+    }
+
+    private static void tickDragPreviewSync(final Minecraft mc) {
+        if (dragPreviewInstance == null || dragPreviewTransform == null
+                || draggingInstance != null) {
+            return;
+        }
+        final long now = System.currentTimeMillis();
+        final var live = mc == null || mc.level == null ? null
+                : com.ovo.sablestopnow.part.PartClientState.instance(
+                        mc.level.dimension().location(), dragPreviewInstance);
+        if (live == null || now > dragPreviewUntil
+                || live.transform().approxEquals(dragPreviewTransform, 1.0e-6)) {
+            dragPreviewInstance = null;
+            dragPreviewTransform = null;
+        }
     }
 
     /** 正在拖动的尺寸标签（约束下标 ✓ -1 = 没在拖 ✓）。 */
@@ -435,7 +468,7 @@ public final class ModelInput {
                 draggingModel, dragTarget.x, dragTarget.y, dragTarget.z, false));
     }
 
-    // ============ P5：零件实例拖动（Alt+左键，受新配合约束投影）============
+    // ============ P5：零件实例拖动（左键/Alt+左键，受配合约束投影）============
 
     private static void startInstanceDrag(final Minecraft mc, final UUID instanceId) {
         if (mc == null || mc.level == null || instanceId == null) {
@@ -454,6 +487,9 @@ public final class ModelInput {
         draggingInstanceBody = inst.bodyId();
         draggingInstanceStart = inst.transform();
         draggingInstanceOffset.zero();
+        dragPreviewInstance = instanceId;
+        dragPreviewTransform = inst.transform();
+        dragPreviewUntil = System.currentTimeMillis() + 3000L;
         ModelMode.selectModel(inst.bodyId());
         ModelMode.prompt("part.drag.dragging");
     }
@@ -508,6 +544,9 @@ public final class ModelInput {
             return;
         }
         final var projected = result.transforms().getOrDefault(draggingInstance, proposed);
+        dragPreviewInstance = draggingInstance;
+        dragPreviewTransform = projected;
+        dragPreviewUntil = System.currentTimeMillis() + 3000L;
         final net.minecraft.nbt.CompoundTag data = new net.minecraft.nbt.CompoundTag();
         data.put("transform", projected.save());
         com.ovo.sablestopnow.part.PartNetworking.sendInstanceAction("set_transform",
@@ -612,23 +651,27 @@ public final class ModelInput {
                     ModelMode.undoPick();
                     return true;
                 }
-                if ((modifiers & GLFW.GLFW_MOD_ALT) != 0
-                        && ModelTools.NONE.equals(ModelMode.tool())) {
+                if (ModelTools.NONE.equals(ModelMode.tool())) {
                     final var partHit = BoxPick.nearest(mc);
                     if (partHit != null && partHit.instanceId() != null) {
+                        // 用户反馈 #4：拖动零件 = 在所在物理结构内移动这个实例（不再要求 Alt）。
                         pendingDragInstance = partHit.instanceId();
                         pendingDragModel = null;
                         accumulated = 0.0;
+                        ModelMode.selectModel(partHit.body());
                         return true;
                     }
-                    ModelMode.prompt("part.drag.no_instance");
-                    return true;
+                    if ((modifiers & GLFW.GLFW_MOD_ALT) != 0) {
+                        ModelMode.prompt("part.drag.no_instance");
+                        return true;
+                    }
                 }
                 onLeftPress(mc);
                 return true;
             }
             case BUTTON_RIGHT -> {
-                ModelUi.openContextMenu(mc, Ui.mouseX(), Ui.mouseY());
+                com.ovo.sablestopnow.client.part.PartContextMenu.openWorld(mc,
+                        Ui.mouseX(), Ui.mouseY());
                 return true;
             }
             case BUTTON_MIDDLE -> {

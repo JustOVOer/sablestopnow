@@ -161,6 +161,8 @@ public final class PartContextMenu {
             AssemblyUi.openMates();
             ModelUi.switchTab(ModelTools.TAB_ASSEMBLY);
             AssemblyMateUi.setHighlightedMate(null);
+            AssemblyMateUi.begin();
+            ModelUi.showLeftPanel();
             ModelUi.forceRefreshLeft();
             ModelUi.forceRefreshTree();
         }));

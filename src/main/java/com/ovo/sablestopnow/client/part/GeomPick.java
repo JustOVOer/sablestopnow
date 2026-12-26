@@ -4,8 +4,6 @@ import com.ovo.sablestopnow.client.model.ModelCamera;
 import com.ovo.sablestopnow.client.model.ModelUi;
 import com.ovo.sablestopnow.geom.BodyMateGeometry;
 import com.ovo.sablestopnow.geom.ModelPick;
-import com.ovo.sablestopnow.part.AssemblyMateKind;
-import com.ovo.sablestopnow.part.AssemblyMateSolver;
 import com.ovo.sablestopnow.part.BodyGeomRef;
 import com.ovo.sablestopnow.part.MateEndpoint;
 import com.ovo.sablestopnow.part.MateGeom;
@@ -33,14 +31,14 @@ import java.util.List;
 import java.util.UUID;
 
 /**
- * 新配合的统一几何拾取（P5，§6.2 / §6.4）。
+ * 配合几何拾取（P5，§6.2 / §6.4）。
  *
- * <p>世界射线 → 实例局部 → 定义几何；当前只做同一装配体（同一 body）内部。
- * 与选择标记/正视此面共用同一套实例位姿换算。候选几何（圆/圆柱等）按面缓存，
- * 不在每帧重新拟合。
+ * <p>**不再先选配合类型**：射线直接命中模型重建出来的真实面/棱/点，按“重建元素”
+ * 生成端点（面=平面/圆柱轴，棱=直线/圆弧，角点=点）。两端选好以后由左栏列出
+ * 这对元素可用的配合类型（用户反馈 #8）。
  *
- * <p>元素过滤：先按配合类型只允许该类型可用的几何元素（重合/距离：点线面；
- * 角度：线面；同心：圆/圆柱轴），选定第一端后再按两端组合兼容性过滤。
+ * <p>拾取与悬停高亮使用同一套重建面逻辑（与 {@code FeatureHover} 一致）：
+ * 悬停到什么面/棱/点，选中的就是那个元素。
  */
 public final class GeomPick {
 
@@ -66,22 +64,20 @@ public final class GeomPick {
     }
 
     /**
-     * 每帧刷新悬停候选。
+     * 每帧刷新悬停候选（直接按重建元素选取，不按配合类型过滤）。
      *
-     * @param firstKind       第一端几何类型（未选为 null）
-     * @param firstInstanceId 第一端零件实例（第一端是结构面时为 null）
-     * @param firstIsBody     第一端是否结构面
+     * @param firstEndpoint 第一端（未选为 null），用于排除同一实例/结构面-结构面
      */
     public static void update(final Minecraft mc, final UUID targetBodyId,
-                              final AssemblyMateKind kind,
-                              @Nullable final MateGeomKind firstKind,
-                              @Nullable final UUID firstInstanceId,
-                              final boolean firstIsBody) {
+                              @Nullable final MateEndpoint firstEndpoint) {
         hover = null;
         if (mc == null || mc.level == null || mc.player == null || targetBodyId == null
-                || kind == null || mc.screen != null || ModelUi.pointerOverPanel()) {
+                || mc.screen != null || ModelUi.pointerOverPanel()) {
             return;
         }
+        final UUID firstInstanceId = firstEndpoint != null && firstEndpoint.isPart()
+                ? firstEndpoint.part().instanceId() : null;
+        final boolean firstIsBody = firstEndpoint != null && firstEndpoint.isBody();
         final Level level = mc.level;
         final Vec3 from = ModelCamera.rayOrigin(mc);
         final Vec3 dir = ModelCamera.rayDirection(mc);
@@ -94,7 +90,7 @@ public final class GeomPick {
         Hit best = null;
         double bestWorld = Double.MAX_VALUE;
 
-        // 1) 零件实例几何。
+        // 1) 零件实例上的重建面/棱/点。
         final Vec3 far = from.add(dir.scale(512.0));
         final Vector3d worldFar = new Vector3d(far.x, far.y, far.z);
         for (final ClientSubLevel sub : container.getAllSubLevels()) {
@@ -107,9 +103,6 @@ public final class GeomPick {
                     : ClientPartInstances.renderableOfBody(level, targetBodyId)) {
                 if (instance.driver() != null || !instance.mateEnabled()) {
                     continue;
-                }
-                if (firstKind != null && firstIsBody) {
-                    // 第一端是结构面时第二端仍可选任意零件；此条仅保留清晰语义。
                 }
                 if (firstInstanceId != null && firstInstanceId.equals(instance.id())) {
                     continue;
@@ -152,13 +145,6 @@ public final class GeomPick {
                         int chosenPriority = Integer.MAX_VALUE;
                         double chosenScore = Double.MAX_VALUE;
                         for (final MateGeom geom : faceCandidates(graph.solidId(), face)) {
-                            if (!AssemblyMateSolver.kindAllowed(kind, geom.kind())) {
-                                continue;
-                            }
-                            if (firstKind != null
-                                    && !AssemblyMateSolver.compatible(kind, firstKind, geom.kind())) {
-                                continue;
-                            }
                             final int priority = priority(geom.kind(), localHit, geom, tol);
                             final double score = score(geom.kind(), localHit, geom);
                             if (priority < chosenPriority
@@ -182,13 +168,10 @@ public final class GeomPick {
             }
         }
 
-        // 2) 所在物理结构方块面。
+        // 2) 所在物理结构的方块面。
         final ModelPick.BoxHit blockHit = ModelPick.raycastFrom(from, dir, 128.0);
         if (blockHit != null && blockHit.body() != null
                 && targetBodyId.equals(blockHit.body().getUniqueId())
-                && AssemblyMateSolver.kindAllowed(kind, MateGeomKind.PLANE)
-                && (firstKind == null
-                        || AssemblyMateSolver.compatible(kind, firstKind, MateGeomKind.PLANE))
                 && !firstIsBody) {
             final double worldDist = from.distanceTo(blockHit.baseHit());
             if (worldDist < bestWorld) {
@@ -214,7 +197,7 @@ public final class GeomPick {
         }
         final List<MateGeom> out = new ArrayList<>();
         for (final MateGeometryMath.Candidate candidate
-                : MateGeometryMath.candidates(featureId, List.of(face), List.of())) {
+                : MateGeometryMath.faceCandidates(featureId, face)) {
             out.add(candidate.geom());
         }
         cached = List.copyOf(out);

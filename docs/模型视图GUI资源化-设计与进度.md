@@ -108,6 +108,20 @@
 | 验证 | `gradlew build --offline` 成功、`verify-all` PASS；详见零件系统文档 §0.0 第二轮修复节；待用户复测。 |
 
 
+### 0.3.4 实机反馈第三轮修复（2026-12-26，用户 R3-1–R3-8）
+
+| 项 | 要求/实现 |
+|---|---|
+| 配合元素/流程 | `GeomPick` 直接按 `Features` 重建面/棱/点拾取；`AssemblyMateUi` 改为先选两端再按 `AssemblyMateSolver.compatible` 在左栏列出可用类型，点类型后才显示距离/角度/反转；底部“完成”提交并关闭。 |
+| 真实面高亮 | `AssemblyMateRenderer` 重写为真实重建面三角形半透明填充 + 边界线（颜色比模型悬停更深），结构面四角填充；不再绘制抽象线框（蓝色线框已移除）。 |
+| 配合生效 | 服务端 `AssemblyMateService.apply/validateEndpoint` 增加日志与 `matchLoose` 创建时规范化；修复 `AssemblyMateUi.buildLeft` 捕获可变 `draftKind` 的重置后渲染 NPE；成功写回实例并广播。 |
+| 零件拖动 | `ModelInput` 左键直接拖 `BoxPick` 命中的零件实例（Alt 兼容）；新增 `dragPreviewFor` 本地预测变换，`SketchRenderer` 即时显示，松手等服务端同步追平。 |
+| 克隆/阵列/镜像预览 | `AssemblyUi.previewInstances()` 每帧按源选择+草稿参数用 `PartOperationMath` 算预览实例；`SketchRenderer` 半透明渲染；参数输入实时更新，创建后关闭面板显示真实结果。 |
+| 完成/取消关闭左栏 | `ModelUi` 新增 `showLeftPanel/hideLeftPanel/leftPanelVisible`；零件/装配体各面板底部完成=保存并收起、取消=收起；模型特征工具（零件空间草图/拉伸/圆角等）不会被抢占；顶部功能键/树右键/`switchTab` 重新打开。 |
+| 右键菜单悬停 | `MenuList.MenuRow.update` 改为每帧按屏幕矩形几何判断悬停并立即高亮（accentHover 背景 + 亮色左条 + 白字）；世界右键改走 `PartContextMenu.openWorld`。 |
+| 验证 | `gradlew build --offline` BUILD SUCCESSFUL；`verify-all` VERIFY_ALL=PASS（lang zh/en=1231/1231 未定义 0、PART_DATA_CHECK 307/0、GUI spec 111/layout 3/lang 156）；详见零件系统文档 §0.0 第三轮修复节；待用户复测。 |
+
+
 ### 0.4 第二轮配色补充
 
 | 名称 | Hex | 说明 |

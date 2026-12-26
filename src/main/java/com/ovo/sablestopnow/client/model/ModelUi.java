@@ -2527,7 +2527,7 @@ public final class ModelUi {
         // ★ **按坐标直接算**（不依赖渲染帧顺序）：mouseXd/mouseYd 是 UI 设计空间坐标，
         //   行矩形由布局每帧写入 ⇒ 展开/收起/滚动都自动正确 ✓
         com.ovo.sablestopnow.client.gui.lib.Ui.refreshMouse();
-        final String key = tree == null ? null
+        final String key = tree == null || !treeVisible ? null
                 : tree.hoverAt(com.ovo.sablestopnow.client.gui.lib.Ui.mouseXd(),
                         com.ovo.sablestopnow.client.gui.lib.Ui.mouseYd());
         // 悬停诊断：只在变化时打一行（用户要求"对 hover 做日志"）
@@ -2536,6 +2536,23 @@ public final class ModelUi {
             lastHoverLogged = key;
             com.ovo.sablestopnow.SablestopNow.LOGGER.info("[hover] key={}", key);
         }
+        // 右树悬停配合行：高亮该配合涉及的零件实例（用户反馈 +4）。
+        if (key != null && (key.startsWith("mate:") || key.startsWith("materef:"))) {
+            final int split = key.lastIndexOf(':');
+            if (split >= 0 && split + 1 < key.length()) {
+                try {
+                    com.ovo.sablestopnow.client.part.AssemblyMateUi
+                            .setHoveredMate(java.util.UUID.fromString(key.substring(split + 1)));
+                } catch (final IllegalArgumentException ignored) {
+                    com.ovo.sablestopnow.client.part.AssemblyMateUi.setHoveredMate(null);
+                }
+            } else {
+                com.ovo.sablestopnow.client.part.AssemblyMateUi.setHoveredMate(null);
+            }
+            com.ovo.sablestopnow.client.model.FeatureHighlight.clear();
+            return;
+        }
+        com.ovo.sablestopnow.client.part.AssemblyMateUi.setHoveredMate(null);
         if (key == null || !key.startsWith("solid:")) {
             com.ovo.sablestopnow.client.model.FeatureHighlight.clear();
             return;

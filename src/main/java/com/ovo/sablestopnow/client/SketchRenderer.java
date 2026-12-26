@@ -366,6 +366,8 @@ public final class SketchRenderer {
         }
         // P2：按“物理结构 → 零件实例 → 定义几何”渲染；实例变换只进入合成位姿，不重跑 CSG。
         // P3 零件空间：不用真实结构，定义几何直接以恒等位姿渲染。
+        final Map<UUID, InstanceTransform> matePreviews =
+                com.ovo.sablestopnow.client.part.AssemblyMateUi.previewTransforms();
         final List<RenderInstance> renderInstances = new ArrayList<>();
         if (partSpace) {
             if (partSpaceDef != null) {
@@ -388,8 +390,11 @@ public final class SketchRenderer {
                         : ClientPartInstances.renderableOfBody(level, sub.getUniqueId())) {
                     final com.ovo.sablestopnow.part.InstanceTransform dragPreview =
                             com.ovo.sablestopnow.client.model.ModelInput.dragPreviewFor(rawInstance.id());
-                    final com.ovo.sablestopnow.part.InstanceTransform renderTransform = dragPreview != null
-                            ? dragPreview
+                    final com.ovo.sablestopnow.part.InstanceTransform matePreview =
+                            matePreviews.get(rawInstance.id());
+                    final com.ovo.sablestopnow.part.InstanceTransform renderTransform =
+                            dragPreview != null ? dragPreview
+                            : matePreview != null ? matePreview
                             : com.ovo.sablestopnow.client.part.PartMotionAnimator
                                     .override(rawInstance.id(), rawInstance.transform());
                     final PartInstance instance = renderTransform == null
@@ -899,6 +904,12 @@ public final class SketchRenderer {
                     && com.ovo.sablestopnow.client.model.PlanePick.hovered() == null) {
                 drawn += drawFeatureHighlight(pose, cameraPos, fh);
             }
+        }
+        // 配合高亮必须在零件实体批次提交之后画，且与模型悬停高亮同一套绘制方式；
+        // 否则会被实体深度覆盖，只剩结构方块遮挡处可见（用户反馈 R5-3）。
+        if (!partSpace) {
+            com.ovo.sablestopnow.client.part.AssemblyMateRenderer.render(
+                    poseStack, cameraPos, matePreviews);
         }
         if (drawn > 0) {
             // 自建 RenderType 不在 bufferSource 的 fixedBuffers 里，必须自己 endBatch，

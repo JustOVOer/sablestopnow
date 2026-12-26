@@ -19,6 +19,7 @@ import com.ovo.sablestopnow.part.AssemblyMateKind;
 import com.ovo.sablestopnow.part.AssemblyMateNetworking;
 import com.ovo.sablestopnow.part.AssemblyMateSolver;
 import com.ovo.sablestopnow.part.BodyGeomRef;
+import com.ovo.sablestopnow.part.InstanceTransform;
 import com.ovo.sablestopnow.part.MateEndpoint;
 import com.ovo.sablestopnow.part.MateGeomKind;
 import com.ovo.sablestopnow.part.PartClientState;
@@ -31,8 +32,10 @@ import net.minecraft.world.level.Level;
 import org.jetbrains.annotations.Nullable;
 
 import java.util.ArrayList;
+import java.util.HashMap;
 import java.util.List;
 import java.util.Locale;
+import java.util.Map;
 import java.util.UUID;
 
 /**
@@ -62,6 +65,10 @@ public final class AssemblyMateUi {
     private static String draftValue = "1";
     @Nullable
     private static UUID highlightedMateId;
+    @Nullable
+    private static UUID hoveredMateId;
+    private static final UUID PREVIEW_MATE_ID =
+            new UUID(0x50524556494557L, 0x4D41544550524556L);
 
     private static String lastStatus = "";
     private static boolean lastStatusError;
@@ -90,6 +97,16 @@ public final class AssemblyMateUi {
     @Nullable
     public static UUID highlightedMateId() {
         return highlightedMateId;
+    }
+
+    @Nullable
+    public static UUID hoveredMateId() {
+        return hoveredMateId;
+    }
+
+    /** 右树悬停配合行：高亮该配合引用的零件实例。 */
+    public static void setHoveredMate(@Nullable final UUID id) {
+        hoveredMateId = id;
     }
 
     public static boolean isEditing(final UUID mateId) {
@@ -219,6 +236,7 @@ public final class AssemblyMateUi {
         draftFlip = false;
         draftEnabled = true;
         highlightedMateId = null;
+        hoveredMateId = null;
         GeomPick.clear();
     }
 
@@ -244,6 +262,75 @@ public final class AssemblyMateUi {
             }
         }
         return out;
+    }
+
+    /**
+     * 草稿状态下的预测实例变换：已选满两端并选好类型时，把“应用后的配合结果”算出来供
+     * 渲染层预览（不改真实实例数据）；点击完成后预览清空，再由 PartMotionAnimator 播放过渡。
+     */
+    public static Map<UUID, InstanceTransform> previewTransforms() {
+        if (!active || draftKind == null || draftBodyId == null
+                || DRAFT_ENDPOINTS.size() < 2) {
+            return Map.of();
+        }
+        final List<AssemblyMateKind> usable = availableKinds();
+        if (!usable.contains(draftKind)) {
+            return Map.of();
+        }
+        final Minecraft mc = Minecraft.getInstance();
+        if (mc == null || mc.level == null) {
+            return Map.of();
+        }
+        double value = 0.0;
+        if (draftKind.needsValue()) {
+            try {
+                value = Double.parseDouble(draftValue == null ? "" : draftValue.trim());
+            } catch (final RuntimeException ignored) {
+                return Map.of();
+            }
+            if (!Double.isFinite(value) || value < 0.0
+                    || (draftKind == AssemblyMateKind.ANGLE && value > 180.0)) {
+                return Map.of();
+            }
+        }
+        final ResourceLocation dimension = mc.level.dimension().location();
+        final List<PartInstance> instances = PartClientState.instancesOfBody(dimension, draftBodyId);
+        if (instances.isEmpty()) {
+            return Map.of();
+        }
+        final UUID id = editingMateId != null ? editingMateId : PREVIEW_MATE_ID;
+        final AssemblyMate existing = editingMateId != null
+                ? AssemblyMateClientState.byId(dimension, editingMateId) : null;
+        final int number = existing == null ? 0 : existing.number();
+        final AssemblyMate draft = new AssemblyMate(id, draftBodyId, number, draftKind,
+                DRAFT_ENDPOINTS.get(0).endpoint(), DRAFT_ENDPOINTS.get(1).endpoint(),
+                value, draftFlip, draftEnabled, true, existing == null ? "" : existing.name());
+        final List<AssemblyMate> mates = new ArrayList<>(
+                AssemblyMateClientState.ofBody(dimension, draftBodyId));
+        mates.removeIf(mate -> mate.id().equals(id));
+        mates.add(draft);
+        final AssemblyMateSolver.SolveResult result =
+                AssemblyMateSolver.solveBody(draftBodyId, instances, mates);
+        if (!result.converged()) {
+            return Map.of();
+        }
+        final Map<UUID, InstanceTransform> previews = new HashMap<>();
+        for (final PartInstance instance : instances) {
+            final InstanceTransform next = result.transforms().get(instance.id());
+            if (next != null && !next.approxEquals(instance.transform(), 1.0e-6)) {
+                previews.put(instance.id(), next);
+            }
+        }
+        return previews;
+    }
+
+    /** 惰性单实例预览查询（渲染/高亮用）；找不到返回 null。 */
+    @Nullable
+    public static InstanceTransform previewTransformFor(final UUID instanceId) {
+        if (instanceId == null) {
+            return null;
+        }
+        return previewTransforms().get(instanceId);
     }
 
     /** 左栏点击“可用配合类型”：只选中类型并显示参数，点底部“完成”才真正保存。 */
@@ -568,11 +655,6 @@ public final class AssemblyMateUi {
                 body.add(row);
             }
         }
-        final Button create = new Button(Component.translatable("part.mate.create"),
-                AssemblyMateUi::apply);
-        create.enabled = draftKind != null && usable.contains(draftKind);
-        create.width(Widget.FILL);
-        body.add(create);
         if (draftKind != null) {
             final AssemblyMateKind chosen = draftKind;
             body.add(new Label(Component.translatable("part.mate.current",
@@ -590,9 +672,16 @@ public final class AssemblyMateUi {
             }
             body.add(new Checkbox(() -> draftFlip, on -> draftFlip = on,
                     () -> Component.translatable("part.mate.flip")));
-            body.add(new Label(Component.translatable("part.mate.finish_hint"))
+            body.add(new Label(Component.translatable(editingMateId != null
+                    ? "part.mate.finish_hint_edit" : "part.mate.finish_hint"))
                     .color(0xFF88DD99).overflow(Label.Overflow.WRAP));
         }
+        final boolean editing = editingMateId != null;
+        final Button create = new Button(Component.translatable(editing
+                ? "part.mate.apply_changes" : "part.mate.create"), AssemblyMateUi::apply);
+        create.enabled = draftKind != null && usable.contains(draftKind);
+        create.width(Widget.FILL);
+        body.add(create);
         body.add(new Button(Component.translatable("part.mate.reset_picks"),
                 AssemblyMateUi::resetPicks).width(Widget.FILL));
         body.add(new Button(Component.translatable("part.mate.cancel"),
@@ -684,6 +773,7 @@ public final class AssemblyMateUi {
         }
         final String number = mate.number() > 0
                 ? "#" + mate.number() : Component.translatable("part.mate.none").getString();
+        // 编号文本自身已带 "#"；翻译模板只负责拼接，避免出现 "##1"。
         Component label = Component.translatable("part.mate.tree_label", number,
                 Component.translatable(mate.kind().labelKey()));
         if (mate.kind().needsValue()) {

@@ -25,8 +25,10 @@ import net.minecraft.server.level.ServerPlayer;
 import org.jetbrains.annotations.Nullable;
 
 import java.util.ArrayList;
+import java.util.Comparator;
 import java.util.HashMap;
 import java.util.HashSet;
+import java.util.LinkedHashSet;
 import java.util.List;
 import java.util.Map;
 import java.util.Set;
@@ -37,7 +39,7 @@ import java.util.UUID;
  *
  * <p>只处理同一 body 内的零件实例与所在结构面。客户端提交的几何必须与当前定义
  * 重新计算出的候选严格匹配（featureId + 几何），否则拒绝；求解器收敛后才写入
- * 实例变换，冲突时保存配合参数但不移动实例。
+ * 实例变换；冲突 / 过约束的创建或启用会整体回滚，不留下坏配合阻塞后续拖动。
  */
 public final class AssemblyMateService {
 
@@ -97,17 +99,27 @@ public final class AssemblyMateService {
                 incoming.enabled(), true, normalizeName(incoming.name()));
         data.put(normalized);
         final SolveApply solved = solveAndApply(level, normalized.bodyId());
-        AssemblyMateNetworking.broadcast(level);
-        if (solved.changed()) {
-            PartNetworking.broadcastInstances(level);
-        }
         SablestopNow.LOGGER.info("[mate] apply id={} body={} kind={} value={} converged={} changed={} iters={}",
                 normalized.id().toString().substring(0, 8), normalized.bodyId(),
                 normalized.kind(), normalized.value(), solved.solve().converged(),
                 solved.changed(), solved.solve().iterations());
         if (!solved.solve().converged()) {
+            // 冲突 / 过约束：不保存这次尝试（否则冲突配合会留在右树并让后续所有拖动/求解都失败）。
+            if (existing != null) {
+                data.put(existing);
+            } else {
+                data.remove(normalized.id());
+            }
+            AssemblyMateNetworking.broadcast(level);
+            SablestopNow.LOGGER.warn("[mate] apply rolled back id={} body={} conflicts={}",
+                    normalized.id().toString().substring(0, 8), normalized.bodyId(),
+                    conflictDetail(solved.solve()));
             feedback(player, "part.mate.conflict", true, conflictDetail(solved.solve()));
             return;
+        }
+        AssemblyMateNetworking.broadcast(level);
+        if (solved.changed()) {
+            PartNetworking.broadcastInstances(level);
         }
         feedback(player, existing == null ? "part.mate.applied" : "part.mate.updated",
                 false, "");
@@ -129,13 +141,15 @@ public final class AssemblyMateService {
         if (enabled) {
             solved = solveAndApply(level, mate.bodyId());
         }
+        if (solved != null && !solved.solve().converged()) {
+            data.put(mate);
+            AssemblyMateNetworking.broadcast(level);
+            feedback(player, "part.mate.conflict", true, conflictDetail(solved.solve()));
+            return;
+        }
         AssemblyMateNetworking.broadcast(level);
         if (solved != null && solved.changed()) {
             PartNetworking.broadcastInstances(level);
-        }
-        if (solved != null && !solved.solve().converged()) {
-            feedback(player, "part.mate.conflict", true, conflictDetail(solved.solve()));
-            return;
         }
         feedback(player, enabled ? "part.mate.enabled" : "part.mate.disabled", false, "");
     }
@@ -184,6 +198,67 @@ public final class AssemblyMateService {
     }
 
     /**
+     * 启动 / 登录时自愈旧存档里的冲突配合：若某个 body 的全部配合无法收敛，尝试逐条移除
+     * 最近创建的配合直到剩余约束可解（优先移除“最后加进来的那条过约束”）。
+     */
+    public static void sanitizeAll(final MinecraftServer server) {
+        if (server == null) {
+            return;
+        }
+        for (final ServerLevel level : server.getAllLevels()) {
+            final AssemblyMateData data = AssemblyMateData.get(level);
+            if (data.all().isEmpty()) {
+                continue;
+            }
+            final PartInstanceData instanceData = PartInstanceData.get(level);
+            final Set<UUID> bodies = new LinkedHashSet<>();
+            for (final AssemblyMate mate : data.all().values()) {
+                bodies.add(mate.bodyId());
+            }
+            boolean levelChanged = false;
+            for (final UUID bodyId : bodies) {
+                final List<AssemblyMate> mates = data.ofBody(bodyId);
+                if (mates.size() < 2) {
+                    continue;
+                }
+                final List<PartInstance> instances = instanceData.instancesOfBody(bodyId);
+                if (AssemblyMateSolver.solveBody(bodyId, instances, mates).converged()) {
+                    continue;
+                }
+                final List<AssemblyMate> sorted = new ArrayList<>(mates);
+                sorted.sort(Comparator.comparingInt(AssemblyMate::number).reversed());
+                boolean repaired = false;
+                for (final AssemblyMate candidate : sorted) {
+                    final List<AssemblyMate> remaining = new ArrayList<>(mates);
+                    remaining.removeIf(m -> m.id().equals(candidate.id()));
+                    if (!AssemblyMateSolver.solveBody(bodyId, instances, remaining).converged()) {
+                        continue;
+                    }
+                    data.remove(candidate.id());
+                    levelChanged = true;
+                    repaired = true;
+                    SablestopNow.LOGGER.warn(
+                            "[mate] startup repair removed conflicting mate id={} number={} body={}",
+                            candidate.id().toString().substring(0, 8), candidate.number(), bodyId);
+                    final SolveApply applied = solveAndApply(level, bodyId);
+                    if (applied.changed()) {
+                        PartNetworking.broadcastInstances(level);
+                    }
+                    break;
+                }
+                if (!repaired) {
+                    SablestopNow.LOGGER.warn(
+                            "[mate] startup repair could not resolve conflicts for body={}; leaving data",
+                            bodyId);
+                }
+            }
+            if (levelChanged) {
+                AssemblyMateNetworking.broadcast(level);
+            }
+        }
+    }
+
+    /**
      * 拖动一个实例：把候选位姿交给求解器投影，收敛时一次性写入所有受影响实例。
      * 返回 {@code null} 表示不收敛（调用方应拒绝且不写入任何实例）。
      */
@@ -197,10 +272,33 @@ public final class AssemblyMateService {
         final UUID bodyId = target.bodyId();
         final List<PartInstance> list = instances.instancesOfBody(bodyId);
         final List<AssemblyMate> mates = AssemblyMateData.get(level).ofBody(bodyId);
-        final AssemblyMateSolver.SolveResult result =
+        AssemblyMateSolver.SolveResult result =
                 AssemblyMateSolver.projectDrag(bodyId, list, mates, target.id(), proposed);
         if (!result.converged()) {
-            return null;
+            // 旧存档可能残留冲突配合（旧版本冲突时仍保存）。拖动时忽略冲突项重试，
+            // 避免一个坏配合把整个装配体的拖动全部锁死。
+            final Set<UUID> bad = new HashSet<>();
+            for (final AssemblyMateSolver.Conflict conflict : result.conflicts()) {
+                if (conflict.mateId() != null) {
+                    bad.add(conflict.mateId());
+                }
+            }
+            if (bad.isEmpty()) {
+                return null;
+            }
+            final List<AssemblyMate> filtered = new ArrayList<>();
+            for (final AssemblyMate mate : mates) {
+                if (!bad.contains(mate.id())) {
+                    filtered.add(mate);
+                }
+            }
+            if (filtered.size() == mates.size()) {
+                return null;
+            }
+            result = AssemblyMateSolver.projectDrag(bodyId, list, filtered, target.id(), proposed);
+            if (!result.converged()) {
+                return null;
+            }
         }
         boolean changed = false;
         for (final PartInstance inst : list) {

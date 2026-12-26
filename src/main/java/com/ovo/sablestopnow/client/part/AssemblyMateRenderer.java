@@ -13,6 +13,7 @@ import com.ovo.sablestopnow.part.AssemblyMate;
 import com.ovo.sablestopnow.part.AssemblyMateClientState;
 import com.ovo.sablestopnow.part.AssemblyMateSolver;
 import com.ovo.sablestopnow.part.BodyGeomRef;
+import com.ovo.sablestopnow.part.InstanceTransform;
 import com.ovo.sablestopnow.part.MateEndpoint;
 import com.ovo.sablestopnow.part.MateGeom;
 import com.ovo.sablestopnow.part.MateGeomKind;
@@ -23,29 +24,28 @@ import com.ovo.sablestopnow.sketch.Features;
 import com.ovo.sablestopnow.sketch.Solid;
 import com.ovo.sablestopnow.sketch.SolidClientState;
 import dev.ryanhcode.sable.companion.math.Pose3dc;
-import net.minecraft.client.Camera;
 import net.minecraft.client.Minecraft;
 import net.minecraft.client.renderer.MultiBufferSource;
 import net.minecraft.core.BlockPos;
 import net.minecraft.core.Direction;
 import net.minecraft.world.phys.AABB;
 import net.minecraft.world.phys.Vec3;
-import net.neoforged.api.distmarker.Dist;
-import net.neoforged.bus.api.SubscribeEvent;
-import net.neoforged.fml.common.EventBusSubscriber;
-import net.neoforged.neoforge.client.event.RenderLevelStageEvent;
 import org.joml.Vector3d;
 
+import java.util.HashSet;
 import java.util.List;
+import java.util.Map;
+import java.util.Set;
 import java.util.UUID;
 
 /**
  * 配合元素高亮（P5）：直接高亮模型重建出来的真实面/棱/点。
  *
- * <p>与模型悬停高亮同一套表现（半透明面填充 + 边界线），颜色更深表示配合选中；
- * 不再绘制抽象蓝色线框（用户反馈 #1/#2）。
+ * <p>渲染方式与模型界面原有的 {@code FeatureHover} 高亮保持一致：
+ * 填充用 {@code SKETCH_GRID}，边界用 {@code SKETCH_LINES_ON_TOP} 的 {@code lineA}。
+ * 由 {@code SketchRenderer} 在画完零件实体之后调用，保证高亮盖在模型面上而不被深度遮挡
+ * （否则会出现“只有被结构方块挡住的部分才高亮”的错位，用户反馈 R5-3）。
  */
-@EventBusSubscriber(modid = SablestopNow.MOD_ID, value = Dist.CLIENT)
 public final class AssemblyMateRenderer {
 
     // {r, g, b, a}
@@ -59,35 +59,32 @@ public final class AssemblyMateRenderer {
     private static final float[] INVALID_LINE = {0.95f, 0.18f, 0.15f, 1.00f};
     private static final float[] DISABLED_FILL = {0.55f, 0.62f, 0.78f, 0.38f};
     private static final float[] DISABLED_LINE = {0.55f, 0.62f, 0.78f, 1.00f};
+    private static final float[] MATE_HOVER_FILL = {1.00f, 0.62f, 0.12f, 0.24f};
+    private static final float[] MATE_HOVER_LINE = {1.00f, 0.55f, 0.06f, 0.90f};
 
     private AssemblyMateRenderer() {
     }
 
-    @SubscribeEvent
-    public static void onRenderLevel(final RenderLevelStageEvent event) {
-        if (event.getStage() != RenderLevelStageEvent.Stage.AFTER_ENTITIES) {
-            return;
-        }
+    /** 由 {@code SketchRenderer} 在零件/其它叠加层画完后调用。 */
+    public static void render(final PoseStack poseStack, final Vec3 cameraPos,
+                              final Map<UUID, InstanceTransform> previews) {
         final Minecraft mc = Minecraft.getInstance();
-        if (!ModelMode.isOn() || mc.level == null || mc.player == null
-                || ClientPartEditContext.isPartSpace()) {
+        if (!ModelMode.isOn() || mc == null || mc.level == null || mc.player == null
+                || ClientPartEditContext.isPartSpace() || poseStack == null
+                || cameraPos == null) {
             return;
         }
         final GeomPick.Hit hover = GeomPick.hover();
         final UUID highlighted = AssemblyMateUi.highlightedMateId();
+        final UUID hoveredMate = AssemblyMateUi.hoveredMateId();
         final boolean sourcePick = AssemblyUi.isSourcePickActive();
-        if (!AssemblyMateUi.active() && hover == null && highlighted == null && !sourcePick) {
-            return;
-        }
-        final Camera camera = event.getCamera();
-        if (!camera.isInitialized()) {
+        if (!AssemblyMateUi.active() && hover == null && highlighted == null
+                && hoveredMate == null && !sourcePick) {
             return;
         }
         ByteBufferBuilder fillBuilder = null;
         ByteBufferBuilder lineBuilder = null;
         try {
-            final Vec3 cameraPos = camera.getPosition();
-            final PoseStack.Pose pose = event.getPoseStack().last();
             fillBuilder = new ByteBufferBuilder(1 << 16);
             lineBuilder = new ByteBufferBuilder(1 << 16);
             final MultiBufferSource.BufferSource fillBuf =
@@ -95,14 +92,13 @@ public final class AssemblyMateRenderer {
             final MultiBufferSource.BufferSource lineBuf =
                     MultiBufferSource.immediate(lineBuilder);
             final VertexConsumer fill = fillBuf.getBuffer(ModRenderTypes.SKETCH_GRID);
-            // 描边也用 POSITION_COLOR 四边形画成粗带：GL 线宽在 Windows/Intel 驱动上常被限制为 1px，
-            // 用户反馈描边太细几乎看不见（R4-1）。
-            final VertexConsumer line = lineBuf.getBuffer(ModRenderTypes.SKETCH_GRID);
+            final VertexConsumer line = lineBuf.getBuffer(ModRenderTypes.SKETCH_LINES_ON_TOP);
+            final PoseStack.Pose pose = poseStack.last();
             int drawn = 0;
             if (AssemblyMateUi.active()) {
                 for (final AssemblyMateUi.DraftEndpoint ep : AssemblyMateUi.selectedEndpoints()) {
                     drawn += drawEndpoint(mc, fill, line, pose, cameraPos, ep.bodyId(),
-                            ep.endpoint(), SELECTED_FILL, SELECTED_LINE);
+                            ep.endpoint(), SELECTED_FILL, SELECTED_LINE, previews);
                 }
             }
             if (highlighted != null) {
@@ -123,14 +119,32 @@ public final class AssemblyMateRenderer {
                         default -> INVALID_LINE;
                     };
                     drawn += drawEndpoint(mc, fill, line, pose, cameraPos, mate.bodyId(),
-                            mate.a(), f, l);
+                            mate.a(), f, l, previews);
                     drawn += drawEndpoint(mc, fill, line, pose, cameraPos, mate.bodyId(),
-                            mate.b(), f, l);
+                            mate.b(), f, l, previews);
+                }
+            }
+            // 右树悬停配合行：高亮该配合引用的零件实例（用户反馈 +4）。
+            if (hoveredMate != null) {
+                final AssemblyMate mate = AssemblyMateClientState.byId(
+                        mc.level.dimension().location(), hoveredMate);
+                if (mate != null) {
+                    final Set<UUID> instances = new HashSet<>();
+                    if (mate.a().isPart()) {
+                        instances.add(mate.a().part().instanceId());
+                    }
+                    if (mate.b().isPart()) {
+                        instances.add(mate.b().part().instanceId());
+                    }
+                    for (final UUID instanceId : instances) {
+                        drawn += drawInstanceTint(mc, fill, line, pose, cameraPos,
+                                instanceId, MATE_HOVER_FILL, MATE_HOVER_LINE, previews);
+                    }
                 }
             }
             if (hover != null) {
                 drawn += drawEndpoint(mc, fill, line, pose, cameraPos, hover.bodyId(),
-                        hover.endpoint(), HOVER_FILL, HOVER_LINE);
+                        hover.endpoint(), HOVER_FILL, HOVER_LINE, previews);
             }
             if (sourcePick) {
                 final float[] srcFill = {1.00f, 0.55f, 0.10f, 0.20f};
@@ -139,13 +153,13 @@ public final class AssemblyMateRenderer {
                 final float[] hovLine = {1.00f, 0.80f, 0.20f, 0.95f};
                 for (final UUID id : AssemblyUi.selectedSourceIds()) {
                     drawn += drawInstanceTint(mc, fill, line, pose, cameraPos, id,
-                            srcFill, srcLine);
+                            srcFill, srcLine, previews);
                 }
                 final FeatureHover.Hit fh = FeatureHover.get();
                 if (fh != null && fh.instanceId() != null
                         && !AssemblyUi.selectedSourceIds().contains(fh.instanceId())) {
                     drawn += drawInstanceTint(mc, fill, line, pose, cameraPos, fh.instanceId(),
-                            hovFill, hovLine);
+                            hovFill, hovLine, previews);
                 }
             }
             if (drawn > 0) {
@@ -170,18 +184,25 @@ public final class AssemblyMateRenderer {
         }
     }
 
-    /** 装配体源选择：把某个零件实例整体染上淡色并描出边，便于在 3D 视图确认选中。 */
+    /** 装配体源选择/配合悬停：把某个零件实例整体染上淡色并描出边。 */
     private static int drawInstanceTint(final Minecraft mc, final VertexConsumer fill,
                                         final VertexConsumer line, final PoseStack.Pose pose,
                                         final Vec3 cameraPos, final UUID instanceId,
-                                        final float[] fillColor, final float[] lineColor) {
+                                        final float[] fillColor, final float[] lineColor,
+                                        final Map<UUID, InstanceTransform> previews) {
         if (instanceId == null || mc.level == null) {
             return 0;
         }
-        final PartInstance inst = PartClientState.instance(
+        PartInstance inst = PartClientState.instance(
                 mc.level.dimension().location(), instanceId);
         if (inst == null) {
             return 0;
+        }
+        if (previews != null) {
+            final InstanceTransform preview = previews.get(instanceId);
+            if (preview != null) {
+                inst = inst.withTransform(preview);
+            }
         }
         final var sub = ModelPick.byId(inst.bodyId());
         if (sub == null) {
@@ -229,7 +250,8 @@ public final class AssemblyMateRenderer {
                                     final VertexConsumer line, final PoseStack.Pose pose,
                                     final Vec3 cameraPos, final UUID bodyId,
                                     final MateEndpoint endpoint,
-                                    final float[] fillColor, final float[] lineColor) {
+                                    final float[] fillColor, final float[] lineColor,
+                                    final Map<UUID, InstanceTransform> previews) {
         if (endpoint == null || bodyId == null || mc.level == null) {
             return 0;
         }
@@ -245,10 +267,16 @@ public final class AssemblyMateRenderer {
             return drawBodyFace(fill, line, pose, cameraPos, bodyPose, endpoint.body(),
                     fillColor, lineColor);
         }
-        final PartInstance inst = PartClientState.instance(
+        PartInstance inst = PartClientState.instance(
                 mc.level.dimension().location(), endpoint.part().instanceId());
         if (inst == null) {
             return 0;
+        }
+        if (previews != null) {
+            final InstanceTransform preview = previews.get(inst.id());
+            if (preview != null) {
+                inst = inst.withTransform(preview);
+            }
         }
         final Pose3dc pose3 = ClientPartInstances.pose(bodyPose, inst);
         if (pose3 == null) {
@@ -352,7 +380,6 @@ public final class AssemblyMateRenderer {
                 final Vector3d b = origin.fma(half, u, new Vector3d()).fma(-half, v, new Vector3d());
                 final Vector3d c = origin.fma(half, u, new Vector3d()).fma(half, v, new Vector3d());
                 final Vector3d d = origin.fma(-half, u, new Vector3d()).fma(half, v, new Vector3d());
-                // 即使没有匹配到重建面，平面回退也要有面填充，不能只画边框。
                 quad(fill, pose,
                         rel(cameraPos, bodyPose, a), rel(cameraPos, bodyPose, b),
                         rel(cameraPos, bodyPose, c), rel(cameraPos, bodyPose, d), fillColor);
@@ -406,40 +433,15 @@ public final class AssemblyMateRenderer {
         return 1;
     }
 
+    /** 与模型界面 {@code SketchRenderer.lineA} 相同的绘制方式。 */
     private static void lineA(final VertexConsumer vc, final PoseStack.Pose pose,
                               final Vector3d a, final Vector3d b, final float[] color) {
-        // 相机相对空间：把线段画成面向相机的粗带（宽度随距离自适应），
-        // 不依赖被驱动限制的 glLineWidth。
-        final Vector3d edge = new Vector3d(b).sub(a);
-        final double len = edge.length();
-        if (len < 1.0e-7) {
-            return;
-        }
-        edge.div(len);
-        final Vector3d mid = new Vector3d(a).add(b).mul(0.5);
-        final double dist = Math.max(0.25, mid.length());
-        final double width = Math.max(0.045, dist * 0.012);
-        Vector3d view = mid.lengthSquared() < 1.0e-12
-                ? new Vector3d(0, 1, 0) : new Vector3d(mid).normalize();
-        Vector3d side = new Vector3d(edge).cross(view);
-        if (side.lengthSquared() < 1.0e-8) {
-            side = new Vector3d(edge).cross(new Vector3d(0, 1, 0));
-            if (side.lengthSquared() < 1.0e-8) {
-                side = new Vector3d(edge).cross(new Vector3d(1, 0, 0));
-            }
-        }
-        if (side.lengthSquared() < 1.0e-12) {
-            return;
-        }
-        side.normalize().mul(width * 0.5);
-        final Vector3d a0 = new Vector3d(a).sub(side);
-        final Vector3d a1 = new Vector3d(a).add(side);
-        final Vector3d b0 = new Vector3d(b).sub(side);
-        final Vector3d b1 = new Vector3d(b).add(side);
-        vertex(vc, pose, a0, color);
-        vertex(vc, pose, a1, color);
-        vertex(vc, pose, b1, color);
-        vertex(vc, pose, b0, color);
+        vc.addVertex(pose, (float) a.x, (float) a.y, (float) a.z)
+                .setColor(color[0], color[1], color[2], color[3])
+                .setNormal(pose, 0.0f, 1.0f, 0.0f);
+        vc.addVertex(pose, (float) b.x, (float) b.y, (float) b.z)
+                .setColor(color[0], color[1], color[2], color[3])
+                .setNormal(pose, 0.0f, 1.0f, 0.0f);
     }
 
     private static void quad(final VertexConsumer vc, final PoseStack.Pose pose,

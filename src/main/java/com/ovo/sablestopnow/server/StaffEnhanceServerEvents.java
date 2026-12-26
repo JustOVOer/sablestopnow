@@ -22,6 +22,7 @@ public final class StaffEnhanceServerEvents {
     @SubscribeEvent
     public static void onServerStarted(final ServerStartedEvent event) {
         broadcastPartsIfMigrated(event.getServer());
+        AssemblyMateService.sanitizeAll(event.getServer());
     }
 
     /** 迁移后把全局定义/当前实例推给在线玩家（启动时通常还没有玩家，无副作用）。 */

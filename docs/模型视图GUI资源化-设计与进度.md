@@ -149,17 +149,18 @@
 | 相切配合 | 新增 `AssemblyMateKind.TANGENT`，支持圆-圆（flip 内外切）、圆-线、圆-面、圆-圆柱、圆柱-圆柱、圆柱-线、圆柱-面；左栏自动出现“相切”。 |
 | 验证 | `gradlew build --offline` BUILD SUCCESSFUL；`verify-all` VERIFY_ALL=PASS（lang zh/en=1240/1240 未定义 0、PART_DATA_CHECK 326/0、SKETCH_SOLVER 51/MODEL 2483/DATA 193、GUI spec 111/layout 3/lang 156）；详见零件系统文档 §0.0 第五轮修复节。 |
 
-### 0.3.7 实机反馈第五轮补充修复（2026-12-27，R5-2/R5-3 + R5-13–R5-16）
+### 0.3.7 实机反馈第五轮补充修复（2026-12-27，R5-2/R5-3 + R5-13–R5-17）
 
 | 项 | 要求/实现 |
 |---|---|
 | 编号双 `#` | `part.mate.tree_label` 改为 `%s · %s`；`displayName` 的编号已带 `#`，显示 `#1 · 重合`。 |
 | 面高亮重做 | `AssemblyMateRenderer` 改由 `SketchRenderer` 在零件实体批次提交后调用，高亮改回与模型 `FeatureHover` 同款（`SKETCH_GRID` 填充 + `SKETCH_LINES_ON_TOP` 边界），解决面上高亮只出现在结构方块遮挡处与边缘异常。 |
 | 冲突回滚 | `AssemblyMateService.apply/setEnabled` 冲突时回滚并广播；拖动忽略旧冲突项；服务器启动 `sanitizeAll` 清理旧过约束配合，避免锁死所有零件拖动。 |
-| 配合即时预览 | `AssemblyMateUi.previewTransforms` 用同一求解器预测草稿目标位姿，`SketchRenderer`/`AssemblyMateRenderer` 渲染预览；完成后预览清空再由 `PartMotionAnimator` 播放动画。 |
+| 配合半透明预览动画 | `AssemblyMateUi.updatePreview` 每帧推进预览：首次目标从原位缓动，左栏类型/参数/反转变化时从当前预览位姿缓动到新目标（0.35s ease-out）；预览实例 0.72 透明；点击创建后把终点 hold 到服务端同步到达，不再播放第二段动画。 |
 | 应用修改按钮 | 编辑已有配合时左栏提交按钮改为“应用修改”，并移到参数/反转/提示之后。 |
-| 右树悬停高亮 | `ModelUi.syncFeatureHover` 识别 `mate:`/`materef:` 行；`AssemblyMateRenderer` 对配合引用的零件整件高亮。 |
-| 验证 | `gradlew build --offline` BUILD SUCCESSFUL；`verify-all` VERIFY_ALL=PASS（lang zh/en=1242/1242 未定义 0、PART_DATA_CHECK 326/0、SKETCH_SOLVER 51/MODEL 2483/DATA 193、GUI spec 111/layout 3/lang 156）；详见零件系统文档 §0.0 第五轮补充修复节。 |
+| 右树悬停高亮元素 | `ModelUi.syncFeatureHover` 识别 `mate:`/`materef:` 行；`AssemblyMateRenderer` 高亮该配合的两个端点元素（面/棱/点/结构面），不再整件染色。 |
+| 已有配合后再配配合 | `AssemblyMateSolver.solveFrom` 增加 grounded 判定：part-part 配合自动移动未被已有配合约束的一侧；面-面距离移动原 anchor 时用等价投影；失败日志附两端端点描述。日志分析 4 次失败均为活动端选错导致的求解冲突。 |
+| 验证 | `gradlew build --offline` BUILD SUCCESSFUL；`verify-all` VERIFY_ALL=PASS（lang zh/en=1242/1242 未定义 0、PART_DATA_CHECK 333/0、SKETCH_SOLVER 51/MODEL 2483/DATA 193、GUI spec 111/layout 3/lang 156）；详见零件系统文档 §0.0 第五轮补充修复节。 |
 
 
 ### 0.4 第二轮配色补充
@@ -394,6 +395,7 @@ otherwise              -> button_normal.png
 | 2026-12-20 | 本轮提交 | 上边栏 tab 3D 动图：5 个 tab 各 2 套 36×36×24 帧线稿（亮/暗），悬停乒乓；`TOP_H=84`、tab 高 20；资源生成脚本 `tools/gen_tab_icons.py` | `gradlew build --offline` 成功；`verify-all` PASS |
 | 2026-12-26 | 本轮提交 | 第五轮实机反馈 R5-1–R5-12：拖动 1:1、配合编号、面填充、防穿透、左栏精简、右树配合右键、纯文字菜单标题、配合创建动画、自动选结构、清空按钮、点击优先级、相切配合 | `gradlew build --offline` 成功；`verify-all` PASS（PART_DATA_CHECK 326/0） |
 | 2026-12-27 | 本轮提交 | 第五轮补充：R5-2 编号双 # 修复、R5-3 面高亮改用模型 FeatureHover 同款渲染并修正绘制顺序、R5-13 冲突回滚与拖动恢复、R5-14 配合即时预览、R5-15 应用修改按钮、R5-16 右树悬停配合高亮零件 | `gradlew build --offline` 成功；`verify-all` PASS（lang 1242/1242、PART_DATA_CHECK 326/0） |
+| 2026-12-27 | 本轮提交 | 第五轮补充 2：R5-14 预览改为半透明+缓动动画、创建后不再播第二段动画；R5-16 改为高亮配合元素；R5-17 求解器活动端自适应（已有相切/机身配合的零件继续创建配合）；失败日志补充端点描述 | `gradlew build --offline` 成功；`verify-all` PASS（PART_DATA_CHECK 333/0） |
 
 > 追加规则：每完成一步就加一行；不要删除旧行。
 

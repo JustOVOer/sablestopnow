@@ -207,7 +207,6 @@ public final class AssemblyMateSolver {
             return new SolveResult(original, true, List.of(), 0);
         }
         final List<AssemblyMate> active = new ArrayList<>();
-        final Set<UUID> movable = new LinkedHashSet<>();
         for (final AssemblyMate mate : mates) {
             if (mate == null || !mate.bodyId().equals(bodyId)) {
                 continue;
@@ -216,14 +215,41 @@ public final class AssemblyMateSolver {
                 continue;
             }
             final Pair pair = normalizedPair(mate);
-            if (pair == null || !byId.containsKey(pair.movable.part().instanceId())) {
+            if (pair == null) {
+                continue;
+            }
+            if (pair.anchor.isPart()
+                    && !byId.containsKey(pair.anchor.part().instanceId())) {
+                continue;
+            }
+            if (pair.movable.isPart()
+                    && !byId.containsKey(pair.movable.part().instanceId())) {
                 continue;
             }
             active.add(mate);
-            movable.add(pair.movable.part().instanceId());
         }
         if (active.isEmpty()) {
             return new SolveResult(original, true, List.of(), 0);
+        }
+        // 对每个 part-part 配合选择“活动端”：若 original movable 已经被其它配合固定到结构上，
+        // 而另一侧仍自由，则改为移动另一侧。否则用户先点自由零件、再点已配合零件时，
+        // 求解会试图搬动已受约束的零件并报冲突（“已有配合的零件后再配什么都失败”）。
+        final List<OrientedMate> oriented = new ArrayList<>();
+        for (final AssemblyMate mate : active) {
+            final Pair pair = normalizedPair(mate);
+            if (pair == null) {
+                continue;
+            }
+            boolean swap = false;
+            if (pair.anchor.isPart() && pair.movable.isPart()) {
+                final Set<UUID> grounded = groundedParts(active, mate.id());
+                final UUID aId = pair.anchor.part().instanceId();
+                final UUID bId = pair.movable.part().instanceId();
+                swap = grounded.contains(bId) && !grounded.contains(aId);
+            }
+            oriented.add(swap
+                    ? new OrientedMate(mate, pair.movable, pair.anchor, true)
+                    : new OrientedMate(mate, pair.anchor, pair.movable, false));
         }
         final Map<UUID, InstanceTransform> current = new LinkedHashMap<>(original);
         boolean converged = false;
@@ -232,23 +258,35 @@ public final class AssemblyMateSolver {
         List<Conflict> conflicts = List.of();
         for (int iter = 1; iter <= MAX_ITERATIONS; iter++) {
             iterations = iter;
-            for (final AssemblyMate mate : active) {
-                final Pair pair = normalizedPair(mate);
-                if (pair == null) {
+            for (final OrientedMate om : oriented) {
+                final AssemblyMate mate = om.mate();
+                final MateEndpoint fixedEp = om.anchor();
+                final MateEndpoint movingEp = om.movable();
+                if (!movingEp.isPart()) {
                     continue;
                 }
-                final UUID moveId = pair.movable.part().instanceId();
-                if (!movable.contains(moveId)) {
-                    continue;
-                }
-                final MateGeom anchorGeom = endpointGeom(pair.anchor, byId, current);
-                final MateGeom movableGeom = endpointGeom(pair.movable, byId, current);
+                final UUID moveId = movingEp.part().instanceId();
+                final MateGeom fixedGeom = endpointGeom(fixedEp, byId, current);
+                final MateGeom movingGeom = endpointGeom(movingEp, byId, current);
                 final InstanceTransform mt = current.get(moveId);
-                if (anchorGeom == null || movableGeom == null || mt == null) {
+                if (fixedGeom == null || movingGeom == null || mt == null) {
                     continue;
                 }
-                final InstanceTransform next = projectPair(mate.kind(), anchorGeom, movableGeom,
-                        mt, mate.value(), mate.flip());
+                final InstanceTransform next;
+                if (!om.swapped()) {
+                    next = projectPair(mate.kind(), fixedGeom, movingGeom,
+                            mt, mate.value(), mate.flip());
+                } else if (mate.kind() == AssemblyMateKind.DISTANCE
+                        && fixedGeom.kind() == MateGeomKind.PLANE
+                        && movingGeom.kind() == MateGeomKind.PLANE) {
+                    // 面-面距离的“参考侧”由锚点法线决定，交换活动端时不能简单把 flip 反转；
+                    // 这里按原约束等价式求移动锚点平面的投影（见方法注释）。
+                    next = projectPlanePlaneDistanceMovingAnchor(movingGeom, fixedGeom,
+                            mt, mate.value(), mate.flip());
+                } else {
+                    next = projectPair(mate.kind(), fixedGeom, movingGeom,
+                            mt, mate.value(), mate.flip());
+                }
                 if (next != null && finite(next)) {
                     current.put(moveId, next);
                 }
@@ -527,6 +565,29 @@ public final class AssemblyMateSolver {
             return translate(nt, a.direction().mul(targetSigned - s));
         }
         return t;
+    }
+
+    /**
+     * 面-面距离配合在“移动原 anchor(A)、固定原 movable(B)”时保持原约束语义的投影。
+     *
+     * <p>原约束（anchor=A, movable=B，sN=flip?-1:1）：
+     * {@code B.n = sN * A.n} 且 {@code A.n · (B.o - A.o) = sN * d}；
+     * 等价于 {@code A.n = sN * B.n} 且 {@code B.n · (A.o - B.o) = -d}。
+     * 因此移动 A 时目标法线仍由 sN 决定，而平移目标恒为 {@code -d}（不再随 flip 变号）。
+     */
+    @Nullable
+    private static InstanceTransform projectPlanePlaneDistanceMovingAnchor(
+            final MateGeom anchorA, final MateGeom movableB,
+            final InstanceTransform t, final double value, final boolean flip) {
+        final double targetValue = Math.max(0.0, value);
+        final double sN = flip ? -1.0 : 1.0;
+        final Vector3d bDir = movableB.direction();
+        final Vector3d targetNormal = new Vector3d(bDir).mul(sN);
+        final InstanceTransform nt = aimDirection(t, anchorA.direction(), targetNormal,
+                anchorA.origin());
+        final double signed = bDir.dot(new Vector3d(anchorA.origin()).sub(movableB.origin()));
+        final double targetSigned = -targetValue;
+        return translate(nt, bDir.mul(targetSigned - signed));
     }
 
     @Nullable
@@ -1028,6 +1089,50 @@ public final class AssemblyMateSolver {
     // ============ 端点归一化 / 几何换算 ============
 
     private record Pair(MateEndpoint anchor, MateEndpoint movable) {
+    }
+
+    /** 求解时实际固定端 / 活动端；swapped=true 表示活动端是原 mate 的 anchor(A)。 */
+    private record OrientedMate(AssemblyMate mate, MateEndpoint anchor, MateEndpoint movable,
+                                boolean swapped) {
+    }
+
+    /** 通过其它配合连通到结构面（body 端点）的零件集合（用于决定 part-part 配合移动哪一侧）。 */
+    private static Set<UUID> groundedParts(final List<AssemblyMate> active,
+                                           final UUID excludedMateId) {
+        final Set<UUID> grounded = new LinkedHashSet<>();
+        for (final AssemblyMate mate : active) {
+            if (excludedMateId != null && excludedMateId.equals(mate.id())) {
+                continue;
+            }
+            final MateEndpoint a = mate.a();
+            final MateEndpoint b = mate.b();
+            if (a.isBody() && b.isPart()) {
+                grounded.add(b.part().instanceId());
+            } else if (b.isBody() && a.isPart()) {
+                grounded.add(a.part().instanceId());
+            }
+        }
+        boolean changed = true;
+        while (changed) {
+            changed = false;
+            for (final AssemblyMate mate : active) {
+                if (excludedMateId != null && excludedMateId.equals(mate.id())) {
+                    continue;
+                }
+                if (!mate.a().isPart() || !mate.b().isPart()) {
+                    continue;
+                }
+                final UUID aId = mate.a().part().instanceId();
+                final UUID bId = mate.b().part().instanceId();
+                if (grounded.contains(aId) && grounded.add(bId)) {
+                    changed = true;
+                }
+                if (grounded.contains(bId) && grounded.add(aId)) {
+                    changed = true;
+                }
+            }
+        }
+        return grounded;
     }
 
     /**

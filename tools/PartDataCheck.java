@@ -1331,6 +1331,49 @@ public final class PartDataCheck {
         check(!AssemblyMateSolver.compatible(AssemblyMateKind.TANGENT,
                 MateGeomKind.LINE, MateGeomKind.PLANE), "tangent without circle rejected");
 
+        // 已有配合的零件：新配合若把已固定件作为活动端，应自动改移自由的一侧。
+        final PartInstance fixedOne = mateInstance(UUID.randomUUID(), body, part,
+                InstanceTransform.translation(1, 2, 3), true);
+        final PartInstance freeOne = mateInstance(UUID.randomUUID(), body, part,
+                InstanceTransform.translation(10, 4, 5), true);
+        final MateEndpoint fixedPoint = MateEndpoint.ofPart(new PartGeomRef(fixedOne.id(), part, fA,
+                MateGeom.point(new Vector3d()), "", true));
+        final MateEndpoint freePoint = MateEndpoint.ofPart(new PartGeomRef(freeOne.id(), part, fB,
+                MateGeom.point(new Vector3d()), "", true));
+        final AssemblyMate groundFixed = AssemblyMate.create(UUID.randomUUID(), body,
+                AssemblyMateKind.COINCIDENT, bodyPlaneZ, fixedPoint, 0.0, false);
+        final AssemblyMate freeFirst = AssemblyMate.create(UUID.randomUUID(), body,
+                AssemblyMateKind.COINCIDENT, freePoint, fixedPoint, 0.0, false);
+        res = AssemblyMateSolver.solveBody(body, List.of(fixedOne, freeOne),
+                List.of(groundFixed, freeFirst));
+        check(res.converged(), "new mate moves free part instead of grounded movable endpoint");
+        near(res.transforms().get(freeOne.id()).x(), 1.0, 1e-4, "free part follows fixed x");
+        near(res.transforms().get(freeOne.id()).y(), 2.0, 1e-4, "free part follows fixed y");
+        near(res.transforms().get(freeOne.id()).z(), 0.0, 1e-4, "free part follows fixed z");
+        near(res.transforms().get(fixedOne.id()).z(), 0.0, 1e-4,
+                "grounded part stays on its body mate");
+
+        // 面-面距离：把已固定面作为原 movable 时，移动另一面仍保持原距离语义。
+        final PartInstance distFixed = mateInstance(UUID.randomUUID(), body, part,
+                InstanceTransform.IDENTITY, true);
+        final PartInstance distFree = mateInstance(UUID.randomUUID(), body, part,
+                InstanceTransform.translation(5, 0, 2), true);
+        final MateEndpoint distFixedPlane = MateEndpoint.ofPart(new PartGeomRef(
+                distFixed.id(), part, fA,
+                MateGeom.plane(new Vector3d(), new Vector3d(0, 0, 1), 1.0), "", true));
+        final MateEndpoint distFreePlane = MateEndpoint.ofPart(new PartGeomRef(
+                distFree.id(), part, fB,
+                MateGeom.plane(new Vector3d(), new Vector3d(0, 0, 1), 1.0), "", true));
+        final AssemblyMate groundPlane = AssemblyMate.create(UUID.randomUUID(), body,
+                AssemblyMateKind.COINCIDENT, bodyPlaneZ, distFixedPlane, 0.0, false);
+        final AssemblyMate planeDistSwapped = AssemblyMate.create(UUID.randomUUID(), body,
+                AssemblyMateKind.DISTANCE, distFreePlane, distFixedPlane, 1.0, false);
+        res = AssemblyMateSolver.solveBody(body, List.of(distFixed, distFree),
+                List.of(groundPlane, planeDistSwapped));
+        check(res.converged(), "plane-plane distance moving free anchor converges");
+        near(res.transforms().get(distFree.id()).z(), -1.0, 1e-4,
+                "plane-plane distance moved free part to the constrained side");
+
         // 定义编辑后的引用严格重匹配：同 featureId+几何才有效。
         final List<Vector3d> ring = circlePoints(new Vector3d(), new Vector3d(0, 0, 1), 1.0, 24);
         final List<double[]> ringSegs = new java.util.ArrayList<>();

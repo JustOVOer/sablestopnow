@@ -32,10 +32,8 @@ import net.minecraft.world.phys.AABB;
 import net.minecraft.world.phys.Vec3;
 import org.joml.Vector3d;
 
-import java.util.HashSet;
 import java.util.List;
 import java.util.Map;
-import java.util.Set;
 import java.util.UUID;
 
 /**
@@ -59,8 +57,8 @@ public final class AssemblyMateRenderer {
     private static final float[] INVALID_LINE = {0.95f, 0.18f, 0.15f, 1.00f};
     private static final float[] DISABLED_FILL = {0.55f, 0.62f, 0.78f, 0.38f};
     private static final float[] DISABLED_LINE = {0.55f, 0.62f, 0.78f, 1.00f};
-    private static final float[] MATE_HOVER_FILL = {1.00f, 0.62f, 0.12f, 0.24f};
-    private static final float[] MATE_HOVER_LINE = {1.00f, 0.55f, 0.06f, 0.90f};
+    private static final float[] MATE_HOVER_FILL = {1.00f, 0.62f, 0.12f, 0.52f};
+    private static final float[] MATE_HOVER_LINE = {1.00f, 0.55f, 0.06f, 1.00f};
 
     private AssemblyMateRenderer() {
     }
@@ -124,22 +122,15 @@ public final class AssemblyMateRenderer {
                             mate.b(), f, l, previews);
                 }
             }
-            // 右树悬停配合行：高亮该配合引用的零件实例（用户反馈 +4）。
+            // 右树悬停配合行：高亮该配合的两个元素（用户反馈第三轮补充）。
             if (hoveredMate != null) {
                 final AssemblyMate mate = AssemblyMateClientState.byId(
                         mc.level.dimension().location(), hoveredMate);
                 if (mate != null) {
-                    final Set<UUID> instances = new HashSet<>();
-                    if (mate.a().isPart()) {
-                        instances.add(mate.a().part().instanceId());
-                    }
-                    if (mate.b().isPart()) {
-                        instances.add(mate.b().part().instanceId());
-                    }
-                    for (final UUID instanceId : instances) {
-                        drawn += drawInstanceTint(mc, fill, line, pose, cameraPos,
-                                instanceId, MATE_HOVER_FILL, MATE_HOVER_LINE, previews);
-                    }
+                    drawn += drawEndpoint(mc, fill, line, pose, cameraPos, mate.bodyId(),
+                            mate.a(), MATE_HOVER_FILL, MATE_HOVER_LINE, previews);
+                    drawn += drawEndpoint(mc, fill, line, pose, cameraPos, mate.bodyId(),
+                            mate.b(), MATE_HOVER_FILL, MATE_HOVER_LINE, previews);
                 }
             }
             if (hover != null) {

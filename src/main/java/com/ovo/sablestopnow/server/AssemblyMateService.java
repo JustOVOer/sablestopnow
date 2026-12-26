@@ -111,8 +111,9 @@ public final class AssemblyMateService {
                 data.remove(normalized.id());
             }
             AssemblyMateNetworking.broadcast(level);
-            SablestopNow.LOGGER.warn("[mate] apply rolled back id={} body={} conflicts={}",
+            SablestopNow.LOGGER.warn("[mate] apply rolled back id={} body={} kind={} a={} b={} conflicts={}",
                     normalized.id().toString().substring(0, 8), normalized.bodyId(),
+                    normalized.kind(), endpointDesc(normalized.a()), endpointDesc(normalized.b()),
                     conflictDetail(solved.solve()));
             feedback(player, "part.mate.conflict", true, conflictDetail(solved.solve()));
             return;
@@ -557,6 +558,17 @@ public final class AssemblyMateService {
 
     private static boolean finite(final MateGeom geom) {
         return geom != null && geom.origin() != null && geom.direction() != null;
+    }
+
+    private static String endpointDesc(final MateEndpoint endpoint) {
+        if (endpoint == null) {
+            return "?";
+        }
+        if (endpoint.isPart()) {
+            return "part:" + endpoint.part().instanceId().toString().substring(0, 8)
+                    + ":" + endpoint.part().geom().describe();
+        }
+        return "body:" + endpoint.body().face() + ":" + endpoint.body().geom().describe();
     }
 
     private static String normalizeName(final String raw) {

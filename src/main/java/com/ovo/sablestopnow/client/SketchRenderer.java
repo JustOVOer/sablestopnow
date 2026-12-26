@@ -497,12 +497,16 @@ public final class SketchRenderer {
                     && editingDef != null
                     && !ri.instance().partId().equals(editingDef);
             final boolean previewing = PartPlacement.isPreviewInstance(ri.instance().id());
+            final boolean matePreviewing = com.ovo.sablestopnow.client.part.AssemblyMateUi
+                    .isPreviewActive(ri.instance().id());
             ghostAlpha = previewing
                     ? Math.min(baseGhostAlpha, 0.75f)
-                    : ghostOther
-                            ? Math.min(baseGhostAlpha, 0.35f)
-                            : ri.instance().translucent()
-                                    ? Math.min(baseGhostAlpha, 0.5f) : baseGhostAlpha;
+                    : matePreviewing
+                            ? Math.min(baseGhostAlpha, 0.72f)
+                            : ghostOther
+                                    ? Math.min(baseGhostAlpha, 0.35f)
+                                    : ri.instance().translucent()
+                                            ? Math.min(baseGhostAlpha, 0.5f) : baseGhostAlpha;
             for (final Solid.Placed placed : ri.placed()) {
             // ★ 用户要求：编辑草图时，**这张草图对应的拉伸要隐藏** ✓
             //   （其它模型半透明 10% ✓；自己那个体挡住视线就没法画了 ✗）

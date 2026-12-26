@@ -33,6 +33,7 @@ import org.jetbrains.annotations.Nullable;
 
 import java.util.ArrayList;
 import java.util.HashMap;
+import java.util.LinkedHashMap;
 import java.util.List;
 import java.util.Locale;
 import java.util.Map;
@@ -69,6 +70,18 @@ public final class AssemblyMateUi {
     private static UUID hoveredMateId;
     private static final UUID PREVIEW_MATE_ID =
             new UUID(0x50524556494557L, 0x4D41544550524556L);
+    /** 预览移动动画时长（纳秒）。 */
+    private static final long PREVIEW_ANIM_NANOS = 350_000_000L;
+    /** 点击创建后把预览终点保持到服务端实例同步到达（纳秒）。 */
+    private static final long PREVIEW_HOLD_NANOS = 1_800_000_000L;
+
+    private record PreviewAnim(InstanceTransform from, InstanceTransform to, long startNanos) {
+    }
+
+    private static final Map<UUID, PreviewAnim> PREVIEW_ANIMS = new LinkedHashMap<>();
+    private static final Map<UUID, InstanceTransform> PREVIEW_DISPLAY = new LinkedHashMap<>();
+    private static final Map<UUID, InstanceTransform> PREVIEW_HOLD = new LinkedHashMap<>();
+    private static long previewHoldUntil;
 
     private static String lastStatus = "";
     private static boolean lastStatusError;
@@ -237,6 +250,10 @@ public final class AssemblyMateUi {
         draftEnabled = true;
         highlightedMateId = null;
         hoveredMateId = null;
+        PREVIEW_ANIMS.clear();
+        PREVIEW_DISPLAY.clear();
+        PREVIEW_HOLD.clear();
+        previewHoldUntil = 0L;
         GeomPick.clear();
     }
 
@@ -264,21 +281,14 @@ public final class AssemblyMateUi {
         return out;
     }
 
-    /**
-     * 草稿状态下的预测实例变换：已选满两端并选好类型时，把“应用后的配合结果”算出来供
-     * 渲染层预览（不改真实实例数据）；点击完成后预览清空，再由 PartMotionAnimator 播放过渡。
-     */
-    public static Map<UUID, InstanceTransform> previewTransforms() {
-        if (!active || draftKind == null || draftBodyId == null
-                || DRAFT_ENDPOINTS.size() < 2) {
+    /** 计算当前草稿配合的目标实例位姿（不改真实数据）；无效/冲突时返回空表。 */
+    private static Map<UUID, InstanceTransform> draftTargets(final Minecraft mc) {
+        if (mc == null || mc.level == null || !active || draftKind == null
+                || draftBodyId == null || DRAFT_ENDPOINTS.size() < 2) {
             return Map.of();
         }
         final List<AssemblyMateKind> usable = availableKinds();
         if (!usable.contains(draftKind)) {
-            return Map.of();
-        }
-        final Minecraft mc = Minecraft.getInstance();
-        if (mc == null || mc.level == null) {
             return Map.of();
         }
         double value = 0.0;
@@ -314,7 +324,7 @@ public final class AssemblyMateUi {
         if (!result.converged()) {
             return Map.of();
         }
-        final Map<UUID, InstanceTransform> previews = new HashMap<>();
+        final Map<UUID, InstanceTransform> previews = new LinkedHashMap<>();
         for (final PartInstance instance : instances) {
             final InstanceTransform next = result.transforms().get(instance.id());
             if (next != null && !next.approxEquals(instance.transform(), 1.0e-6)) {
@@ -324,13 +334,131 @@ public final class AssemblyMateUi {
         return previews;
     }
 
-    /** 惰性单实例预览查询（渲染/高亮用）；找不到返回 null。 */
-    @Nullable
-    public static InstanceTransform previewTransformFor(final UUID instanceId) {
-        if (instanceId == null) {
-            return null;
+    /**
+     * 每帧推进配合预览动画：草稿目标变化时从当前预览位姿缓动过去；预览开始时从实
+     * 例原位缓动过去。返回的显示位姿由 {@link #previewTransforms()} 提供给渲染层。
+     */
+    private static void updatePreview(final Minecraft mc) {
+        final long now = System.nanoTime();
+        if (!PREVIEW_HOLD.isEmpty()) {
+            if (mc == null || mc.level == null || now > previewHoldUntil) {
+                PREVIEW_HOLD.clear();
+            } else {
+                final ResourceLocation dimension = mc.level.dimension().location();
+                PREVIEW_HOLD.entrySet().removeIf(entry -> {
+                    final PartInstance live = PartClientState.instance(dimension, entry.getKey());
+                    return live == null || live.transform().approxEquals(entry.getValue(), 1.0e-5);
+                });
+            }
         }
-        return previewTransforms().get(instanceId);
+        final Map<UUID, InstanceTransform> targets = draftTargets(mc);
+        if (targets.isEmpty()) {
+            PREVIEW_ANIMS.clear();
+            PREVIEW_DISPLAY.clear();
+            return;
+        }
+        PREVIEW_HOLD.clear();
+        final ResourceLocation dimension = mc.level.dimension().location();
+        PREVIEW_ANIMS.keySet().removeIf(id -> !targets.containsKey(id));
+        for (final Map.Entry<UUID, InstanceTransform> entry : targets.entrySet()) {
+            final UUID id = entry.getKey();
+            final InstanceTransform target = entry.getValue();
+            final PreviewAnim anim = PREVIEW_ANIMS.get(id);
+            if (anim == null) {
+                final PartInstance live = PartClientState.instance(dimension, id);
+                final InstanceTransform from = live == null ? target : live.transform();
+                PREVIEW_ANIMS.put(id, new PreviewAnim(from, target, now));
+            } else if (!anim.to().approxEquals(target, 1.0e-5)) {
+                final InstanceTransform current = previewPose(anim, now);
+                PREVIEW_ANIMS.put(id, new PreviewAnim(current, target, now));
+            }
+        }
+        PREVIEW_DISPLAY.clear();
+        for (final Map.Entry<UUID, PreviewAnim> entry : PREVIEW_ANIMS.entrySet()) {
+            PREVIEW_DISPLAY.put(entry.getKey(), previewPose(entry.getValue(), now));
+        }
+    }
+
+    private static InstanceTransform previewPose(final PreviewAnim anim, final long now) {
+        final double t = Math.max(0.0, Math.min(1.0,
+                (double) (now - anim.startNanos()) / PREVIEW_ANIM_NANOS));
+        if (t >= 1.0) {
+            return anim.to();
+        }
+        final double eased = 1.0 - Math.pow(1.0 - t, 3.0);
+        return interpolate(anim.from(), anim.to(), eased);
+    }
+
+    private static InstanceTransform interpolate(final InstanceTransform from,
+                                                  final InstanceTransform to,
+                                                  final double t) {
+        final double x = from.x() + (to.x() - from.x()) * t;
+        final double y = from.y() + (to.y() - from.y()) * t;
+        final double z = from.z() + (to.z() - from.z()) * t;
+        double ax = from.qx();
+        double ay = from.qy();
+        double az = from.qz();
+        double aw = from.qw();
+        double bx = to.qx();
+        double by = to.qy();
+        double bz = to.qz();
+        double bw = to.qw();
+        if (ax * bx + ay * by + az * bz + aw * bw < 0.0) {
+            bx = -bx;
+            by = -by;
+            bz = -bz;
+            bw = -bw;
+        }
+        double qx = ax + (bx - ax) * t;
+        double qy = ay + (by - ay) * t;
+        double qz = az + (bz - az) * t;
+        double qw = aw + (bw - aw) * t;
+        final double len = Math.sqrt(qx * qx + qy * qy + qz * qz + qw * qw);
+        if (len > 1.0e-12) {
+            qx /= len;
+            qy /= len;
+            qz /= len;
+            qw /= len;
+        } else {
+            qx = to.qx();
+            qy = to.qy();
+            qz = to.qz();
+            qw = to.qw();
+        }
+        final boolean mirrored = from.mirrored() == to.mirrored()
+                ? to.mirrored() : (t >= 0.5 ? to.mirrored() : from.mirrored());
+        return new InstanceTransform(x, y, z, qx, qy, qz, qw, mirrored);
+    }
+
+    /** 当前渲染层使用的预览位姿（活动预览 + 点击后等待服务端同步的保持位姿）。 */
+    public static Map<UUID, InstanceTransform> previewTransforms() {
+        if (PREVIEW_HOLD.isEmpty()) {
+            return PREVIEW_DISPLAY.isEmpty() ? Map.of() : Map.copyOf(PREVIEW_DISPLAY);
+        }
+        final Map<UUID, InstanceTransform> out = new LinkedHashMap<>(PREVIEW_HOLD);
+        out.putAll(PREVIEW_DISPLAY);
+        return out;
+    }
+
+    /** 该实例当前是否正显示半透明预览（不含点击后的保持阶段）。 */
+    public static boolean isPreviewActive(final UUID instanceId) {
+        return instanceId != null && PREVIEW_ANIMS.containsKey(instanceId);
+    }
+
+    /** 点击创建时把当前草稿的目标位姿交给外部保持，避免预览先消失再播一次动画。 */
+    private static Map<UUID, InstanceTransform> takeDraftTargets() {
+        final Minecraft mc = Minecraft.getInstance();
+        return draftTargets(mc);
+    }
+
+    private static void holdPreviewTargets(final Map<UUID, InstanceTransform> targets) {
+        PREVIEW_HOLD.clear();
+        if (targets != null && !targets.isEmpty()) {
+            PREVIEW_HOLD.putAll(targets);
+            previewHoldUntil = System.nanoTime() + PREVIEW_HOLD_NANOS;
+        } else {
+            previewHoldUntil = 0L;
+        }
     }
 
     /** 左栏点击“可用配合类型”：只选中类型并显示参数，点底部“完成”才真正保存。 */
@@ -358,6 +486,7 @@ public final class AssemblyMateUi {
     // ============ 每帧拾取 / 点击 ============
 
     public static void tick(final Minecraft mc) {
+        updatePreview(mc);
         if (mc != null && mc.level != null) {
             final String sig = AssemblyMateClientState.signature();
             if (!sig.equals(lastClientSignature)) {
@@ -546,9 +675,12 @@ public final class AssemblyMateUi {
                 DRAFT_ENDPOINTS.get(0).endpoint(), DRAFT_ENDPOINTS.get(1).endpoint(),
                 value, draftFlip, draftEnabled, true, name);
         setStatus("part.mate.sending", false, "");
-        PartMotionAnimator.captureBeforeApply(dim(), draftBodyId);
+        // 预览已经用动画把零件移到了目标位姿；点击创建后不再播放第二段动画，
+        // 只需把预览终点保持到服务端权威实例同步到达，避免预览先消失造成回弹。
+        final Map<UUID, InstanceTransform> previewTargets = takeDraftTargets();
         AssemblyMateNetworking.sendApply(mate);
         resetSilent();
+        holdPreviewTargets(previewTargets);
         // 保存后关闭配合功能界面，回到左栏基本页面（用户反馈 R4-4/R4-7）。
         AssemblyUi.resetFunction();
         if (ModelTools.MATE_PICK.equals(ModelMode.tool())) {
@@ -565,6 +697,11 @@ public final class AssemblyMateUi {
         lastStatus = key == null ? "" : key;
         lastStatusError = error;
         lastStatusDetail = detail == null ? "" : detail;
+        if (error) {
+            // 创建/修改被拒绝或冲突：立即撤掉点击后保持的预览终点位姿。
+            PREVIEW_HOLD.clear();
+            previewHoldUntil = 0L;
+        }
         ModelUi.forceRefreshLeft();
         ModelUi.forceRefreshTree();
     }

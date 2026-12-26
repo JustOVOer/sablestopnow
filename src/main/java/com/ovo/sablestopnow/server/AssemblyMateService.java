@@ -91,7 +91,8 @@ public final class AssemblyMateService {
         } else {
             value = 0.0;
         }
-        final AssemblyMate normalized = new AssemblyMate(incoming.id(), incoming.bodyId(),
+        final int number = existing != null ? existing.number() : data.nextNumber(incoming.bodyId());
+        final AssemblyMate normalized = new AssemblyMate(incoming.id(), incoming.bodyId(), number,
                 incoming.kind(), checked.mate().a(), checked.mate().b(), value, incoming.flip(),
                 incoming.enabled(), true, normalizeName(incoming.name()));
         data.put(normalized);
@@ -363,7 +364,7 @@ public final class AssemblyMateService {
     private static boolean sameMate(final AssemblyMate a, final AssemblyMate b) {
         return a.kind() == b.kind() && a.value() == b.value() && a.flip() == b.flip()
                 && a.enabled() == b.enabled() && a.valid() == b.valid()
-                && a.bodyId().equals(b.bodyId())
+                && a.number() == b.number() && a.bodyId().equals(b.bodyId())
                 && a.a().save().equals(b.a().save())
                 && a.b().save().equals(b.b().save());
     }

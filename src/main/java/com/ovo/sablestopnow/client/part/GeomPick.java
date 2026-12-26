@@ -1,5 +1,6 @@
 package com.ovo.sablestopnow.client.part;
 
+import com.ovo.sablestopnow.client.model.BoxPick;
 import com.ovo.sablestopnow.client.model.ModelCamera;
 import com.ovo.sablestopnow.client.model.ModelUi;
 import com.ovo.sablestopnow.geom.BodyMateGeometry;
@@ -24,6 +25,7 @@ import net.minecraft.world.level.Level;
 import net.minecraft.world.phys.Vec3;
 import org.jetbrains.annotations.Nullable;
 import org.joml.Vector3d;
+import org.lwjgl.glfw.GLFW;
 
 import java.util.ArrayList;
 import java.util.IdentityHashMap;
@@ -89,6 +91,10 @@ public final class GeomPick {
         }
         Hit best = null;
         double bestWorld = Double.MAX_VALUE;
+        final long window = mc.getWindow() == null ? 0L : mc.getWindow().getWindow();
+        final boolean fine = window != 0L
+                && (GLFW.glfwGetKey(window, GLFW.GLFW_KEY_LEFT_ALT) == GLFW.GLFW_PRESS
+                || GLFW.glfwGetKey(window, GLFW.GLFW_KEY_RIGHT_ALT) == GLFW.GLFW_PRESS);
 
         // 1) 零件实例上的重建面/棱/点。
         final Vec3 far = from.add(dir.scale(512.0));
@@ -128,7 +134,7 @@ public final class GeomPick {
                     if (placed == null || placed.solid() == null) {
                         continue;
                     }
-                    final Features.Graph graph = Features.of(placed);
+                    final Features.Graph graph = Features.ofNow(placed);
                     for (final Features.Face face : graph.faces()) {
                         final double t = nearestTriangle(localFrom, localDir, face);
                         if (!(t > 0.0) || !Double.isFinite(t)) {
@@ -145,7 +151,7 @@ public final class GeomPick {
                         int chosenPriority = Integer.MAX_VALUE;
                         double chosenScore = Double.MAX_VALUE;
                         for (final MateGeom geom : faceCandidates(graph.solidId(), face)) {
-                            final int priority = priority(geom.kind(), localHit, geom, tol);
+                            final int priority = priority(geom.kind(), localHit, geom, tol, fine);
                             final double score = score(geom.kind(), localHit, geom);
                             if (priority < chosenPriority
                                     || (priority == chosenPriority && score < chosenScore)) {
@@ -168,20 +174,26 @@ public final class GeomPick {
             }
         }
 
-        // 2) 所在物理结构的方块面。
-        final ModelPick.BoxHit blockHit = ModelPick.raycastFrom(from, dir, 128.0);
-        if (blockHit != null && blockHit.body() != null
-                && targetBodyId.equals(blockHit.body().getUniqueId())
-                && !firstIsBody) {
-            final double worldDist = from.distanceTo(blockHit.baseHit());
-            if (worldDist < bestWorld) {
-                final BodyGeomRef ref = BodyMateGeometry.faceRef(blockHit);
-                if (ref != null) {
-                    best = new Hit(targetBodyId, MateEndpoint.ofBody(ref),
-                            Component.translatable("part.mate.body_face").getString()
-                                    + " · " + geomName(MateGeomKind.PLANE),
-                            worldDist);
-                    bestWorld = worldDist;
+        // 2) 所在物理结构的方块面：只有射线完全没有命中模型零件时才允许选到，
+        //    避免穿透模型选到下方结构方块（用户反馈 R5-4）。
+        if (best == null && !firstIsBody) {
+            final ModelPick.BoxHit blockHit = ModelPick.raycastFrom(from, dir, 128.0);
+            if (blockHit != null && blockHit.body() != null
+                    && targetBodyId.equals(blockHit.body().getUniqueId())) {
+                final double blockDist = from.distanceTo(blockHit.baseHit());
+                final BoxPick.Hit boxHit = BoxPick.nearest(mc);
+                final boolean occludedByPart = boxHit != null && boxHit.instanceId() != null
+                        && targetBodyId.equals(boxHit.body())
+                        && from.distanceTo(new Vec3(boxHit.worldPoint().x(),
+                        boxHit.worldPoint().y(), boxHit.worldPoint().z())) <= blockDist + 1.0e-4;
+                if (!occludedByPart) {
+                    final BodyGeomRef ref = BodyMateGeometry.faceRef(blockHit);
+                    if (ref != null) {
+                        best = new Hit(targetBodyId, MateEndpoint.ofBody(ref),
+                                Component.translatable("part.mate.body_face").getString()
+                                        + " · " + geomName(MateGeomKind.PLANE),
+                                blockDist);
+                    }
                 }
             }
         }
@@ -211,13 +223,22 @@ public final class GeomPick {
     // ============ 命中评分 ============
 
     private static int priority(final MateGeomKind kind, final Vector3d hit,
-                                final MateGeom geom, final double tol) {
+                                final MateGeom geom, final double tol, final boolean fine) {
         final double d = score(kind, hit, geom);
+        // 用户反馈 R5-11：默认点击优先级 面/圆柱面 > 线 > 点（圆边归入线一级）。
+        // 按住 Alt 时反转优先级，便于从面边缘选到线/圆边/点。
+        if (fine) {
+            return switch (kind) {
+                case LINE, CIRCLE -> d <= tol ? 0 : 4;
+                case POINT -> d <= tol ? 1 : 5;
+                case PLANE, CYLINDER_AXIS -> 2;
+            };
+        }
         return switch (kind) {
-            case POINT -> d <= tol ? 0 : 4;
-            case LINE -> d <= tol ? 1 : 5;
-            case CIRCLE -> d <= tol ? 2 : 6;
-            case PLANE, CYLINDER_AXIS -> 3;
+            case PLANE -> 0;
+            case CYLINDER_AXIS -> d <= tol ? 0 : 3;
+            case LINE, CIRCLE -> d <= tol ? 1 : 4;
+            case POINT -> d <= tol ? 2 : 5;
         };
     }
 

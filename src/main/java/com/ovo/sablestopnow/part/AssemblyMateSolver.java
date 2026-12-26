@@ -72,10 +72,13 @@ public final class AssemblyMateSolver {
             case ANGLE -> geomKind == MateGeomKind.LINE || geomKind == MateGeomKind.PLANE;
             case CONCENTRIC -> geomKind == MateGeomKind.CIRCLE
                     || geomKind == MateGeomKind.CYLINDER_AXIS;
+            case TANGENT -> geomKind == MateGeomKind.CIRCLE
+                    || geomKind == MateGeomKind.CYLINDER_AXIS
+                    || geomKind == MateGeomKind.LINE || geomKind == MateGeomKind.PLANE;
         };
     }
 
-    /** 两端组合是否受支持（§6 的点/线/面距离、重合、角度、同心）。 */
+    /** 两端组合是否受支持（§6 的点/线/面距离、重合、角度、同心、相切）。 */
     public static boolean compatible(final AssemblyMateKind kind, final MateGeomKind a,
                                      final MateGeomKind b) {
         if (!kindAllowed(kind, a) || !kindAllowed(kind, b)) {
@@ -93,6 +96,19 @@ public final class AssemblyMateSolver {
             case ANGLE -> (a == MateGeomKind.LINE || a == MateGeomKind.PLANE)
                     && (b == MateGeomKind.LINE || b == MateGeomKind.PLANE);
             case CONCENTRIC -> a.circular() && b.circular();
+            case TANGENT -> (a.circular() || b.circular())
+                    && tangentSupported(a, b);
+        };
+    }
+
+    private static boolean tangentSupported(final MateGeomKind a, final MateGeomKind b) {
+        return switch (a) {
+            case CIRCLE -> b == MateGeomKind.CIRCLE || b == MateGeomKind.CYLINDER_AXIS
+                    || b == MateGeomKind.LINE || b == MateGeomKind.PLANE;
+            case CYLINDER_AXIS -> b == MateGeomKind.CIRCLE || b == MateGeomKind.CYLINDER_AXIS
+                    || b == MateGeomKind.LINE || b == MateGeomKind.PLANE;
+            case LINE, PLANE -> b.circular();
+            case POINT -> false;
         };
     }
 
@@ -295,6 +311,7 @@ public final class AssemblyMateSolver {
             case DISTANCE -> residualDistance(a, b, mate.value(), mate.flip());
             case ANGLE -> residualAngle(a, b, mate.value());
             case CONCENTRIC -> residualConcentric(a, b, mate.flip());
+            case TANGENT -> residualTangent(a, b, mate.flip());
         };
         return Double.isFinite(r) ? r : Double.POSITIVE_INFINITY;
     }
@@ -311,6 +328,7 @@ public final class AssemblyMateSolver {
                 case DISTANCE -> projectDistance(anchor, movable, t, value, flip);
                 case ANGLE -> projectAngle(anchor, movable, t, value, flip);
                 case CONCENTRIC -> projectConcentric(anchor, movable, t, flip);
+                case TANGENT -> projectTangent(anchor, movable, t, flip);
             };
         } catch (final RuntimeException ignored) {
             return null;
@@ -580,6 +598,313 @@ public final class AssemblyMateSolver {
         final Vector3d offset = new Vector3d(b.origin()).sub(a.origin());
         final Vector3d perp = new Vector3d(offset).fma(-offset.dot(a.direction()), a.direction());
         return translate(nt, perp.negate());
+    }
+
+    // ============ 相切 ============
+
+    /**
+     * 相切约束投影。支持圆/圆柱面/线/面中至少一端为圆或圆柱的组合：
+     * 圆-圆（外切/内切由 flip 切换）、圆-线、圆-面、圆-圆柱、圆柱-圆柱、圆柱-线、圆柱-面。
+     * 与其它配合一样在 body plot 局部系里解算，旋转作用于活动端自身原点、再平移贴合。
+     */
+    @Nullable
+    private static InstanceTransform projectTangent(final MateGeom a, final MateGeom b,
+                                                    final InstanceTransform t, final boolean flip) {
+        final MateGeomKind ka = a.kind();
+        final MateGeomKind kb = b.kind();
+        if (ka == MateGeomKind.CIRCLE && kb == MateGeomKind.CIRCLE) {
+            final Vector3d target = nearestParallelDirection(b.direction(), a.direction());
+            final InstanceTransform nt = aimDirection(t, b.direction(), target, b.origin());
+            final Vector3d cA = a.origin();
+            final Vector3d cB = b.origin();
+            final Vector3d normal = a.direction();
+            final Vector3d perp = perpendicularComponent(new Vector3d(cB).sub(cA), normal);
+            final Vector3d side = safeNormalize(perp, a.perpendicular());
+            final double targetDistance = flip
+                    ? Math.abs(a.radius() - b.radius()) : a.radius() + b.radius();
+            final Vector3d targetCenter = new Vector3d(cA).fma(targetDistance, side);
+            return translate(nt, targetCenter.sub(cB));
+        }
+        if (ka == MateGeomKind.CIRCLE && kb == MateGeomKind.LINE) {
+            final Vector3d normal = a.direction();
+            final Vector3d lineDir = b.direction();
+            Vector3d targetDir = perpendicularComponent(lineDir, normal);
+            targetDir = safeNormalize(targetDir, a.perpendicular());
+            if (targetDir.dot(lineDir) < 0.0) {
+                targetDir.negate();
+            }
+            final InstanceTransform nt = aimDirection(t, lineDir, targetDir, b.origin());
+            final Vector3d center = a.origin();
+            final Vector3d closest = closestOnLine(center, b.origin(), targetDir);
+            final Vector3d radial = new Vector3d(center).sub(closest);
+            final Vector3d radialIn = perpendicularComponent(radial, normal);
+            Vector3d side = safeNormalize(radialIn, new Vector3d(normal).cross(targetDir));
+            if (side.lengthSquared() < 1.0e-12) {
+                side = a.perpendicular();
+            }
+            if (flip) {
+                side.negate();
+            }
+            final Vector3d desiredClosest = new Vector3d(center).fma(-a.radius(), side);
+            return translate(nt, desiredClosest.sub(closest));
+        }
+        if (ka == MateGeomKind.LINE && kb == MateGeomKind.CIRCLE) {
+            final Vector3d lineDir = a.direction();
+            final Vector3d normal = b.direction();
+            Vector3d targetNormal = perpendicularComponent(normal, lineDir);
+            targetNormal = safeNormalize(targetNormal, a.perpendicular());
+            if (targetNormal.dot(normal) < 0.0) {
+                targetNormal.negate();
+            }
+            final InstanceTransform nt = aimDirection(t, normal, targetNormal, b.origin());
+            final Vector3d center = b.origin();
+            final Vector3d closest = closestOnLine(center, a.origin(), lineDir);
+            final Vector3d radial = new Vector3d(center).sub(closest);
+            final Vector3d radialIn = perpendicularComponent(radial, targetNormal);
+            Vector3d dir = safeNormalize(radialIn, new Vector3d(targetNormal).cross(lineDir));
+            if (dir.lengthSquared() < 1.0e-12) {
+                dir = targetNormal.cross(a.perpendicular()).normalize();
+            }
+            if (dir.dot(radial) < 0.0) {
+                dir.negate();
+            }
+            if (flip) {
+                dir.negate();
+            }
+            final Vector3d desiredRadial = dir.mul(b.radius());
+            return translate(nt, desiredRadial.sub(radial));
+        }
+        if (ka == MateGeomKind.PLANE && kb == MateGeomKind.CIRCLE) {
+            final Vector3d planeNormal = a.direction();
+            final Vector3d circleNormal = b.direction();
+            Vector3d targetNormal = perpendicularComponent(circleNormal, planeNormal);
+            targetNormal = safeNormalize(targetNormal, a.perpendicular());
+            if (targetNormal.dot(circleNormal) < 0.0) {
+                targetNormal.negate();
+            }
+            final InstanceTransform nt = aimDirection(t, circleNormal, targetNormal, b.origin());
+            final Vector3d center = b.origin();
+            final double signed = planeNormal.dot(new Vector3d(center).sub(a.origin()));
+            int sign = signed < 0.0 ? -1 : 1;
+            if (flip) {
+                sign = -sign;
+            }
+            final double targetSigned = sign * b.radius();
+            return translate(nt, planeNormal.mul(targetSigned - signed));
+        }
+        if (ka == MateGeomKind.CIRCLE && kb == MateGeomKind.PLANE) {
+            final Vector3d circleNormal = a.direction();
+            final Vector3d planeNormal = b.direction();
+            Vector3d targetNormal = perpendicularComponent(planeNormal, circleNormal);
+            targetNormal = safeNormalize(targetNormal, a.perpendicular());
+            if (targetNormal.dot(planeNormal) < 0.0) {
+                targetNormal.negate();
+            }
+            final InstanceTransform nt = aimDirection(t, planeNormal, targetNormal, b.origin());
+            final Vector3d nP = targetNormal;
+            final Vector3d center = a.origin();
+            final double signed = nP.dot(new Vector3d(center).sub(b.origin()));
+            int sign = signed < 0.0 ? -1 : 1;
+            if (flip) {
+                sign = -sign;
+            }
+            final double targetSigned = sign * a.radius();
+            return translate(nt, nP.mul(signed - targetSigned));
+        }
+        if (ka == MateGeomKind.CYLINDER_AXIS && kb == MateGeomKind.CIRCLE) {
+            final Vector3d axis = a.direction();
+            final Vector3d targetNormal = nearestParallelDirection(b.direction(), axis);
+            final InstanceTransform nt = aimDirection(t, b.direction(), targetNormal, b.origin());
+            final Vector3d center = b.origin();
+            final Vector3d off = new Vector3d(center).sub(a.origin());
+            final Vector3d perp = perpendicularComponent(off, axis);
+            final Vector3d dir = safeNormalize(perp, a.perpendicular());
+            final double targetDistance = flip
+                    ? Math.abs(a.radius() - b.radius()) : a.radius() + b.radius();
+            final Vector3d target = new Vector3d(a.origin())
+                    .fma(targetDistance, dir).fma(off.dot(axis), axis);
+            return translate(nt, target.sub(center));
+        }
+        if (ka == MateGeomKind.CIRCLE && kb == MateGeomKind.CYLINDER_AXIS) {
+            final Vector3d circleNormal = a.direction();
+            final Vector3d targetAxis = nearestParallelDirection(b.direction(), circleNormal);
+            final InstanceTransform nt = aimDirection(t, b.direction(), targetAxis, b.origin());
+            final Vector3d axis = targetAxis;
+            final Vector3d off = new Vector3d(a.origin()).sub(b.origin());
+            final Vector3d perp = perpendicularComponent(off, axis);
+            final Vector3d dir = safeNormalize(perp, a.perpendicular());
+            final double targetDistance = flip
+                    ? Math.abs(a.radius() - b.radius()) : a.radius() + b.radius();
+            return translate(nt, perp.sub(dir.mul(targetDistance)));
+        }
+        if (ka == MateGeomKind.CYLINDER_AXIS && kb == MateGeomKind.CYLINDER_AXIS) {
+            final Vector3d axis = a.direction();
+            final Vector3d targetAxis = nearestParallelDirection(b.direction(), axis);
+            final InstanceTransform nt = aimDirection(t, b.direction(), targetAxis, b.origin());
+            final Vector3d off = new Vector3d(b.origin()).sub(a.origin());
+            final Vector3d perp = perpendicularComponent(off, targetAxis);
+            final Vector3d dir = safeNormalize(perp, a.perpendicular());
+            final double targetDistance = flip
+                    ? Math.abs(a.radius() - b.radius()) : a.radius() + b.radius();
+            return translate(nt, dir.mul(targetDistance).sub(perp));
+        }
+        if (ka == MateGeomKind.PLANE && kb == MateGeomKind.CYLINDER_AXIS) {
+            final Vector3d planeNormal = a.direction();
+            final Vector3d axis = b.direction();
+            Vector3d targetAxis = perpendicularComponent(axis, planeNormal);
+            targetAxis = safeNormalize(targetAxis, a.perpendicular());
+            if (targetAxis.dot(axis) < 0.0) {
+                targetAxis.negate();
+            }
+            final InstanceTransform nt = aimDirection(t, axis, targetAxis, b.origin());
+            final double signed = planeNormal.dot(new Vector3d(b.origin()).sub(a.origin()));
+            int sign = signed < 0.0 ? -1 : 1;
+            if (flip) {
+                sign = -sign;
+            }
+            final double targetSigned = sign * b.radius();
+            return translate(nt, planeNormal.mul(targetSigned - signed));
+        }
+        if (ka == MateGeomKind.CYLINDER_AXIS && kb == MateGeomKind.PLANE) {
+            final Vector3d axis = a.direction();
+            final Vector3d planeNormal = b.direction();
+            Vector3d targetNormal = perpendicularComponent(planeNormal, axis);
+            targetNormal = safeNormalize(targetNormal, a.perpendicular());
+            if (targetNormal.dot(planeNormal) < 0.0) {
+                targetNormal.negate();
+            }
+            final InstanceTransform nt = aimDirection(t, planeNormal, targetNormal, b.origin());
+            final Vector3d nP = targetNormal;
+            final double signed = nP.dot(new Vector3d(a.origin()).sub(b.origin()));
+            int sign = signed < 0.0 ? -1 : 1;
+            if (flip) {
+                sign = -sign;
+            }
+            final double targetSigned = sign * a.radius();
+            return translate(nt, nP.mul(signed - targetSigned));
+        }
+        if (ka == MateGeomKind.CYLINDER_AXIS && kb == MateGeomKind.LINE) {
+            final Vector3d axis = a.direction();
+            final Vector3d targetDir = nearestParallelDirection(b.direction(), axis);
+            final InstanceTransform nt = aimDirection(t, b.direction(), targetDir, b.origin());
+            final Vector3d off = new Vector3d(b.origin()).sub(a.origin());
+            final Vector3d perp = perpendicularComponent(off, axis);
+            final Vector3d dir = safeNormalize(perp, a.perpendicular());
+            return translate(nt, dir.mul(a.radius()).sub(perp));
+        }
+        if (ka == MateGeomKind.LINE && kb == MateGeomKind.CYLINDER_AXIS) {
+            final Vector3d lineDir = a.direction();
+            final Vector3d targetAxis = nearestParallelDirection(b.direction(), lineDir);
+            final InstanceTransform nt = aimDirection(t, b.direction(), targetAxis, b.origin());
+            final Vector3d off = new Vector3d(b.origin()).sub(a.origin());
+            final Vector3d perp = perpendicularComponent(off, lineDir);
+            final Vector3d dir = safeNormalize(perp, a.perpendicular());
+            return translate(nt, dir.mul(b.radius()).sub(perp));
+        }
+        return t;
+    }
+
+    private static double residualTangent(final MateGeom a, final MateGeom b, final boolean flip) {
+        final MateGeomKind ka = a.kind();
+        final MateGeomKind kb = b.kind();
+        if (ka == MateGeomKind.CIRCLE && kb == MateGeomKind.CIRCLE) {
+            final Vector3d normal = a.direction();
+            final Vector3d off = new Vector3d(b.origin()).sub(a.origin());
+            final double normalOffset = Math.abs(off.dot(normal));
+            final double radial = perpendicularComponent(off, normal).length();
+            final double target = flip
+                    ? Math.abs(a.radius() - b.radius()) : a.radius() + b.radius();
+            return parallelAngle(normal, b.direction()) + normalOffset + Math.abs(radial - target);
+        }
+        if ((ka == MateGeomKind.CIRCLE && kb == MateGeomKind.LINE)
+                || (ka == MateGeomKind.LINE && kb == MateGeomKind.CIRCLE)) {
+            final MateGeom circle = ka == MateGeomKind.CIRCLE ? a : b;
+            final MateGeom line = ka == MateGeomKind.LINE ? a : b;
+            final Vector3d n = circle.direction();
+            final double orientation = Math.abs(line.direction().dot(n));
+            final double normalOffset = Math.abs(new Vector3d(line.origin())
+                    .sub(circle.origin()).dot(n));
+            final double distance = distancePointLine(circle.origin(), line.origin(),
+                    line.direction());
+            return orientation + normalOffset + Math.abs(distance - circle.radius());
+        }
+        if ((ka == MateGeomKind.CIRCLE && kb == MateGeomKind.PLANE)
+                || (ka == MateGeomKind.PLANE && kb == MateGeomKind.CIRCLE)) {
+            final MateGeom circle = ka == MateGeomKind.CIRCLE ? a : b;
+            final MateGeom plane = ka == MateGeomKind.PLANE ? a : b;
+            final double orientation = Math.abs(circle.direction().dot(plane.direction()));
+            final double signed = plane.direction().dot(new Vector3d(circle.origin())
+                    .sub(plane.origin()));
+            return orientation + Math.abs(Math.abs(signed) - circle.radius());
+        }
+        if ((ka == MateGeomKind.CIRCLE && kb == MateGeomKind.CYLINDER_AXIS)
+                || (ka == MateGeomKind.CYLINDER_AXIS && kb == MateGeomKind.CIRCLE)) {
+            final MateGeom circle = ka == MateGeomKind.CIRCLE ? a : b;
+            final MateGeom cylinder = ka == MateGeomKind.CYLINDER_AXIS ? a : b;
+            final double parallel = parallelAngle(circle.direction(), cylinder.direction());
+            final Vector3d off = new Vector3d(circle.origin()).sub(cylinder.origin());
+            final double radial = perpendicularComponent(off, cylinder.direction()).length();
+            final double target = flip
+                    ? Math.abs(cylinder.radius() - circle.radius())
+                    : cylinder.radius() + circle.radius();
+            return parallel + Math.abs(radial - target);
+        }
+        if (ka == MateGeomKind.CYLINDER_AXIS && kb == MateGeomKind.CYLINDER_AXIS) {
+            final double parallel = parallelAngle(a.direction(), b.direction());
+            final Vector3d off = new Vector3d(b.origin()).sub(a.origin());
+            final double radial = perpendicularComponent(off, a.direction()).length();
+            final double target = flip
+                    ? Math.abs(a.radius() - b.radius()) : a.radius() + b.radius();
+            return parallel + Math.abs(radial - target);
+        }
+        if ((ka == MateGeomKind.CYLINDER_AXIS && kb == MateGeomKind.PLANE)
+                || (ka == MateGeomKind.PLANE && kb == MateGeomKind.CYLINDER_AXIS)) {
+            final MateGeom cylinder = ka == MateGeomKind.CYLINDER_AXIS ? a : b;
+            final MateGeom plane = ka == MateGeomKind.PLANE ? a : b;
+            final double orientation = Math.abs(cylinder.direction().dot(plane.direction()));
+            final double signed = plane.direction().dot(new Vector3d(cylinder.origin())
+                    .sub(plane.origin()));
+            return orientation + Math.abs(Math.abs(signed) - cylinder.radius());
+        }
+        if ((ka == MateGeomKind.CYLINDER_AXIS && kb == MateGeomKind.LINE)
+                || (ka == MateGeomKind.LINE && kb == MateGeomKind.CYLINDER_AXIS)) {
+            final MateGeom cylinder = ka == MateGeomKind.CYLINDER_AXIS ? a : b;
+            final MateGeom line = ka == MateGeomKind.LINE ? a : b;
+            final double parallel = parallelAngle(cylinder.direction(), line.direction());
+            final Vector3d off = new Vector3d(line.origin()).sub(cylinder.origin());
+            final double radial = perpendicularComponent(off, cylinder.direction()).length();
+            return parallel + Math.abs(radial - cylinder.radius());
+        }
+        return Double.POSITIVE_INFINITY;
+    }
+
+    private static Vector3d nearestParallelDirection(final Vector3d current, final Vector3d target) {
+        final Vector3d out = new Vector3d(target);
+        if (current != null && out.dot(current) < 0.0) {
+            out.negate();
+        }
+        return out.normalize();
+    }
+
+    private static Vector3d safeNormalize(final Vector3d value, final Vector3d fallback) {
+        if (value != null && value.lengthSquared() >= 1.0e-18) {
+            return new Vector3d(value).normalize();
+        }
+        if (fallback != null && fallback.lengthSquared() >= 1.0e-18) {
+            return new Vector3d(fallback).normalize();
+        }
+        return new Vector3d(1.0, 0.0, 0.0);
+    }
+
+    private static Vector3d perpendicularComponent(final Vector3d value, final Vector3d axis) {
+        final Vector3d out = new Vector3d(value);
+        final Vector3d unit = new Vector3d(axis).normalize();
+        return out.fma(-out.dot(unit), unit);
+    }
+
+    private static double parallelAngle(final Vector3d a, final Vector3d b) {
+        final double angle = angleRad(a, b);
+        return Math.min(angle, Math.PI - angle);
     }
 
     // ============ 残差 ============

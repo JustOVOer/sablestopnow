@@ -78,7 +78,8 @@ public final class AssemblyMateClientState {
         for (final Map.Entry<ResourceLocation, AssemblyMateData> entry : BY_DIMENSION.entrySet()) {
             sb.append(entry.getKey()).append('[');
             for (final AssemblyMate mate : entry.getValue().all().values()) {
-                sb.append(mate.id()).append(':').append(mate.kind().id()).append(':')
+                sb.append(mate.id()).append(':').append(mate.number()).append(':')
+                        .append(mate.kind().id()).append(':')
                         .append(mate.value()).append(':').append(mate.flip()).append(':')
                         .append(mate.enabled()).append(':').append(mate.valid()).append(':')
                         .append(mate.a().geom().fingerprint()).append(':')

@@ -1616,8 +1616,8 @@ public final class ModelUi {
                 return;
             }
             if (item.data instanceof MateTreeData mateData) {
-                com.ovo.sablestopnow.client.part.AssemblyMateUi
-                        .setHighlightedMate(mateData.mateId());
+                com.ovo.sablestopnow.client.part.PartContextMenu.openMate(
+                        mateData.bodyId(), mateData.mateId(), Ui.mouseX(), Ui.mouseY());
             }
         };
         tree = view;
@@ -3952,7 +3952,8 @@ public final class ModelUi {
             return;
         }
         if (!ModelTools.TAB_ASSEMBLY.equals(tab)
-                && com.ovo.sablestopnow.client.part.AssemblyMateUi.active()) {
+                && (com.ovo.sablestopnow.client.part.AssemblyMateUi.active()
+                || com.ovo.sablestopnow.client.part.AssemblyMateUi.awaitingBody())) {
             com.ovo.sablestopnow.client.part.AssemblyMateUi.resetSilent();
             if (ModelTools.MATE_PICK.equals(ModelMode.tool())) {
                 ModelMode.setTool(ModelTools.NONE);
@@ -8003,20 +8004,7 @@ public final class ModelUi {
     }
 
     private static Component mateLabel(final com.ovo.sablestopnow.part.AssemblyMate mate) {
-        Component label = Component.translatable(mate.kind().labelKey());
-        if (mate.kind().needsValue()) {
-            label = label.copy().append(Component.literal(" " + formatMateValue(mate.value())));
-        }
-        if (mate.flip()) {
-            label = label.copy().append(Component.literal(" ⇄"));
-        }
-        if (!mate.enabled()) {
-            label = label.copy().append(Component.translatable("part.mate.tree_disabled"));
-        }
-        if (!mate.valid()) {
-            label = label.copy().append(Component.translatable("part.mate.tree_invalid"));
-        }
-        return label;
+        return com.ovo.sablestopnow.client.part.AssemblyMateUi.displayName(mate);
     }
 
     private static String formatMateValue(final double value) {

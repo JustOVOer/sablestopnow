@@ -1256,6 +1256,81 @@ public final class PartDataCheck {
         check(res.converged(), "free drag converges");
         near(res.transforms().get(free.id()).x(), 9.0, 1e-9, "free drag preserves proposed x");
 
+        // 相切：圆-圆（外切/内切）、圆-线、圆柱-面、圆柱-圆柱。
+        final PartInstance tanCA = mateInstance(UUID.randomUUID(), body, part,
+                InstanceTransform.IDENTITY, true);
+        final PartInstance tanCB = mateInstance(UUID.randomUUID(), body, part,
+                InstanceTransform.translation(5, 0, 0), true);
+        final AssemblyMate tangentCC = AssemblyMate.create(UUID.randomUUID(), body,
+                AssemblyMateKind.TANGENT,
+                MateEndpoint.ofPart(new PartGeomRef(tanCA.id(), part, fA,
+                        MateGeom.circle(new Vector3d(), new Vector3d(0, 0, 1), 1.0), "", true)),
+                MateEndpoint.ofPart(new PartGeomRef(tanCB.id(), part, fB,
+                        MateGeom.circle(new Vector3d(), new Vector3d(1, 0, 0), 2.0), "", true)),
+                0.0, false);
+        res = AssemblyMateSolver.solveBody(body, List.of(tanCA, tanCB), List.of(tangentCC));
+        check(res.converged(), "circle-circle tangent converges");
+        near(res.transforms().get(tanCB.id()).x(), 3.0, 1e-4, "circle-circle external tangent x=3");
+        near(res.transforms().get(tanCB.id()).y(), 0.0, 1e-4, "circle-circle tangent y=0");
+        res = AssemblyMateSolver.solveBody(body, List.of(tanCA, tanCB),
+                List.of(tangentCC.withFlip(true)));
+        check(res.converged(), "circle-circle internal tangent converges");
+        near(res.transforms().get(tanCB.id()).x(), 1.0, 1e-4, "circle-circle internal tangent x=1");
+
+        final PartInstance tanLA = mateInstance(UUID.randomUUID(), body, part,
+                InstanceTransform.IDENTITY, true);
+        final PartInstance tanLB = mateInstance(UUID.randomUUID(), body, part,
+                InstanceTransform.IDENTITY, true);
+        final AssemblyMate tangentCL = AssemblyMate.create(UUID.randomUUID(), body,
+                AssemblyMateKind.TANGENT,
+                MateEndpoint.ofPart(new PartGeomRef(tanLA.id(), part, fA,
+                        MateGeom.circle(new Vector3d(), new Vector3d(0, 0, 1), 1.0), "", true)),
+                MateEndpoint.ofPart(new PartGeomRef(tanLB.id(), part, fB,
+                        MateGeom.line(new Vector3d(), new Vector3d(1, 0, 0), 2.0), "", true)),
+                0.0, false);
+        res = AssemblyMateSolver.solveBody(body, List.of(tanLA, tanLB), List.of(tangentCL));
+        check(res.converged(), "circle-line tangent converges");
+        near(Math.abs(res.transforms().get(tanLB.id()).y()), 1.0, 1e-4,
+                "circle-line tangent distance = radius");
+
+        final PartInstance tanPA = mateInstance(UUID.randomUUID(), body, part,
+                InstanceTransform.translation(0, 0, 2), true);
+        final AssemblyMate tangentCP = AssemblyMate.create(UUID.randomUUID(), body,
+                AssemblyMateKind.TANGENT, bodyPlaneZ,
+                MateEndpoint.ofPart(new PartGeomRef(tanPA.id(), part, fB,
+                        MateGeom.cylinderAxis(new Vector3d(), new Vector3d(0, 0, 1), 0.5, 2.0),
+                        "", true)), 0.0, false);
+        res = AssemblyMateSolver.solveBody(body, List.of(tanPA), List.of(tangentCP));
+        check(res.converged(), "cylinder-plane tangent converges");
+        near(res.transforms().get(tanPA.id()).z(), 0.5, 1e-4,
+                "cylinder-plane tangent axis distance = radius");
+        final Vector3d tanAxis = res.transforms().get(tanPA.id())
+                .applyDirection(new Vector3d(0, 0, 1));
+        near(tanAxis.z, 0.0, 1e-4, "cylinder-plane tangent axis parallel to plane");
+
+        final PartInstance tanZA = mateInstance(UUID.randomUUID(), body, part,
+                InstanceTransform.IDENTITY, true);
+        final PartInstance tanZB = mateInstance(UUID.randomUUID(), body, part,
+                InstanceTransform.translation(3, 4, 5), true);
+        final AssemblyMate tangentZZ = AssemblyMate.create(UUID.randomUUID(), body,
+                AssemblyMateKind.TANGENT,
+                MateEndpoint.ofPart(new PartGeomRef(tanZA.id(), part, fA,
+                        MateGeom.cylinderAxis(new Vector3d(), new Vector3d(0, 0, 1), 1.0, 2.0),
+                        "", true)),
+                MateEndpoint.ofPart(new PartGeomRef(tanZB.id(), part, fB,
+                        MateGeom.cylinderAxis(new Vector3d(), new Vector3d(0, 0, 1), 2.0, 2.0),
+                        "", true)), 0.0, false);
+        res = AssemblyMateSolver.solveBody(body, List.of(tanZA, tanZB), List.of(tangentZZ));
+        check(res.converged(), "cylinder-cylinder tangent converges");
+        near(res.transforms().get(tanZB.id()).x(), 1.8, 1e-4, "cylinder-cylinder tangent x=1.8");
+        near(res.transforms().get(tanZB.id()).y(), 2.4, 1e-4, "cylinder-cylinder tangent y=2.4");
+        near(res.transforms().get(tanZB.id()).z(), 5.0, 1e-4,
+                "cylinder-cylinder keeps axial position");
+        check(AssemblyMateSolver.compatible(AssemblyMateKind.TANGENT,
+                MateGeomKind.CIRCLE, MateGeomKind.LINE), "tangent circle-line compatible");
+        check(!AssemblyMateSolver.compatible(AssemblyMateKind.TANGENT,
+                MateGeomKind.LINE, MateGeomKind.PLANE), "tangent without circle rejected");
+
         // 定义编辑后的引用严格重匹配：同 featureId+几何才有效。
         final List<Vector3d> ring = circlePoints(new Vector3d(), new Vector3d(0, 0, 1), 1.0, 24);
         final List<double[]> ringSegs = new java.util.ArrayList<>();
@@ -1297,7 +1372,7 @@ public final class PartDataCheck {
         final BodyGeomRef bodyRef = new BodyGeomRef(body, 4, 5, 6, "north", 2,
                 0, 0, 0, 1, 1, 1,
                 MateGeom.plane(new Vector3d(4, 5, 6), new Vector3d(0, 0, -1), 0.5));
-        final AssemblyMate mate = new AssemblyMate(UUID.randomUUID(), body,
+        final AssemblyMate mate = new AssemblyMate(UUID.randomUUID(), body, 7,
                 AssemblyMateKind.DISTANCE, MateEndpoint.ofPart(partRef),
                 MateEndpoint.ofBody(bodyRef), 1.25, true, true, true, "D1");
         final CompoundTag mateTag = mate.save();
@@ -1305,6 +1380,7 @@ public final class PartDataCheck {
         check(loadedMate != null, "AssemblyMate NBT roundtrip");
         if (loadedMate != null) {
             check(loadedMate.kind() == AssemblyMateKind.DISTANCE, "mate kind roundtrip");
+            check(loadedMate.number() == 7, "mate number roundtrip");
             near(loadedMate.value(), 1.25, 1e-12, "mate value roundtrip");
             check(loadedMate.flip() && loadedMate.enabled() && loadedMate.valid(),
                     "mate flags roundtrip");
@@ -1331,6 +1407,11 @@ public final class PartDataCheck {
         check(loaded.all().size() == 2, "AssemblyMateData NBT roundtrip count");
         check(loaded.byId(mate.id()) != null, "AssemblyMateData byId after load");
         check(loaded.ofBody(body).size() == 2, "AssemblyMateData body index after load");
+        check(loaded.nextNumber(body) > loaded.ofBody(body).stream()
+                        .mapToInt(AssemblyMate::number).max().orElse(0),
+                "AssemblyMateData nextNumber is above existing numbers");
+        check(loaded.ofBody(body).stream().allMatch(m -> m.number() > 0),
+                "loaded mates without number get normalized");
         check(loaded.removeForInstance(secondInstance) == 1,
                 "AssemblyMateData removeForInstance removes referencing mate");
         check(loaded.all().size() == 1, "AssemblyMateData keeps unrelated mate");

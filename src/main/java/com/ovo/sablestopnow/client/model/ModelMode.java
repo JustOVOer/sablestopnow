@@ -124,6 +124,7 @@ public final class ModelMode {
             tool = ModelTools.NONE;
             com.ovo.sablestopnow.client.part.PartPlacement.resetSilent();
             com.ovo.sablestopnow.client.part.AssemblyMateUi.resetSilent();
+            com.ovo.sablestopnow.client.part.PartMotionAnimator.clear();
             com.ovo.sablestopnow.client.part.GeomPick.clear();
             com.ovo.sablestopnow.client.part.ClientPartEditContext.reset();
             ModelUi.closePanels();
@@ -511,6 +512,7 @@ public final class ModelMode {
         picked.clear();
         tool = ModelTools.NONE;
         com.ovo.sablestopnow.client.part.PartPlacement.resetSilent();
+        com.ovo.sablestopnow.client.part.PartMotionAnimator.clear();
         freeCursor = true;
         graphToken++;
         graphPreparing = false;

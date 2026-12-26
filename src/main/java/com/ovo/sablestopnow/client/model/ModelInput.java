@@ -67,6 +67,13 @@ public final class ModelInput {
     @Nullable
     private static com.ovo.sablestopnow.part.InstanceTransform draggingInstanceStart;
     private static final Vector3d draggingInstanceOffset = new Vector3d();
+    /** 按下时命中的世界点：拖动时射线与过该点、垂直视线的平面相交，实现 1:1 跟手。 */
+    @Nullable
+    private static Vector3d pendingDragAnchor;
+    @Nullable
+    private static Vector3d draggingAnchorWorld;
+    @Nullable
+    private static Vector3d draggingPlaneNormal;
     /** 客户端本地拖动预览：松手后等服务端同步追平再清除，避免回弹一帧。 */
     @Nullable
     private static UUID dragPreviewInstance;
@@ -104,6 +111,7 @@ public final class ModelInput {
         tickSketchHotkeys(window);
         com.ovo.sablestopnow.client.part.PartPlacement.tick(mc);
         com.ovo.sablestopnow.client.part.AssemblyMateUi.tick(mc);
+        com.ovo.sablestopnow.client.part.PartMotionAnimator.tick(mc);
         com.ovo.sablestopnow.client.model.ModelUi.tickFeaturePreview(); // item 5 线框预览
         com.ovo.sablestopnow.client.model.ModelUi.syncFeatureHover();     // item 6 树行悬停高亮
         final double x = mc.mouseHandler.xpos();
@@ -416,6 +424,7 @@ public final class ModelInput {
             endInstanceDrag(mc);
             pendingDragModel = null;
             pendingDragInstance = null;
+            pendingDragAnchor = null;
             accumulated = 0.0;
             return;
         }
@@ -425,8 +434,9 @@ public final class ModelInput {
                 if (accumulated < DRAG_THRESHOLD) {
                     return;
                 }
-                startInstanceDrag(mc, pendingDragInstance);
+                startInstanceDrag(mc, pendingDragInstance, pendingDragAnchor);
                 pendingDragInstance = null;
+                pendingDragAnchor = null;
                 if (draggingInstance == null) {
                     accumulated = 0.0;
                     return;
@@ -450,7 +460,7 @@ public final class ModelInput {
             if (dx == 0.0 && dy == 0.0) {
                 return;
             }
-            updateInstanceDrag(mc, dx, dy);
+            updateInstanceDrag(mc);
             return;
         }
         if (dx == 0.0 && dy == 0.0) {
@@ -470,7 +480,8 @@ public final class ModelInput {
 
     // ============ P5：零件实例拖动（左键/Alt+左键，受配合约束投影）============
 
-    private static void startInstanceDrag(final Minecraft mc, final UUID instanceId) {
+    private static void startInstanceDrag(final Minecraft mc, final UUID instanceId,
+                                          @Nullable final Vector3d anchorWorld) {
         if (mc == null || mc.level == null || instanceId == null) {
             return;
         }
@@ -487,6 +498,9 @@ public final class ModelInput {
         draggingInstanceBody = inst.bodyId();
         draggingInstanceStart = inst.transform();
         draggingInstanceOffset.zero();
+        draggingAnchorWorld = anchorWorld == null ? null : new Vector3d(anchorWorld);
+        final Vec3 look = ModelCamera.lookVector();
+        draggingPlaneNormal = new Vector3d(look.x, look.y, look.z).normalize();
         dragPreviewInstance = instanceId;
         dragPreviewTransform = inst.transform();
         dragPreviewUntil = System.currentTimeMillis() + 3000L;
@@ -494,17 +508,11 @@ public final class ModelInput {
         ModelMode.prompt("part.drag.dragging");
     }
 
-    private static void updateInstanceDrag(final Minecraft mc, final double dx, final double dy) {
-        if (draggingInstance == null || draggingInstanceStart == null) {
+    private static void updateInstanceDrag(final Minecraft mc) {
+        if (draggingInstance == null || draggingInstanceStart == null
+                || mc == null || mc.level == null) {
             return;
         }
-        final Vec3 look = ModelCamera.lookVector();
-        final Vec3 right = new Vec3(-look.z, 0.0, look.x).normalize();
-        final Vec3 up = right.cross(look).normalize();
-        final double scale = DRAG_SCALE * Math.max(2.0, ModelCamera.distance());
-        final double wx = right.x * dx * scale + up.x * -dy * scale;
-        final double wy = right.y * dx * scale + up.y * -dy * scale;
-        final double wz = right.z * dx * scale + up.z * -dy * scale;
         final SubLevel sub = ModelPick.byId(draggingInstanceBody);
         if (sub == null) {
             endInstanceDrag(mc);
@@ -514,12 +522,31 @@ public final class ModelInput {
         if (bodyPose == null) {
             return;
         }
-        final Vector3d zero = bodyPose.transformPositionInverse(new Vector3d(0, 0, 0),
-                new Vector3d());
-        final Vector3d moved = bodyPose.transformPositionInverse(new Vector3d(wx, wy, wz),
-                new Vector3d());
-        draggingInstanceOffset.add(moved.sub(zero));
-        sendInstanceDragTarget(mc);
+        final Vec3 from = ModelCamera.rayOrigin(mc);
+        final Vec3 dir = ModelCamera.rayDirection(mc);
+        if (from == null || dir == null) {
+            return;
+        }
+        final Vector3d look = new Vector3d(dir.x, dir.y, dir.z).normalize();
+        final Vec3 camLook = ModelCamera.lookVector();
+        final Vector3d planeNormal = draggingPlaneNormal == null
+                ? new Vector3d(camLook.x, camLook.y, camLook.z).normalize() : draggingPlaneNormal;
+        final double denom = look.dot(planeNormal);
+        if (draggingAnchorWorld != null && Math.abs(denom) > 1.0e-8) {
+            // 光标射线与“过抓取点且面向相机”的平面求交：屏幕上的抓取点与光标 1:1 跟随。
+            final double t = new Vector3d(draggingAnchorWorld)
+                    .sub(from.x, from.y, from.z).dot(planeNormal) / denom;
+            if (Double.isFinite(t) && t > 0.0) {
+                final Vector3d worldNow = new Vector3d(from.x, from.y, from.z).fma(t, look);
+                final Vector3d localAnchor = bodyPose.transformPositionInverse(
+                        new Vector3d(draggingAnchorWorld), new Vector3d());
+                final Vector3d localNow = bodyPose.transformPositionInverse(worldNow,
+                        new Vector3d());
+                draggingInstanceOffset.set(localNow).sub(localAnchor);
+                sendInstanceDragTarget(mc);
+                return;
+            }
+        }
     }
 
     private static void sendInstanceDragTarget(final Minecraft mc) {
@@ -561,6 +588,8 @@ public final class ModelInput {
         draggingInstance = null;
         draggingInstanceBody = null;
         draggingInstanceStart = null;
+        draggingAnchorWorld = null;
+        draggingPlaneNormal = null;
         draggingInstanceOffset.zero();
     }
 
@@ -615,6 +644,7 @@ public final class ModelInput {
                 endInstanceDrag(mc);
                 pendingDragModel = null;
                 pendingDragInstance = null;
+                pendingDragAnchor = null;
                 accumulated = 0.0;
                 // 装配体克隆/阵列/镜像面板：在 3D 视图直接点零件实例（未拖动）切换源选择。
                 if (!wasDragging && clickInstance != null
@@ -649,8 +679,10 @@ public final class ModelInput {
             case BUTTON_LEFT -> {
                 // P5：配合选点优先于普通选择/撤销；左键用于依次选两端。
                 if (com.ovo.sablestopnow.client.part.AssemblyMateUi.active()
+                        || com.ovo.sablestopnow.client.part.AssemblyMateUi.awaitingBody()
                         || ModelTools.MATE_PICK.equals(ModelMode.tool())) {
-                    if (com.ovo.sablestopnow.client.part.AssemblyMateUi.active()) {
+                    if (com.ovo.sablestopnow.client.part.AssemblyMateUi.active()
+                            || com.ovo.sablestopnow.client.part.AssemblyMateUi.awaitingBody()) {
                         com.ovo.sablestopnow.client.part.AssemblyMateUi.onWorldClick();
                     }
                     return true;
@@ -664,6 +696,7 @@ public final class ModelInput {
                     if (partHit != null && partHit.instanceId() != null) {
                         // 用户反馈 #4：拖动零件 = 在所在物理结构内移动这个实例（不再要求 Alt）。
                         pendingDragInstance = partHit.instanceId();
+                        pendingDragAnchor = new Vector3d(partHit.worldPoint());
                         pendingDragModel = null;
                         accumulated = 0.0;
                         ModelMode.selectModel(partHit.body());
@@ -872,7 +905,8 @@ public final class ModelInput {
                 }
             }
         }
-        if (com.ovo.sablestopnow.client.part.AssemblyMateUi.active()
+        if ((com.ovo.sablestopnow.client.part.AssemblyMateUi.active()
+                || com.ovo.sablestopnow.client.part.AssemblyMateUi.awaitingBody())
                 && keyCode == GLFW.GLFW_KEY_ESCAPE) {
             com.ovo.sablestopnow.client.part.AssemblyMateUi.cancel();
             return true;
@@ -1001,8 +1035,10 @@ public final class ModelInput {
             return;
         }
         if (com.ovo.sablestopnow.client.part.AssemblyMateUi.active()
+                || com.ovo.sablestopnow.client.part.AssemblyMateUi.awaitingBody()
                 || ModelTools.MATE_PICK.equals(ModelMode.tool())) {
-            if (com.ovo.sablestopnow.client.part.AssemblyMateUi.active()) {
+            if (com.ovo.sablestopnow.client.part.AssemblyMateUi.active()
+                    || com.ovo.sablestopnow.client.part.AssemblyMateUi.awaitingBody()) {
                 com.ovo.sablestopnow.client.part.AssemblyMateUi.onWorldClick();
             }
             return;

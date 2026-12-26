@@ -9,6 +9,9 @@ import com.ovo.sablestopnow.client.model.ModelCamera;
 import com.ovo.sablestopnow.client.model.ModelMode;
 import com.ovo.sablestopnow.client.model.ModelTools;
 import com.ovo.sablestopnow.client.model.ModelUi;
+import com.ovo.sablestopnow.part.AssemblyMate;
+import com.ovo.sablestopnow.part.AssemblyMateClientState;
+import com.ovo.sablestopnow.part.AssemblyMateNetworking;
 import com.ovo.sablestopnow.part.PartClientState;
 import com.ovo.sablestopnow.part.PartDefinition;
 import com.ovo.sablestopnow.part.PartFavorite;
@@ -126,11 +129,9 @@ public final class PartContextMenu {
         final UUID bodyId = inst.bodyId();
         final PartDefinition def = PartClientState.definition(inst.partId());
         final String defName = def == null ? shortId(inst.partId()) : def.name();
-        final MenuList menu = new MenuList(124);
-        final MenuList.Entry header = new MenuList.Entry(Component.literal(
-                inst.name() + " #" + inst.instanceNo() + " · " + defName), null);
-        header.enabled = false;
-        menu.add(header);
+        final MenuList menu = new MenuList(140);
+        menu.add(MenuList.Entry.header(Component.literal(
+                inst.name() + " #" + inst.instanceNo() + " · " + defName)));
         menu.add(MenuList.Entry.separator());
 
         // 正视此面 / 居中
@@ -243,11 +244,9 @@ public final class PartContextMenu {
             return;
         }
         final int refs = PartClientState.referenceCount(definitionId);
-        final MenuList menu = new MenuList(124);
-        final MenuList.Entry header = new MenuList.Entry(Component.literal(
-                def.name() + " · " + refs), null);
-        header.enabled = false;
-        menu.add(header);
+        final MenuList menu = new MenuList(140);
+        menu.add(MenuList.Entry.header(Component.literal(
+                def.name() + " · " + refs)));
         menu.add(MenuList.Entry.separator());
         menu.add(MenuList.Entry.of("part.menu.place", () -> {
             PartUi.selectDefinition(definitionId);
@@ -315,6 +314,66 @@ public final class PartContextMenu {
         final List<PartInstance> list = PartClientState.instancesOfPart(
                 level.dimension().location(), defId);
         return list.isEmpty() ? null : list.get(0);
+    }
+
+    // ============ 右树配合右键菜单 ============
+
+    public static void openMate(final UUID bodyId, final UUID mateId, final int x, final int y) {
+        final Minecraft mc = Minecraft.getInstance();
+        final Level level = mc == null ? null : mc.level;
+        if (level == null || mateId == null) {
+            return;
+        }
+        final AssemblyMate mate = AssemblyMateClientState.byId(
+                level.dimension().location(), mateId);
+        if (mate == null) {
+            return;
+        }
+        final MenuList menu = new MenuList(140);
+        menu.add(MenuList.Entry.header(AssemblyMateUi.displayName(mate)));
+        menu.add(MenuList.Entry.separator());
+        menu.add(MenuList.Entry.of("part.mate.edit", () -> {
+            ModelMode.selectModel(mate.bodyId());
+            AssemblyUi.openMates();
+            AssemblyMateUi.edit(mate);
+            ModelUi.switchTab(ModelTools.TAB_ASSEMBLY);
+            ModelUi.showLeftPanel();
+            ModelUi.forceRefreshTop();
+            ModelUi.forceRefreshLeft();
+            ModelUi.forceRefreshTree();
+        }));
+        menu.add(MenuList.Entry.of(mate.enabled() ? "part.mate.disable" : "part.mate.enable",
+                () -> {
+                    AssemblyMateNetworking.sendSetEnabled(mate.id(), mate.bodyId(),
+                            !mate.enabled());
+                    ModelUi.forceRefreshLeft();
+                    ModelUi.forceRefreshTree();
+                }));
+        menu.add(MenuList.Entry.of("part.mate.locate", () -> {
+            ModelMode.selectModel(mate.bodyId());
+            AssemblyMateUi.setHighlightedMate(mate.id());
+            if (ModelMode.isOn()) {
+                ModelCamera.focus(mate.bodyId());
+            }
+            ModelUi.forceRefreshLeft();
+            ModelUi.forceRefreshTree();
+        }));
+        menu.add(MenuList.Entry.separator());
+        menu.add(MenuList.Entry.of("part.mate.delete", () -> {
+            if (AssemblyMateUi.isEditing(mate.id())) {
+                AssemblyMateUi.resetSilent();
+                if (ModelTools.MATE_PICK.equals(ModelMode.tool())) {
+                    ModelMode.setTool(ModelTools.NONE);
+                }
+            }
+            if (mate.id().equals(AssemblyMateUi.highlightedMateId())) {
+                AssemblyMateUi.setHighlightedMate(null);
+            }
+            AssemblyMateNetworking.sendDelete(mate.id(), mate.bodyId());
+            ModelUi.forceRefreshLeft();
+            ModelUi.forceRefreshTree();
+        }));
+        show(ModelUi.LAYER_TREE, menu, x, y);
     }
 
     public static void openFavorite(final UUID definitionId, final UUID favoriteId,

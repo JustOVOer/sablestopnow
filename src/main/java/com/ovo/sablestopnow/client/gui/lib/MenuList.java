@@ -40,6 +40,8 @@ public class MenuList extends Container {
         public boolean closeOnClick = true;
         /** 是否为分隔条（忽略其它字段）。 */
         public boolean separator;
+        /** 是否为纯文字标题/副标题（不画按钮底、不响应悬停/点击）。 */
+        public boolean plain;
         /** 行首强调色（0 = 用主题色）。 */
         public int accent;
 
@@ -57,6 +59,18 @@ public class MenuList extends Container {
             e.separator = true;
             e.enabled = false;
             return e;
+        }
+
+        /** 纯文字标题/副标题：只用文字显示，不画按钮底。 */
+        public static Entry header(final Component label) {
+            final Entry e = new Entry(label, null);
+            e.enabled = false;
+            e.plain = true;
+            return e;
+        }
+
+        public static Entry header(final String labelKey) {
+            return header(Component.translatable(labelKey));
         }
 
         public Entry icon(@Nullable final ResourceLocation texture) {
@@ -192,7 +206,8 @@ public class MenuList extends Container {
         @Override
         public void update(final UiContext ctx, final double dt) {
             // 用屏幕几何直接判悬停，保证弹出菜单出现后立刻跟手高亮。
-            final boolean over = entry.enabled && ctx.mouseX >= x && ctx.mouseX < x + w
+            final boolean over = !entry.plain && entry.enabled
+                    && ctx.mouseX >= x && ctx.mouseX < x + w
                     && ctx.mouseY >= y && ctx.mouseY < y + h;
             hover.to(over ? 1.0 : 0.0).tick(ctx.animations, Math.min(dt, 0.05));
             if (sweepClock >= 0.0) {
@@ -205,7 +220,7 @@ public class MenuList extends Container {
 
         @Override
         public boolean mouseDown(final UiContext ctx, final double mx, final double my, final int button) {
-            if (!entry.enabled || button != 0 || entry.separator) {
+            if (!entry.enabled || button != 0 || entry.separator || entry.plain) {
                 return true;
             }
             held = true;
@@ -216,7 +231,7 @@ public class MenuList extends Container {
         public void mouseUp(final UiContext ctx, final double mx, final double my, final int button) {
             final boolean wasPressed = held;
             held = false;
-            if (!entry.enabled || button != 0 || entry.separator) {
+            if (!entry.enabled || button != 0 || entry.separator || entry.plain) {
                 return;
             }
             final boolean inside = ctx.mouseX >= x && ctx.mouseX < x + w
@@ -238,6 +253,12 @@ public class MenuList extends Container {
             final UiTheme th = ctx.theme;
             if (entry.separator) {
                 UiDraw.rect(g, x, y + h / 2, w, 1, th.borderSoft);
+                return;
+            }
+            if (entry.plain) {
+                UiDraw.text(g, ctx.font, UiDraw.ellipsize(ctx.font, entry.label.getString(),
+                                w - 8, th.fontScale),
+                        x + 4, textY(ctx, y, h), th.textDim, th.fontScale, false);
                 return;
             }
             // ---- 与 Button 同一套绘制：普通/悬停/按下/禁用/扫光 ----

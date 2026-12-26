@@ -388,8 +388,13 @@ public final class SketchRenderer {
                         : ClientPartInstances.renderableOfBody(level, sub.getUniqueId())) {
                     final com.ovo.sablestopnow.part.InstanceTransform dragPreview =
                             com.ovo.sablestopnow.client.model.ModelInput.dragPreviewFor(rawInstance.id());
-                    final PartInstance instance = dragPreview == null ? rawInstance
-                            : rawInstance.withTransform(dragPreview);
+                    final com.ovo.sablestopnow.part.InstanceTransform renderTransform = dragPreview != null
+                            ? dragPreview
+                            : com.ovo.sablestopnow.client.part.PartMotionAnimator
+                                    .override(rawInstance.id(), rawInstance.transform());
+                    final PartInstance instance = renderTransform == null
+                            || renderTransform == rawInstance.transform() ? rawInstance
+                            : rawInstance.withTransform(renderTransform);
                     final Pose3dc ipose = ClientPartInstances.pose(sub, instance);
                     if (ipose == null) {
                         continue;
@@ -885,8 +890,13 @@ public final class SketchRenderer {
         if (!sketching) {
             final com.ovo.sablestopnow.client.model.FeatureHover.Hit fh =
                     com.ovo.sablestopnow.client.model.FeatureHover.get();
+            // 配合选元素期间由 AssemblyMateRenderer 统一高亮当前候选/已选元素，
+            // 不再叠加模型悬停高亮（否则会同时高亮模型和结构方块，用户反馈 R5-4）。
+            final boolean matePicking =
+                    com.ovo.sablestopnow.client.part.AssemblyMateUi.active();
             // 鼠标在基准面方框上时不要再高亮后面的模型面（用户实测“同时选到”）
-            if (fh != null && com.ovo.sablestopnow.client.model.PlanePick.hovered() == null) {
+            if (!matePicking && fh != null
+                    && com.ovo.sablestopnow.client.model.PlanePick.hovered() == null) {
                 drawn += drawFeatureHighlight(pose, cameraPos, fh);
             }
         }

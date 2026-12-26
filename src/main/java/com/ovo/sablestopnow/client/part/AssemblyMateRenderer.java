@@ -49,15 +49,15 @@ import java.util.UUID;
 public final class AssemblyMateRenderer {
 
     // {r, g, b, a}
-    private static final float[] HOVER_FILL = {1.00f, 0.72f, 0.18f, 0.38f};
+    private static final float[] HOVER_FILL = {1.00f, 0.72f, 0.18f, 0.46f};
     private static final float[] HOVER_LINE = {1.00f, 0.62f, 0.08f, 1.00f};
-    private static final float[] SELECTED_FILL = {0.95f, 0.45f, 0.05f, 0.55f};
+    private static final float[] SELECTED_FILL = {0.95f, 0.45f, 0.05f, 0.64f};
     private static final float[] SELECTED_LINE = {0.95f, 0.40f, 0.02f, 1.00f};
-    private static final float[] LOCATED_FILL = {1.00f, 0.55f, 0.10f, 0.46f};
+    private static final float[] LOCATED_FILL = {1.00f, 0.55f, 0.10f, 0.54f};
     private static final float[] LOCATED_LINE = {1.00f, 0.48f, 0.05f, 1.00f};
-    private static final float[] INVALID_FILL = {0.95f, 0.18f, 0.15f, 0.46f};
+    private static final float[] INVALID_FILL = {0.95f, 0.18f, 0.15f, 0.50f};
     private static final float[] INVALID_LINE = {0.95f, 0.18f, 0.15f, 1.00f};
-    private static final float[] DISABLED_FILL = {0.55f, 0.62f, 0.78f, 0.32f};
+    private static final float[] DISABLED_FILL = {0.55f, 0.62f, 0.78f, 0.38f};
     private static final float[] DISABLED_LINE = {0.55f, 0.62f, 0.78f, 1.00f};
 
     private AssemblyMateRenderer() {
@@ -352,6 +352,11 @@ public final class AssemblyMateRenderer {
                 final Vector3d b = origin.fma(half, u, new Vector3d()).fma(-half, v, new Vector3d());
                 final Vector3d c = origin.fma(half, u, new Vector3d()).fma(half, v, new Vector3d());
                 final Vector3d d = origin.fma(-half, u, new Vector3d()).fma(half, v, new Vector3d());
+                // 即使没有匹配到重建面，平面回退也要有面填充，不能只画边框。
+                quad(fill, pose,
+                        rel(cameraPos, bodyPose, a), rel(cameraPos, bodyPose, b),
+                        rel(cameraPos, bodyPose, c), rel(cameraPos, bodyPose, d), fillColor);
+                lines++;
                 lines += line(line, pose, cameraPos, bodyPose, a, b, lineColor);
                 lines += line(line, pose, cameraPos, bodyPose, b, c, lineColor);
                 lines += line(line, pose, cameraPos, bodyPose, c, d, lineColor);

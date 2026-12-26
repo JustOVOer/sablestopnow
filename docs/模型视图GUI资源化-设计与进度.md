@@ -133,6 +133,22 @@
 | 右键菜单按钮式高亮/按下 | `MenuList.MenuRow` 重写为与 `Button` 同一套贴图/悬停/按下/松开扫光与“松开在项内才触发”；新增 `UiRoot.hitWithPopups`，`Ui.handleMouse` 与 `ModelUi.pointerOverWidget/Panel` 认弹出层并正确派发松开。 |
 | 验证 | `gradlew build --offline` BUILD SUCCESSFUL；`verify-all` VERIFY_ALL=PASS（lang zh/en=1236/1236 未定义 0、PART_DATA_CHECK 307/0、SKETCH_SOLVER 51/MODEL 2483/DATA 193、GUI spec 111/layout 3/lang 156）；详见零件系统文档 §0.0 第四轮修复节。 |
 
+### 0.3.6 实机反馈第五轮修复（2026-12-26，用户 R5-1–R5-12）
+
+| 项 | 要求/实现 |
+|---|---|
+| 拖动跟手 | `ModelInput` 实例拖动改为抓取点世界射线-平面求交，1:1 跟随光标；不再用固定的像素比例系数。 |
+| 配合编号 | `AssemblyMate` 新增持久化 `number`，创建时按装配体递增、删除不回填；右树与右键菜单统一显示 `#N`。 |
+| 面高亮 | 填充透明度提高；`MateGeometryMath.sourceFace` 同 feature 最近面兜底；`drawGeom` 平面回退也填充；配合点击优先级修正根因。 |
+| 防穿透/去重高亮 | `GeomPick` 仅模型未命中才返回结构方块，并用 `BoxPick.nearest` 复核遮挡；配合选点期间抑制 `FeatureHover` 悬停高亮。 |
+| 左栏精简 | `AssemblyMateUi` 移除左栏配合列表，统一由右树管理；选 0/1 端时也显示清空重选按钮。 |
+| 右树右键/标题 | 新增 `PartContextMenu.openMate`（编辑、启停、定位、删除）；`MenuList.Entry.header` 使用无按钮底的纯文字标题。 |
+| 创建动画 | 新增 `PartMotionAnimator`：提交配合前快照位姿，收到服务端新位姿后 0.45s 缓动渲染（位置+四元数）。 |
+| 选结构流程 | `AssemblyMateUi.awaitingBody`：未选结构点配合后等待，点击模型/结构或右树选择结构自动清除红字并进入选元素。 |
+| 点击优先级 | `GeomPick`：面/圆柱面 > 线/圆边 > 点；按住 Alt 反转优先级以选取线/圆边/点。 |
+| 相切配合 | 新增 `AssemblyMateKind.TANGENT`，支持圆-圆（flip 内外切）、圆-线、圆-面、圆-圆柱、圆柱-圆柱、圆柱-线、圆柱-面；左栏自动出现“相切”。 |
+| 验证 | `gradlew build --offline` BUILD SUCCESSFUL；`verify-all` VERIFY_ALL=PASS（lang zh/en=1240/1240 未定义 0、PART_DATA_CHECK 326/0、SKETCH_SOLVER 51/MODEL 2483/DATA 193、GUI spec 111/layout 3/lang 156）；详见零件系统文档 §0.0 第五轮修复节。 |
+
 
 ### 0.4 第二轮配色补充
 
@@ -364,6 +380,7 @@ otherwise              -> button_normal.png
 | 2026-12-12 | 本轮提交 | 第五轮：树箭头改为 7×4 原生贴图；左栏滑动先重建再应用偏移，消除“抽搐弹出” | `gradlew build` 成功；`verify-all` PASS |
 | 2026-12-12 | 本轮提交 | 第六轮：滑出 80ms/速度 30、树展开 22；`leftPanelInitialized` 修复“编辑菜单无动画” | `gradlew build` 成功；`verify-all` PASS |
 | 2026-12-20 | 本轮提交 | 上边栏 tab 3D 动图：5 个 tab 各 2 套 36×36×24 帧线稿（亮/暗），悬停乒乓；`TOP_H=84`、tab 高 20；资源生成脚本 `tools/gen_tab_icons.py` | `gradlew build --offline` 成功；`verify-all` PASS |
+| 2026-12-26 | 本轮提交 | 第五轮实机反馈 R5-1–R5-12：拖动 1:1、配合编号、面填充、防穿透、左栏精简、右树配合右键、纯文字菜单标题、配合创建动画、自动选结构、清空按钮、点击优先级、相切配合 | `gradlew build --offline` 成功；`verify-all` PASS（PART_DATA_CHECK 326/0） |
 
 > 追加规则：每完成一步就加一行；不要删除旧行。
 

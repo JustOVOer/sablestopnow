@@ -7,7 +7,8 @@ public enum AssemblyMateKind {
     COINCIDENT,
     DISTANCE,
     ANGLE,
-    CONCENTRIC;
+    CONCENTRIC,
+    TANGENT;
 
     public String id() {
         return name().toLowerCase(Locale.ROOT);

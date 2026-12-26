@@ -60,6 +60,38 @@ public class AssemblyMateData extends SavedData {
         return out;
     }
 
+    /** 该装配体下一个稳定配合编号（不从已删除的编号回填）。 */
+    public int nextNumber(final UUID bodyId) {
+        int max = 0;
+        for (final AssemblyMate mate : ofBody(bodyId)) {
+            max = Math.max(max, mate.number());
+        }
+        return max + 1;
+    }
+
+    /** 旧存档没有编号时按插入顺序补 1..n；已有编号保持不变。 */
+    private void normalizeNumbers() {
+        final Map<UUID, Integer> next = new LinkedHashMap<>();
+        for (final AssemblyMate mate : this.mates.values()) {
+            if (mate.number() > 0) {
+                next.merge(mate.bodyId(), mate.number() + 1, Math::max);
+            }
+        }
+        boolean changed = false;
+        for (final AssemblyMate mate : new ArrayList<>(this.mates.values())) {
+            if (mate.number() > 0) {
+                continue;
+            }
+            final int assigned = next.getOrDefault(mate.bodyId(), 1);
+            this.mates.put(mate.id(), mate.withNumber(assigned));
+            next.put(mate.bodyId(), assigned + 1);
+            changed = true;
+        }
+        if (changed) {
+            this.setDirty(true);
+        }
+    }
+
     public void put(final AssemblyMate mate) {
         if (mate == null) {
             return;
@@ -184,6 +216,7 @@ public class AssemblyMateData extends SavedData {
                 data.mates.put(mate.id(), mate);
             }
         }
+        data.normalizeNumbers();
         return data;
     }
 }

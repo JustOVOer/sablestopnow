@@ -88,7 +88,7 @@ public final class AssemblyUi {
 
     public static void selectFunction(@Nullable final Function next) {
         final Function target = next == null ? Function.NONE : next;
-        if (target != Function.MATES && AssemblyMateUi.active()) {
+        if (target != Function.MATES && (AssemblyMateUi.active() || AssemblyMateUi.awaitingBody())) {
             AssemblyMateUi.resetSilent();
             if (com.ovo.sablestopnow.client.model.ModelTools.MATE_PICK.equals(ModelMode.tool())) {
                 ModelMode.setTool(com.ovo.sablestopnow.client.model.ModelTools.NONE);
@@ -121,7 +121,7 @@ public final class AssemblyUi {
         SELECTED_SOURCES.clear();
         inspectedInstance = null;
         lastStatus = "";
-        if (AssemblyMateUi.active()) {
+        if (AssemblyMateUi.active() || AssemblyMateUi.awaitingBody()) {
             AssemblyMateUi.resetSilent();
         }
         if (com.ovo.sablestopnow.client.model.ModelTools.MATE_PICK.equals(ModelMode.tool())) {
@@ -134,7 +134,7 @@ public final class AssemblyUi {
         function = Function.NONE;
         editingOperationId = null;
         lastStatus = "";
-        if (AssemblyMateUi.active()) {
+        if (AssemblyMateUi.active() || AssemblyMateUi.awaitingBody()) {
             AssemblyMateUi.resetSilent();
         }
         if (com.ovo.sablestopnow.client.model.ModelTools.MATE_PICK.equals(ModelMode.tool())) {

@@ -14,7 +14,7 @@ import java.util.UUID;
  * {@code valid} 只表示引用几何是否仍匹配当前定义；实例被禁用配合时由
  * {@link AssemblyMateSolver#status} 计算为 SUPPRESSED（不破坏原配合，重新启用后恢复）。
  */
-public record AssemblyMate(UUID id, UUID bodyId, AssemblyMateKind kind,
+public record AssemblyMate(UUID id, UUID bodyId, int number, AssemblyMateKind kind,
                            MateEndpoint a, MateEndpoint b,
                            double value, boolean flip, boolean enabled,
                            boolean valid, String name) {
@@ -28,38 +28,49 @@ public record AssemblyMate(UUID id, UUID bodyId, AssemblyMateKind kind,
         if (!Double.isFinite(value)) {
             value = 0.0;
         }
+        if (number < 0) {
+            number = 0;
+        }
         name = name == null ? "" : name;
     }
 
     public static AssemblyMate create(final UUID id, final UUID bodyId, final AssemblyMateKind kind,
                                       final MateEndpoint a, final MateEndpoint b,
                                       final double value, final boolean flip) {
-        return new AssemblyMate(id, bodyId, kind, a, b, value, flip, true, true, "");
+        return new AssemblyMate(id, bodyId, 0, kind, a, b, value, flip, true, true, "");
+    }
+
+    public AssemblyMate withNumber(final int next) {
+        return new AssemblyMate(id, bodyId, next, kind, a, b, value, flip, enabled, valid, name);
+    }
+
+    public AssemblyMate withKind(final AssemblyMateKind next) {
+        return new AssemblyMate(id, bodyId, number, next, a, b, value, flip, enabled, valid, name);
     }
 
     public AssemblyMate withValue(final double next) {
-        return new AssemblyMate(id, bodyId, kind, a, b, next, flip, enabled, valid, name);
+        return new AssemblyMate(id, bodyId, number, kind, a, b, next, flip, enabled, valid, name);
     }
 
     public AssemblyMate withFlip(final boolean next) {
-        return new AssemblyMate(id, bodyId, kind, a, b, value, next, enabled, valid, name);
+        return new AssemblyMate(id, bodyId, number, kind, a, b, value, next, enabled, valid, name);
     }
 
     public AssemblyMate withEnabled(final boolean next) {
-        return new AssemblyMate(id, bodyId, kind, a, b, value, flip, next, valid, name);
+        return new AssemblyMate(id, bodyId, number, kind, a, b, value, flip, next, valid, name);
     }
 
     public AssemblyMate withValid(final boolean next) {
-        return new AssemblyMate(id, bodyId, kind, a, b, value, flip, enabled, next, name);
+        return new AssemblyMate(id, bodyId, number, kind, a, b, value, flip, enabled, next, name);
     }
 
     public AssemblyMate withName(final String next) {
-        return new AssemblyMate(id, bodyId, kind, a, b, value, flip, enabled, valid, next);
+        return new AssemblyMate(id, bodyId, number, kind, a, b, value, flip, enabled, valid, next);
     }
 
     public AssemblyMate withEndpoints(final MateEndpoint nextA, final MateEndpoint nextB,
                                       final double nextValue, final boolean nextFlip) {
-        return new AssemblyMate(id, bodyId, kind, nextA, nextB, nextValue, nextFlip,
+        return new AssemblyMate(id, bodyId, number, kind, nextA, nextB, nextValue, nextFlip,
                 enabled, valid, name);
     }
 
@@ -77,6 +88,7 @@ public record AssemblyMate(UUID id, UUID bodyId, AssemblyMateKind kind,
         final CompoundTag tag = new CompoundTag();
         tag.put("id", NbtUtils.createUUID(id));
         tag.put("body", NbtUtils.createUUID(bodyId));
+        tag.putInt("number", number);
         tag.putString("kind", kind.id());
         tag.put("a", a.save());
         tag.put("b", b.save());
@@ -102,7 +114,7 @@ public record AssemblyMate(UUID id, UUID bodyId, AssemblyMateKind kind,
             if (id == null || body == null || kind == null || a == null || b == null) {
                 return null;
             }
-            return new AssemblyMate(id, body, kind, a, b,
+            return new AssemblyMate(id, body, tag.getInt("number"), kind, a, b,
                     tag.getDouble("value"), tag.getBoolean("flip"),
                     !tag.contains("enabled") || tag.getBoolean("enabled"),
                     !tag.contains("valid") || tag.getBoolean("valid"),

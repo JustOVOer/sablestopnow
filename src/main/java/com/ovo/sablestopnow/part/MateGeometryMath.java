@@ -255,6 +255,8 @@ public final class MateGeometryMath {
         if (featureId == null || expected == null || placedList == null) {
             return null;
         }
+        Features.Face bestFace = null;
+        double bestScore = Double.MAX_VALUE;
         for (final Solid.Placed placed : placedList) {
             if (placed == null || placed.solid() == null) {
                 continue;
@@ -265,13 +267,25 @@ public final class MateGeometryMath {
             }
             for (final Features.Face face : graph.faces()) {
                 for (final Candidate candidate : faceCandidates(featureId, face)) {
-                    if (expected.approxEquals(candidate.geom(), DIRECTION_EPS)) {
+                    final MateGeom geom = candidate.geom();
+                    if (expected.approxEquals(geom, DIRECTION_EPS)) {
                         return face;
+                    }
+                    // 渲染兜底：同 feature + 同类型里取最近的面，避免重建数值抖动时只画边框。
+                    if (geom.kind() == expected.kind()) {
+                        final double score = expected.origin().distance(geom.origin())
+                                + expected.direction().distance(geom.direction())
+                                + Math.abs(expected.radius() - geom.radius())
+                                + Math.abs(expected.length() - geom.length());
+                        if (score < bestScore) {
+                            bestScore = score;
+                            bestFace = face;
+                        }
                     }
                 }
             }
         }
-        return null;
+        return bestFace;
     }
 
     /**

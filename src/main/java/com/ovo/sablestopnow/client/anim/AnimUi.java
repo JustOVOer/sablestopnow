@@ -343,7 +343,8 @@ public final class AnimUi {
         final List<UUID> attachedTexts = new ArrayList<>();
         final Minecraft mc = Minecraft.getInstance();
         if (mc.level != null) {
-            for (final Solid s : SolidClientState.current(mc.level)) {
+            // P3：owner 是零件定义 id；附件只能来自同一定义（跨定义引用已禁止）。
+            for (final Solid s : SolidClientState.ofPart(body)) {
                 if (s.isTrigger()) {
                     final UUID src = s.trigger().sourceSolid();
                     if (src != null && selectedFeatures.contains(src)) {
@@ -669,7 +670,10 @@ public final class AnimUi {
             }
             return;
         }
-        if (body != null && hit.body() != null && !body.equals(hit.body())) {
+        // P3：owner 是零件定义 id。世界内命中的 hit.body() 是物理结构 id，
+        // 必须用 hit.partId()（定义 id）比较；零件空间两者同为定义 id。
+        final UUID hitOwner = hit.partId() != null ? hit.partId() : hit.body();
+        if (body != null && hitOwner != null && !body.equals(hitOwner)) {
             return;
         }
         if (pendingAxis >= 0) {
@@ -707,7 +711,7 @@ public final class AnimUi {
         if (mc.level == null) {
             return;
         }
-        for (final Solid.Placed placed : SolidClientState.placedOfBody(mc.level, body)) {
+        for (final Solid.Placed placed : SolidClientState.placedOfPart(mc.level, body)) {
             if (!placed.solid().id().equals(solidId)) {
                 continue;
             }
@@ -831,7 +835,8 @@ public final class AnimUi {
             groupSource = null;
             return;
         }
-        final List<Solid.Placed> source = SolidClientState.placedOfBody(mc.level, body);
+        // P3：body 字段是零件定义 id；分组始终在定义局部系计算。
+        final List<Solid.Placed> source = SolidClientState.placedOfPart(mc.level, body);
         if (source != groupSource) {
             groupSource = source;
             groups = ModelGroups.cached(source);

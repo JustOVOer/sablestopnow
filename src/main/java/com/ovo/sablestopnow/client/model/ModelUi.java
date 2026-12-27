@@ -1691,12 +1691,55 @@ public final class ModelUi {
             return;
         }
         final String[] parts = key.split(":");
+        // 动画树行 key 有两种：动作子行 anim:<action>:<scope>:<animationId>，
+        // 动画行本身 anim:<scope>:<animationId>；scope 可能是 bodyId、
+        // bodyId:instanceId 或 partspace:defId（见 animationBranch）。
+        // 动作段在 parts[1]，不能按普通节点从 parts[1] 直接取 UUID。
+        if (key.startsWith("anim:")) {
+            if (parts.length < 3) {
+                return;
+            }
+            final int scopeAt;
+            if ("edit".equals(parts[1]) || "up".equals(parts[1])
+                    || "down".equals(parts[1]) || "del".equals(parts[1])) {
+                scopeAt = 2;
+            } else {
+                scopeAt = 1;
+            }
+            if (parts.length <= scopeAt + 1 || "partspace".equals(parts[scopeAt])) {
+                return;
+            }
+            try {
+                final UUID bodyId = UUID.fromString(parts[scopeAt]);
+                final UUID instanceId = parts.length >= scopeAt + 3
+                        ? UUID.fromString(parts[scopeAt + 1]) : null;
+                final Minecraft mc = Minecraft.getInstance();
+                if (mc == null || mc.level == null) {
+                    return;
+                }
+                if (instanceId != null) {
+                    final com.ovo.sablestopnow.part.PartInstance instance =
+                            com.ovo.sablestopnow.part.PartClientState.instance(
+                                    mc.level.dimension().location(), instanceId);
+                    if (instance != null && bodyId.equals(instance.bodyId())) {
+                        ModelMode.selectModel(bodyId);
+                        com.ovo.sablestopnow.client.part.ClientPartEditContext
+                                .setActiveInstance(instance);
+                        com.ovo.sablestopnow.client.part.PartUi.selectDefinition(instance.partId());
+                    }
+                } else {
+                    ModelMode.selectModel(bodyId);
+                }
+            } catch (final IllegalArgumentException ignored) {
+                // 非法 key：保持当前上下文
+            }
+            return;
+        }
         final int base;
         if (key.startsWith("feat:")) {
             base = 3;
         } else if (key.startsWith("texture:") || key.startsWith("sketch:")
-                || key.startsWith("solid:") || key.startsWith("anim:")
-                || key.startsWith("consumed:")) {
+                || key.startsWith("solid:") || key.startsWith("consumed:")) {
             base = 2;
         } else {
             return;
@@ -4216,15 +4259,75 @@ public final class ModelUi {
         refreshLeftPanel();
     }
 
-    /** 上边栏「模型动画」：选中结构 → 打开新建动画草稿。 */
+    /** 上边栏「模型动画」：选中结构/零件实例/零件空间 → 打开新建动画草稿。 */
     private static void startAnimationTool() {
-        final java.util.UUID body = ModelMode.selectedModel();
-        if (body == null) {
+        final java.util.UUID partId = resolveAnimationOwner();
+        if (partId == null) {
             ModelMode.prompt("model.anim.no_body");
             return;
         }
         cutMode = false;
-        com.ovo.sablestopnow.client.anim.AnimUi.beginNew(body);
+        com.ovo.sablestopnow.SablestopNow.LOGGER.info(
+                "[anim] new owner part={} body={} instance={}",
+                shortId(partId), shortId(ModelMode.selectedModel()),
+                shortId(com.ovo.sablestopnow.client.part.ClientPartEditContext.activeInstance()));
+        com.ovo.sablestopnow.client.anim.AnimUi.beginNew(partId);
+    }
+
+    /**
+     * 解析新建动画应归属的零件定义 id。
+     *
+     * <p>P3 之后动画 owner 是 {@code PartDefinition.id}，不是物理结构 body id：
+     * 零件空间直接取当前定义；世界内编辑/树/视图选中实例取该实例的 partId；
+     * 只选中结构根时按该结构的实例推断（同一定义/首个可见实例），
+     * 没有任何实例的旧数据回退为 body==定义 id。
+     */
+    @Nullable
+    private static java.util.UUID resolveAnimationOwner() {
+        final Minecraft mc = Minecraft.getInstance();
+        if (mc == null || mc.level == null) {
+            return null;
+        }
+        final com.ovo.sablestopnow.part.EditContext ctx =
+                com.ovo.sablestopnow.client.part.ClientPartEditContext.current();
+        if (ctx.kind() == com.ovo.sablestopnow.part.EditContext.Kind.PART_SPACE) {
+            return ctx.activeDefinition();
+        }
+        final java.util.UUID body = ModelMode.selectedModel();
+        if (ctx.activeDefinition() != null
+                && (body == null || body.equals(ctx.activeBody()))) {
+            return ctx.activeDefinition();
+        }
+        if (body == null) {
+            return null;
+        }
+        final com.ovo.sablestopnow.part.PartInstance active =
+                com.ovo.sablestopnow.client.part.ClientPartEditContext.activeInstanceObject();
+        if (active != null && body.equals(active.bodyId())) {
+            return active.partId();
+        }
+        final java.util.List<com.ovo.sablestopnow.part.PartInstance> instances =
+                com.ovo.sablestopnow.client.part.ClientPartInstances.ofBody(mc.level, body);
+        if (instances.isEmpty()) {
+            // 旧数据/尚未收到实例同步：迁移约定里定义 id == 旧 body id。
+            return body;
+        }
+        com.ovo.sablestopnow.part.PartInstance pick = null;
+        final java.util.UUID firstPart = instances.get(0).partId();
+        boolean samePart = true;
+        for (final com.ovo.sablestopnow.part.PartInstance inst : instances) {
+            if (!firstPart.equals(inst.partId())) {
+                samePart = false;
+            }
+            if (pick == null && inst.visible()) {
+                pick = inst;
+            }
+        }
+        if (pick == null) {
+            pick = instances.get(0);
+        }
+        // 结构内只有同一种定义（含多实例）：动画就是该定义的；多定义时取首个可见实例。
+        return samePart ? firstPart : pick.partId();
     }
 
     /** 上边栏「文字」：第一下点面定原点/平面，第二下框范围。 */

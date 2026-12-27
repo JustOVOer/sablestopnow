@@ -218,7 +218,7 @@ public final class AnimRenderer {
                                            final Vec3 cam, final Pose3dc pose,
                                            final Level level, final UUID body) {
         final Map<Integer, Matrix4d> cache = new HashMap<>();
-        for (final Solid.Placed placed : SolidClientState.placedOfBody(level, body)) {
+        for (final Solid.Placed placed : SolidClientState.placedOfPart(level, body)) {
             final List<Vector3d[]> edges = placed.edges();
             if (edges == null) {
                 continue;
@@ -251,7 +251,7 @@ public final class AnimRenderer {
         // 状态2 的线框是“目标姿态”的参照，进入编辑就该一直可见；
         // 预览=1 时它与实体网格重合，但线框仍能描出轮廓，不做隐藏。
         final Map<Integer, Matrix4d> cache = new HashMap<>();
-        for (final Solid.Placed placed : SolidClientState.placedOfBody(level, body)) {
+        for (final Solid.Placed placed : SolidClientState.placedOfPart(level, body)) {
             final List<Vector3d[]> edges = placed.edges();
             if (edges == null) {
                 continue;
@@ -317,14 +317,40 @@ public final class AnimRenderer {
         return sub == null ? null : sub.renderPose();
     }
 
-    /** 模型编辑模式（定义局部预览）：取该定义在当前维度的第一个可见实例位姿。 */
+    /** 模型编辑模式（定义局部预览）：取该定义在当前维度的实例位姿。 */
     @org.jetbrains.annotations.Nullable
     private static Pose3dc poseForPart(final Level level, final UUID partId) {
         if (partId == null) {
             return null;
         }
+        // P3 零件编辑空间：定义几何以恒等位姿画在原点，没有真实实例/结构。
+        if (com.ovo.sablestopnow.client.part.ClientPartEditContext.isPartSpace()
+                && partId.equals(com.ovo.sablestopnow.client.part.ClientPartEditContext
+                        .activeDefinition())) {
+            return com.ovo.sablestopnow.client.SketchClient.poseForRenderBody(null);
+        }
+        final UUID activeInstance =
+                com.ovo.sablestopnow.client.part.ClientPartEditContext.activeInstance();
         final var instances = PartClientState.instancesOfPart(
                 level.dimension().location(), partId);
+        // 优先当前激活实例（从树/视图点选的那个实例），否则第一个可见实例。
+        PartInstance chosen = null;
+        for (final PartInstance instance : instances) {
+            if (activeInstance != null && activeInstance.equals(instance.id())
+                    && instance.visible()) {
+                chosen = instance;
+                break;
+            }
+            if (chosen == null && instance.visible()) {
+                chosen = instance;
+            }
+        }
+        if (chosen != null) {
+            final ClientSubLevel sub = BoxPick.sub(level, chosen.bodyId());
+            if (sub != null && sub.renderPose() != null) {
+                return ClientPartInstances.pose(sub.renderPose(), chosen);
+            }
+        }
         for (final PartInstance instance : instances) {
             if (!instance.visible()) {
                 continue;

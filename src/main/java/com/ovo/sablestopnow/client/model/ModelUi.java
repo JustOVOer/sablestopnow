@@ -4263,6 +4263,7 @@ public final class ModelUi {
     private static void startAnimationTool() {
         final java.util.UUID partId = resolveAnimationOwner();
         if (partId == null) {
+            // 世界里未选中零件：要求玩家先选一个零件实例（零件空间总是有当前定义）。
             ModelMode.prompt("model.anim.no_body");
             return;
         }
@@ -4278,9 +4279,9 @@ public final class ModelUi {
      * 解析新建动画应归属的零件定义 id。
      *
      * <p>P3 之后动画 owner 是 {@code PartDefinition.id}，不是物理结构 body id：
-     * 零件空间直接取当前定义；世界内编辑/树/视图选中实例取该实例的 partId；
-     * 只选中结构根时按该结构的实例推断（同一定义/首个可见实例），
-     * 没有任何实例的旧数据回退为 body==定义 id。
+     * 零件空间直接取当前定义；世界里必须先选中一个零件实例（视图/Tree 选择后
+     * 上下文里会有 activeDefinition），未选零件时返回 null 由调用方提示。
+     * 没有任何实例的旧数据（尚未收到实例同步）回退为 body==定义 id。
      */
     @Nullable
     private static java.util.UUID resolveAnimationOwner() {
@@ -4312,22 +4313,8 @@ public final class ModelUi {
             // 旧数据/尚未收到实例同步：迁移约定里定义 id == 旧 body id。
             return body;
         }
-        com.ovo.sablestopnow.part.PartInstance pick = null;
-        final java.util.UUID firstPart = instances.get(0).partId();
-        boolean samePart = true;
-        for (final com.ovo.sablestopnow.part.PartInstance inst : instances) {
-            if (!firstPart.equals(inst.partId())) {
-                samePart = false;
-            }
-            if (pick == null && inst.visible()) {
-                pick = inst;
-            }
-        }
-        if (pick == null) {
-            pick = instances.get(0);
-        }
-        // 结构内只有同一种定义（含多实例）：动画就是该定义的；多定义时取首个可见实例。
-        return samePart ? firstPart : pick.partId();
+        // 世界里必须明确选中一个零件（不能替玩家猜结构里的第一个零件）。
+        return null;
     }
 
     /** 上边栏「文字」：第一下点面定原点/平面，第二下框范围。 */
@@ -8188,7 +8175,7 @@ public final class ModelUi {
     }
 
     public static String shortId(final UUID id) {
-        return id.toString().substring(0, 8);
+        return id == null ? "null" : id.toString().substring(0, 8);
     }
 
     /** 树里属性行的数据载体。 */

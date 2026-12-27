@@ -194,6 +194,7 @@
 |---|---|
 | 动画系统选择模型 | P3 后动画 owner=partId，但新建动画入口仍传物理结构 body id，导致 `placedOfPart` 为空、模型组列表为空且点面选不中；`ModelUi.startAnimationTool` 新增 `resolveAnimationOwner()`（零件空间取 activeDefinition、世界取激活实例 partId、仅选结构根时按结构实例推断、旧数据回退 body id）；`AnimUi` 改走 `placedOfPart`/`ofPart`，`onModelClick` 用 `hit.partId()`（回退 `hit.body()`）比较 owner。 |
 | 树/预览衔接 | `ModelUi.activateScopeFromKey` 正确解析 `anim:<action>:<body>:<instance>:<animId>` 并同步激活实例；`AnimRenderer.poseForPart` 零件空间返回恒等位姿、世界优先激活实例位姿。动画数据/运行期/网络/渲染/触发/红石/CC 原有逻辑保持不变。 |
+| 按钮无反应补充修复 | `ModelUi.shortId` 改为 null 安全（日志里 `activeInstance` 为 null 不再抛 NPE 吞掉点击）；模型动画按键在零件编辑空间与世界模型模式均可点，世界里未选中零件时提示 `model.anim.no_body`（请先选择一个零件 / Select a part first），不再自动猜结构内首个零件。 |
 | 验证 | `gradlew build --offline` BUILD SUCCESSFUL；`verify-all` VERIFY_ALL=PASS（lang zh/en=1256/1256 未定义 0、PART_DATA_CHECK 353/0、SKETCH_SOLVER 51/MODEL 2483/DATA 193、GUI spec 111/layout 3/lang 156）；详见零件系统文档 R8 清单与 §0.0 第八轮修复节。 |
 
 ### 0.4 第二轮配色补充
@@ -432,6 +433,7 @@ otherwise              -> button_normal.png
 | 2026-12-27 | 本轮提交 | 第六轮实机反馈 R6-1–R6-9：基准板草图自动正视、XYZ 轴标签正立、世界内编辑零件特征线框预览（合成位姿 + owner 修正）、零件库/收藏夹树状展开、装配体镜像/阵列世界参考物拾取、镜像默认平面过源组质心+偏移、左栏仅菜单变化播放滑入、配合距离/角度支持负数 | `gradlew build --offline` 成功；`verify-all` PASS（lang 1256/1256、PART_DATA_CHECK 347/0） |
 | 2026-12-27 | 本轮提交 | 第七轮实机反馈 R7-1–R7-5：草图尺寸数字/约束图标/原点轴 HUD 改用合成位姿（R7-1）、左栏零件库/收藏夹树改用右侧树同款 TreeRow 样式（R7-2）、单自由度锁旋转时相向面配合自动反向对齐（R7-3）、视图点选零件设置激活实例并展开右树高亮（R7-4）、世界内编辑零件草图正视改用含实例变换的合成位姿（R7-5） | `gradlew build --offline` 成功；`verify-all` PASS（lang 1256/1256、PART_DATA_CHECK 353/0） |
 | 2026-12-27 | 本轮提交 | 第八轮实机反馈 R8-1：动画编辑器与零件系统衔接（新建动画按零件定义 id 解析 owner、`AnimUi` 改用定义局部 `placedOfPart` 与 `hit.partId()` 选组、动画树行 key 解析激活实例、`AnimRenderer` 零件空间/激活实例位姿），保持动画原有定义级+实例级逻辑 | `gradlew build --offline` 成功；`verify-all` PASS（lang 1256/1256、PART_DATA_CHECK 353/0） |
+| 2026-12-27 | 本轮提交 | 第八轮补充：模型动画按钮无反应（`shortId(null)` NPE）修复；世界模型模式也可点，未选零件时提示“请先选择一个零件”，不再自动猜首个零件 | `gradlew build --offline` 成功；`verify-all` PASS（lang 1256/1256、PART_DATA_CHECK 353/0） |
 
 > 追加规则：每完成一步就加一行；不要删除旧行。
 

@@ -518,7 +518,10 @@ public final class AssemblyMateSolver {
     private static InstanceTransform projectDistance(final MateGeom a, final MateGeom b,
                                                       final InstanceTransform t, final double value,
                                                       final boolean flip) {
-        final double targetValue = Math.max(0.0, value);
+        // R6-9：允许负数。面/线-面类配合用有符号值（符号表达在法线哪一侧），
+        // 点-点/线类无向距离取绝对值（负号与反转一样用于换侧）。
+        final double absValue = Math.abs(value);
+        final boolean negateSide = flip ^ (value < 0.0);
         final MateGeomKind ka = a.kind();
         final MateGeomKind kb = b.kind();
         if (ka == MateGeomKind.POINT && kb == MateGeomKind.POINT) {
@@ -529,7 +532,7 @@ public final class AssemblyMateSolver {
             } else {
                 d.div(len);
             }
-            final Vector3d target = new Vector3d(a.origin()).fma(targetValue, d);
+            final Vector3d target = new Vector3d(a.origin()).fma(absValue, d);
             return translate(t, target.sub(b.origin()));
         }
         if ((ka == MateGeomKind.POINT && kb == MateGeomKind.LINE)
@@ -543,10 +546,10 @@ public final class AssemblyMateSolver {
                 } else {
                     perp.div(len);
                 }
-                if (flip) {
+                if (negateSide) {
                     perp.negate();
                 }
-                final Vector3d target = new Vector3d(closest).fma(targetValue, perp);
+                final Vector3d target = new Vector3d(closest).fma(absValue, perp);
                 return translate(t, target.sub(b.origin()));
             }
             final Vector3d closest = closestOnLine(a.origin(), b.origin(), b.direction());
@@ -557,15 +560,15 @@ public final class AssemblyMateSolver {
             } else {
                 perp.div(len);
             }
-            if (flip) {
+            if (negateSide) {
                 perp.negate();
             }
-            final Vector3d targetClosest = new Vector3d(a.origin()).fma(targetValue, perp);
+            final Vector3d targetClosest = new Vector3d(a.origin()).fma(absValue, perp);
             return translate(t, targetClosest.sub(closest));
         }
         if ((ka == MateGeomKind.POINT && kb == MateGeomKind.PLANE)
                 || (ka == MateGeomKind.PLANE && kb == MateGeomKind.POINT)) {
-            final double targetSigned = flip ? -targetValue : targetValue;
+            final double targetSigned = flip ? -value : value;
             if (kb == MateGeomKind.POINT) {
                 final double s = a.direction().dot(new Vector3d(b.origin()).sub(a.origin()));
                 return translate(t, a.direction().mul(targetSigned - s));
@@ -585,22 +588,22 @@ public final class AssemblyMateSolver {
             } else {
                 perp.div(len);
             }
-            if (flip) {
+            if (negateSide) {
                 perp.negate();
             }
-            final Vector3d targetOrigin = new Vector3d(closest).fma(targetValue, perp);
+            final Vector3d targetOrigin = new Vector3d(closest).fma(absValue, perp);
             return translate(nt, targetOrigin.sub(b.origin()));
         }
         if (ka == MateGeomKind.PLANE && kb == MateGeomKind.PLANE) {
             final Vector3d targetNormal = flip ? a.direction().negate() : a.direction();
             final InstanceTransform nt = aimDirection(t, b.direction(), targetNormal, b.origin());
             final double s = a.direction().dot(new Vector3d(b.origin()).sub(a.origin()));
-            final double targetSigned = flip ? -targetValue : targetValue;
+            final double targetSigned = flip ? -value : value;
             return translate(nt, a.direction().mul(targetSigned - s));
         }
         if ((ka == MateGeomKind.LINE && kb == MateGeomKind.PLANE)
                 || (ka == MateGeomKind.PLANE && kb == MateGeomKind.LINE)) {
-            final double targetSigned = flip ? -targetValue : targetValue;
+            final double targetSigned = flip ? -value : value;
             if (ka == MateGeomKind.LINE) {
                 final Vector3d lineDir = a.direction();
                 Vector3d n = new Vector3d(b.direction());
@@ -645,7 +648,7 @@ public final class AssemblyMateSolver {
     private static InstanceTransform projectPlanePlaneDistanceMovingAnchor(
             final MateGeom anchorA, final MateGeom movableB,
             final InstanceTransform t, final double value, final boolean flip) {
-        final double targetValue = Math.max(0.0, value);
+        final double targetValue = value;
         final double sN = flip ? -1.0 : 1.0;
         final Vector3d bDir = movableB.direction();
         final Vector3d targetNormal = new Vector3d(bDir).mul(sN);
@@ -660,7 +663,8 @@ public final class AssemblyMateSolver {
     private static InstanceTransform projectAngle(final MateGeom a, final MateGeom b,
                                                   final InstanceTransform t, final double value,
                                                   final boolean flip) {
-        final double angleDeg = Math.max(0.0, Math.min(180.0, value));
+        // R6-9：保留符号——负角向反方向旋转（与反转叠加）。
+        final double angleDeg = Math.max(-180.0, Math.min(180.0, value));
         final double theta = Math.toRadians(angleDeg);
         final MateGeomKind ka = a.kind();
         final MateGeomKind kb = b.kind();
@@ -1079,7 +1083,7 @@ public final class AssemblyMateSolver {
 
     private static double residualDistance(final MateGeom a, final MateGeom b,
                                            final double value, final boolean flip) {
-        final double target = Math.max(0.0, value);
+        final double target = Math.abs(value);
         final MateGeomKind ka = a.kind();
         final MateGeomKind kb = b.kind();
         if (ka == MateGeomKind.POINT && kb == MateGeomKind.POINT) {
@@ -1094,7 +1098,7 @@ public final class AssemblyMateSolver {
         }
         if ((ka == MateGeomKind.POINT && kb == MateGeomKind.PLANE)
                 || (ka == MateGeomKind.PLANE && kb == MateGeomKind.POINT)) {
-            final double targetSigned = flip ? -target : target;
+            final double targetSigned = flip ? -value : value;
             final double s = kb == MateGeomKind.POINT
                     ? a.direction().dot(new Vector3d(b.origin()).sub(a.origin()))
                     : b.direction().dot(new Vector3d(a.origin()).sub(b.origin()));
@@ -1109,7 +1113,7 @@ public final class AssemblyMateSolver {
         if (ka == MateGeomKind.PLANE && kb == MateGeomKind.PLANE) {
             final Vector3d targetNormal = flip ? a.direction().negate() : a.direction();
             final double s = a.direction().dot(new Vector3d(b.origin()).sub(a.origin()));
-            final double targetSigned = flip ? -target : target;
+            final double targetSigned = flip ? -value : value;
             return angleRad(targetNormal, b.direction()) + Math.abs(s - targetSigned);
         }
         if ((ka == MateGeomKind.LINE && kb == MateGeomKind.PLANE)
@@ -1118,14 +1122,14 @@ public final class AssemblyMateSolver {
             final MateGeom plane = ka == MateGeomKind.PLANE ? a : b;
             final double orientation = Math.abs(line.direction().dot(plane.direction()));
             final double s = plane.direction().dot(new Vector3d(line.origin()).sub(plane.origin()));
-            final double targetSigned = flip ? -target : target;
+            final double targetSigned = flip ? -value : value;
             return orientation + Math.abs(s - targetSigned);
         }
         return Double.POSITIVE_INFINITY;
     }
 
     private static double residualAngle(final MateGeom a, final MateGeom b, final double value) {
-        final double target = Math.toRadians(Math.max(0.0, Math.min(180.0, value)));
+        final double target = Math.toRadians(Math.min(180.0, Math.abs(value)));
         final MateGeomKind ka = a.kind();
         final MateGeomKind kb = b.kind();
         if ((ka == MateGeomKind.LINE && kb == MateGeomKind.LINE)

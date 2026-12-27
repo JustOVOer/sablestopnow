@@ -791,8 +791,9 @@ public final class SketchRenderer {
                 subPose = SketchClient.poseForRenderBody(null);
             } else {
                 final UUID renderBody = SketchClient.renderBodyForPart(sketch.body());
-                final ClientSubLevel sub = renderBody == null ? null : byId.get(renderBody);
-                subPose = sub == null ? null : sub.renderPose();
+                // R6-3：世界内编辑零件时，零件几何在定义局部系、实例变换才把零件放到
+                // 结构里；这里必须用合成位姿（含实例变换），否则草图预览会画到 0 附近。
+                subPose = SketchClient.poseForRenderBody(renderBody);
             }
             if (subPose == null) {
                 // 结构还没同步过来（或已经没了）——跳过，不要在这里把它当作"结构已删除"
@@ -884,15 +885,30 @@ public final class SketchRenderer {
             }
         }
         // ★ item 5：**模型操作的黄色线框预览** ✓（拉伸/切割/旋转/…）
+        // R6-3：世界内编辑零件时预览的 owner 是零件定义 id（不再等于物理结构 id），
+        // 必须先用合成位姿解析出实例在结构里的位置，否则线框预览整个不显示。
         if (com.ovo.sablestopnow.client.model.FeaturePreview.active()) {
             final UUID fpb = com.ovo.sablestopnow.client.model.FeaturePreview.body();
-            final ClientSubLevel fbp = partSpace ? null : byId.get(fpb);
-            if (fbp != null) {
-                drawn += drawFeaturePreview(vcq, pose, cameraPos, fbp);
-            } else if (partSpace && partSpaceDef != null
-                    && fpb != null && fpb.equals(partSpaceDef)) {
-                drawn += drawFeaturePreviewPose(vcq, pose, cameraPos,
-                        SketchClient.poseForRenderBody(null));
+            Pose3dc previewPose = null;
+            if (fpb != null) {
+                if (partSpace) {
+                    if (fpb.equals(partSpaceDef)) {
+                        previewPose = SketchClient.poseForRenderBody(null);
+                    }
+                } else {
+                    final ClientSubLevel fbp = byId.get(fpb);
+                    if (fbp != null) {
+                        previewPose = fbp.renderPose();
+                    } else {
+                        final UUID renderBody = SketchClient.renderBodyForPart(fpb);
+                        if (renderBody != null) {
+                            previewPose = SketchClient.poseForRenderBody(renderBody);
+                        }
+                    }
+                }
+            }
+            if (previewPose != null) {
+                drawn += drawFeaturePreviewPose(vcq, pose, cameraPos, previewPose);
             }
         }
         // ★ 需求：模型视图下 **面 / 棱 / 点** 的悬停预览 ✓
@@ -1033,7 +1049,7 @@ public final class SketchRenderer {
         if (camera == null || mc == null) {
             return 0;
         }
-        final double len = partSpaceAxisLength(defId) + 0.14;
+        final double len = partSpaceAxisLength(defId) + 0.18;
         final String[] labels = {"X", "Y", "Z"};
         final int[] colors = {0xFFFF6666, 0xFF66E070, 0xFF6699FF};
         final MultiBufferSource.BufferSource texBuf = immediate(1 << 16);
@@ -1041,12 +1057,16 @@ public final class SketchRenderer {
             final double x = i == 0 ? len : 0;
             final double y = i == 1 ? len : 0;
             final double z = i == 2 ? len : 0;
+            // 与原生名字标签同一套 billboard 矩阵：Y 轴取负（字体 y 向下），
+            // 否则字母会上下颠倒、辨认不出是哪条轴（用户反馈 R6-2）。
+            final float scale = 0.065f;
+            final int textW = mc.font.width(labels[i]);
             final org.joml.Matrix4f m = new org.joml.Matrix4f(pose.pose())
                     .translate((float) (x - cameraPos.x), (float) (y - cameraPos.y),
                             (float) (z - cameraPos.z))
                     .rotate(camera.rotation())
-                    .scale(0.045f);
-            mc.font.drawInBatch(labels[i], 0.0f, 0.0f, colors[i], false, m, texBuf,
+                    .scale(scale, -scale, scale);
+            mc.font.drawInBatch(labels[i], -textW / 2.0f, -4.0f, colors[i], false, m, texBuf,
                     net.minecraft.client.gui.Font.DisplayMode.SEE_THROUGH, 0, 0xF000F0);
         }
         texBuf.endBatch();

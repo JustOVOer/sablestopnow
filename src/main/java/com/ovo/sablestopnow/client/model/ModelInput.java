@@ -687,6 +687,11 @@ public final class ModelInput {
                     }
                     return true;
                 }
+                // R6-5：装配体镜像/阵列的参考物拾取（镜像面 / 阵列方向线）。
+                if (com.ovo.sablestopnow.client.part.AssemblyUi.isReferencePickActive()) {
+                    com.ovo.sablestopnow.client.part.AssemblyUi.pickReferenceFromWorld(mc);
+                    return true;
+                }
                 if (shift) {
                     ModelMode.undoPick();
                     return true;
@@ -909,6 +914,11 @@ public final class ModelInput {
                 || com.ovo.sablestopnow.client.part.AssemblyMateUi.awaitingBody())
                 && keyCode == GLFW.GLFW_KEY_ESCAPE) {
             com.ovo.sablestopnow.client.part.AssemblyMateUi.cancel();
+            return true;
+        }
+        if (com.ovo.sablestopnow.client.part.AssemblyUi.isReferencePickActive()
+                && keyCode == GLFW.GLFW_KEY_ESCAPE) {
+            com.ovo.sablestopnow.client.part.AssemblyUi.cancelReferencePick();
             return true;
         }
         // ★ 草图撤销/重做的**事件路径**：轮询仍然保留（两条路互为主备），

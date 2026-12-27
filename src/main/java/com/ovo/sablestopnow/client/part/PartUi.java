@@ -57,6 +57,19 @@ public final class PartUi {
     @Nullable
     private static UUID favoriteRenameFor;
 
+    /** 树状展开状态：定义节点 / 收藏夹节点（跨左栏重建保持）。 */
+    private static final java.util.Set<UUID> expandedDefinitions = new java.util.HashSet<>();
+    private static final java.util.Set<UUID> expandedFavorites = new java.util.HashSet<>();
+
+    private static <T extends Widget> T node(final T widget, final int indent) {
+        widget.marginLeft = indent;
+        widget.marginRight = 2;
+        if (widget.prefW != Widget.FILL) {
+            widget.prefW = Widget.FILL;
+        }
+        return widget;
+    }
+
     private PartUi() {
     }
 
@@ -293,7 +306,7 @@ public final class PartUi {
         }).width(Widget.FILL));
     }
 
-    /** 上边栏「零件库」功能面板。 */
+    /** 上边栏「零件库」功能面板：树状展开（零件 → 相关功能按键）。 */
     private static void buildLibraryPanel(final Container body, final Level level) {
         final EditContext ctx = ClientPartEditContext.current();
         body.add(new Label(Component.translatable("part.library.title")).color(0xFF8FA0D8));
@@ -307,27 +320,37 @@ public final class PartUi {
             body.add(new Label(Component.translatable("part.library.empty")).color(0xFF8FA0D8));
         }
         for (final PartDefinition definition : definitions) {
-            final int refs = PartClientState.referenceCount(definition.id());
-            final boolean selected = definition.id().equals(selectedDefinition);
+            final UUID id = definition.id();
+            final int refs = PartClientState.referenceCount(id);
+            final boolean selected = id.equals(selectedDefinition);
+            final boolean expanded = expandedDefinitions.contains(id);
             final Button row = new Button(Component.literal(
-                    (selected ? "▶ " : "") + definition.name()
+                    (expanded ? "▼ " : "▶ ") + definition.name()
                             + Component.translatable("part.library.count", refs).getString()),
                     () -> {
-                        selectDefinition(definition.id());
+                        if (selected && expanded) {
+                            expandedDefinitions.remove(id);
+                        } else {
+                            if (!selected) {
+                                selectDefinition(id);
+                            }
+                            expandedDefinitions.add(id);
+                        }
                         ModelUi.forceRefreshLeft();
                     });
             row.prefW = Widget.FILL;
-            row.secondaryAction = () -> PartContextMenu.openDefinition(definition.id(),
+            row.toggled = selected && expanded;
+            row.secondaryAction = () -> PartContextMenu.openDefinition(id,
                     com.ovo.sablestopnow.client.gui.lib.Ui.mouseX(),
                     com.ovo.sablestopnow.client.gui.lib.Ui.mouseY());
             body.add(row);
-            if (selected) {
-                buildSelected(body, definition, level);
+            if (expanded) {
+                buildSelected(body, definition, level, 10);
             }
         }
     }
 
-    /** 上边栏「收藏夹」功能面板（独立的定义选择 + 收藏夹 CRUD）。 */
+    /** 上边栏「收藏夹」功能面板：树状结构（零件定义 → 收藏夹 → 操作/特征）。 */
     private static void buildFavoritesPanel(final Container body, final Level level) {
         final EditContext ctx = ClientPartEditContext.current();
         body.add(new Label(Component.translatable("part.favorites.title")).color(0xFF8FA0D8));
@@ -344,20 +367,85 @@ public final class PartUi {
         body.add(new Label(Component.translatable("part.favorites.pick_definition"))
                 .color(0xFFB9C0EE));
         for (final PartDefinition definition : definitions) {
-            final boolean selected = definition.id().equals(selectedDefinition);
+            final UUID defId = definition.id();
+            final boolean selected = defId.equals(selectedDefinition);
+            final boolean expanded = expandedDefinitions.contains(defId);
             final Button row = new Button(Component.literal(
-                    (selected ? "▶ " : "") + definition.name()), () -> {
-                selectDefinition(definition.id());
+                    (expanded ? "▼ " : "▶ ") + definition.name()
+                            + " [" + definition.favorites().size() + "]"), () -> {
+                if (selected && expanded) {
+                    expandedDefinitions.remove(defId);
+                } else {
+                    if (!selected) {
+                        selectDefinition(defId);
+                    }
+                    expandedDefinitions.add(defId);
+                }
                 ModelUi.forceRefreshLeft();
             });
             row.prefW = Widget.FILL;
+            row.toggled = selected && expanded;
             body.add(row);
-        }
-        final PartDefinition selected = selectedDefinition == null ? null
-                : PartClientState.definition(selectedDefinition);
-        if (selected != null) {
+            if (!expanded) {
+                continue;
+            }
+            if (definition.favorites().isEmpty()) {
+                body.add(node(new Label(Component.translatable("part.tree.no_favorites"))
+                        .color(0xFF8FA0D8), 10));
+            }
+            if (selectedFavoriteFor == null || !selectedFavoriteFor.equals(defId)) {
+                selectedFavoriteFor = defId;
+                selectedFavorite = null;
+                favoriteRenameFor = null;
+            }
+            for (final PartFavorite favorite : definition.favorites()) {
+                final UUID favId = favorite.id();
+                final boolean favSelected = favId.equals(selectedFavorite);
+                final boolean favExpanded = expandedFavorites.contains(favId);
+                final Button favRow = new Button(Component.literal(
+                        (favExpanded ? "▼ " : "▶ ") + favorite.name()
+                                + " [" + favorite.featureIds().size() + "]"), () -> {
+                    if (favSelected && favExpanded) {
+                        expandedFavorites.remove(favId);
+                    } else {
+                        selectedFavorite = favId;
+                        selectedFavoriteFor = defId;
+                        expandedFavorites.add(favId);
+                    }
+                    favoriteRenameFor = null;
+                    ModelUi.forceRefreshLeft();
+                });
+                favRow.prefW = Widget.FILL;
+                favRow.toggled = favSelected && favExpanded;
+                favRow.secondaryAction = () -> PartContextMenu.openFavorite(defId, favId,
+                        com.ovo.sablestopnow.client.gui.lib.Ui.mouseX(),
+                        com.ovo.sablestopnow.client.gui.lib.Ui.mouseY());
+                body.add(node(favRow, 10));
+                if (favExpanded) {
+                    buildFavoriteActions(body, definition, favorite, level, 20);
+                }
+            }
             body.add(new Separator());
-            buildFavorites(body, selected, level);
+            final TextField newName = node(new TextField(favoriteDraftName), 10);
+            newName.maxLength(64);
+            newName.placeholder("part.favorites.name_placeholder");
+            newName.changed(v -> favoriteDraftName = v);
+            body.add(newName);
+            final Button create = node(new Button(Component.translatable("part.favorites.create"), () -> {
+                final UUID favId = UUID.randomUUID();
+                final String name = favoriteDraftName == null ? "" : favoriteDraftName.trim();
+                PartNetworking.sendInstanceAction("favorite_create", defId, favId,
+                        name.isEmpty() ? "收藏夹" : name, new CompoundTag());
+                selectedFavorite = favId;
+                selectedFavoriteFor = defId;
+                expandedFavorites.add(favId);
+                expandedDefinitions.add(defId);
+                favoriteRenameFor = null;
+                favoriteDraftName = "";
+                ModelUi.forceRefreshLeft();
+            }), 10);
+            create.width(Widget.FILL);
+            body.add(create);
         }
     }
 
@@ -402,165 +490,121 @@ public final class PartUi {
     }
 
     private static void buildSelected(final Container body, final PartDefinition definition,
-                                      final Level level) {
+                                      final Level level, final int indent) {
         final UUID id = definition.id();
         final UUID activeInstance = ClientPartEditContext.activeInstance();
         final PartInstance activeObj = activeInstance == null ? null
                 : (level == null ? null : PartClientState.instance(level.dimension().location(), activeInstance));
         final boolean isActive = activeObj != null && activeObj.partId().equals(id);
-        body.add(new Label(Component.translatable("part.library.selected", definition.name()))
-                .color(0xFFCFD8FF));
+        body.add(node(new Label(Component.translatable("part.library.selected", definition.name()))
+                .color(0xFFCFD8FF), indent));
         if (renameDraftFor == null || !renameDraftFor.equals(id)) {
             renameDraftFor = id;
             renameDraft = definition.name();
         }
-        final TextField rename = new TextField(renameDraft);
+        final TextField rename = node(new TextField(renameDraft), indent);
         rename.maxLength(64);
         rename.placeholder("part.library.rename_placeholder");
         rename.changed(value -> renameDraft = value);
         body.add(rename);
-        body.add(new Button(Component.translatable("part.library.rename"), () -> {
+        body.add(node(new Button(Component.translatable("part.library.rename"), () -> {
             final String value = renameDraft == null ? "" : renameDraft.trim();
             if (!value.isEmpty()) {
                 PartNetworking.sendAction("rename", id, PartNetworking.ZERO, value, null);
                 setStatus("part.library.renamed", false);
             }
             ModelUi.forceRefreshLeft();
-        }).width(Widget.FILL));
-        body.add(new Button(Component.translatable("part.library.copy"), () -> {
+        }), indent).width(Widget.FILL));
+        body.add(node(new Button(Component.translatable("part.library.copy"), () -> {
             PartNetworking.sendAction("copy", id, UUID.randomUUID(), "", null);
             setStatus("part.library.copied", false);
             ModelUi.forceRefreshLeft();
-        }).width(Widget.FILL));
-        body.add(new Button(Component.translatable("part.library.enter_space"), () -> {
+        }), indent).width(Widget.FILL));
+        body.add(node(new Button(Component.translatable("part.library.enter_space"), () -> {
             ClientPartEditContext.enterPartSpace(id);
-        }).width(Widget.FILL));
+        }), indent).width(Widget.FILL));
         if (isActive) {
-            body.add(new Button(Component.translatable("part.library.edit_in_world"), () -> {
+            body.add(node(new Button(Component.translatable("part.library.edit_in_world"), () -> {
                 ClientPartEditContext.enterWorldInPlace(id, activeObj.id(), activeObj.bodyId());
-            }).width(Widget.FILL));
+            }), indent).width(Widget.FILL));
         }
         // 快捷放置：与右键“创建实例”共用放置预览（§5.6 / §10.1 #18）。
-        body.add(new Button(Component.translatable("part.library.create_instance"), () -> {
+        body.add(node(new Button(Component.translatable("part.library.create_instance"), () -> {
             // 按钮语义是“在选中结构上放置”；有选中结构时限制目标，没有时允许任意结构表面。
             PartPlacement.start(id, ModelMode.selectedModel());
             setStatus("part.placement.started", false);
             ModelUi.forceRefreshLeft();
-        }).width(Widget.FILL));
+        }), indent).width(Widget.FILL));
 
         final int refs = PartClientState.referenceCount(id);
         if (refs > 0) {
-            body.add(new Label(Component.translatable("part.library.referenced", refs))
-                    .color(0xFFFFCC55));
+            body.add(node(new Label(Component.translatable("part.library.referenced", refs))
+                    .color(0xFFFFCC55), indent));
             int shown = 0;
             for (final PartClientState.InstanceRef ref : PartClientState.instanceRefsOfPart(id)) {
                 if (shown++ >= 6) {
                     break;
                 }
-                body.add(new Label(Component.literal("· " + ref.instance().name()
+                body.add(node(new Label(Component.literal("· " + ref.instance().name()
                         + " @ " + shortId(ref.instance().bodyId())
                         + " [" + ref.dimension().toString() + "]"))
-                        .color(0xFFB9C0EE));
+                        .color(0xFFB9C0EE), indent));
             }
-            body.add(new Button(Component.translatable("part.library.delete"), () -> {
+            body.add(node(new Button(Component.translatable("part.library.delete"), () -> {
                 setStatus("part.library.delete_blocked", true);
                 ModelUi.forceRefreshLeft();
-            }).width(Widget.FILL));
+            }), indent).width(Widget.FILL));
         } else {
-            body.add(new Button(Component.translatable("part.library.delete"), () -> {
+            body.add(node(new Button(Component.translatable("part.library.delete"), () -> {
                 PartNetworking.sendAction("delete", id, PartNetworking.ZERO, "", null);
                 setStatus("part.library.delete_requested", false);
                 ModelUi.forceRefreshLeft();
-            }).width(Widget.FILL));
+            }), indent).width(Widget.FILL));
         }
     }
 
-    /** 收藏夹 CRUD（定义级、只含特征；§5.9）。 */
-    private static void buildFavorites(final Container body, final PartDefinition definition,
-                                       final Level level) {
+    /** 收藏夹节点展开后的操作与特征勾选（定义级、只含特征；§5.9）。 */
+    private static void buildFavoriteActions(final Container body, final PartDefinition definition,
+                                             final PartFavorite favorite, final Level level,
+                                             final int indent) {
         final UUID defId = definition.id();
-        body.add(new Label(Component.translatable("part.favorites.selected_definition",
-                definition.name())).color(0xFFCFD8FF));
-        if (definition.favorites().isEmpty()) {
-            body.add(new Label(Component.translatable("part.tree.no_favorites"))
-                    .color(0xFF8FA0D8));
+        if (favoriteRenameFor == null || !favoriteRenameFor.equals(favorite.id())) {
+            favoriteRenameFor = favorite.id();
+            favoriteRenameDraft = favorite.name();
         }
-        if (selectedFavoriteFor == null || !selectedFavoriteFor.equals(defId)) {
-            selectedFavoriteFor = defId;
+        final TextField rename = node(new TextField(favoriteRenameDraft), indent);
+        rename.maxLength(64);
+        rename.placeholder("part.favorites.name_placeholder");
+        rename.changed(v -> favoriteRenameDraft = v);
+        body.add(rename);
+        body.add(node(new Button(Component.translatable("part.favorites.rename"), () -> {
+            final String value = favoriteRenameDraft == null ? "" : favoriteRenameDraft.trim();
+            if (!value.isEmpty()) {
+                PartNetworking.sendInstanceAction("favorite_rename", defId, favorite.id(),
+                        value, new CompoundTag());
+            }
+            ModelUi.forceRefreshLeft();
+        }), indent).width(Widget.FILL));
+        body.add(node(new Button(Component.translatable("part.favorites.delete"), () -> {
+            PartNetworking.sendInstanceAction("favorite_delete", defId, favorite.id(), "",
+                    new CompoundTag());
             selectedFavorite = null;
             favoriteRenameFor = null;
-        }
+            expandedFavorites.remove(favorite.id());
+            ModelUi.forceRefreshLeft();
+        }), indent).width(Widget.FILL));
+        body.add(node(new Label(Component.translatable("part.favorites.features_hint"))
+                .color(0xFF8FA0D8).overflow(Label.Overflow.WRAP), indent));
         final List<Solid> solids = new ArrayList<>(SolidClientState.ofPart(defId));
         solids.sort(Comparator.comparingInt(Solid::index));
-        for (final PartFavorite favorite : definition.favorites()) {
-            final boolean selected = favorite.id().equals(selectedFavorite);
-            final Button row = new Button(Component.literal(
-                    (selected ? "▶ " : "") + favorite.name() + " [" + favorite.featureIds().size() + "]"),
-                    () -> {
-                        selectedFavorite = favorite.id();
-                        favoriteRenameFor = null;
-                        ModelUi.forceRefreshLeft();
-                    });
-            row.prefW = Widget.FILL;
-            row.secondaryAction = () -> PartContextMenu.openFavorite(defId, favorite.id(),
-                    com.ovo.sablestopnow.client.gui.lib.Ui.mouseX(),
-                    com.ovo.sablestopnow.client.gui.lib.Ui.mouseY());
-            body.add(row);
-            if (!selected) {
-                continue;
-            }
-            if (favoriteRenameFor == null || !favoriteRenameFor.equals(favorite.id())) {
-                favoriteRenameFor = favorite.id();
-                favoriteRenameDraft = favorite.name();
-            }
-            final TextField rename = new TextField(favoriteRenameDraft);
-            rename.maxLength(64);
-            rename.placeholder("part.favorites.name_placeholder");
-            rename.changed(v -> favoriteRenameDraft = v);
-            body.add(rename);
-            body.add(new Button(Component.translatable("part.favorites.rename"), () -> {
-                final String value = favoriteRenameDraft == null ? "" : favoriteRenameDraft.trim();
-                if (!value.isEmpty()) {
-                    PartNetworking.sendInstanceAction("favorite_rename", defId, favorite.id(),
-                            value, new CompoundTag());
-                }
-                ModelUi.forceRefreshLeft();
-            }).width(Widget.FILL));
-            body.add(new Button(Component.translatable("part.favorites.delete"), () -> {
-                PartNetworking.sendInstanceAction("favorite_delete", defId, favorite.id(), "",
-                        new CompoundTag());
-                selectedFavorite = null;
-                favoriteRenameFor = null;
-                ModelUi.forceRefreshLeft();
-            }).width(Widget.FILL));
-            body.add(new Label(Component.translatable("part.favorites.features_hint"))
-                    .color(0xFF8FA0D8).overflow(Label.Overflow.WRAP));
-            for (final Solid solid : solids) {
-                final boolean in = favorite.featureIds().contains(solid.id());
-                final Checkbox cb = new Checkbox(() -> {
-                    final PartFavorite live = liveFavorite(defId, favorite.id());
-                    return live != null && live.featureIds().contains(solid.id());
-                }, on -> toggleFavoriteFeature(defId, favorite.id(), solid.id(), on),
-                        () -> Component.literal(FeatureNames.of(solid, true)));
-                body.add(cb);
-            }
+        for (final Solid solid : solids) {
+            final Checkbox cb = node(new Checkbox(() -> {
+                final PartFavorite live = liveFavorite(defId, favorite.id());
+                return live != null && live.featureIds().contains(solid.id());
+            }, on -> toggleFavoriteFeature(defId, favorite.id(), solid.id(), on),
+                    () -> Component.literal(FeatureNames.of(solid, true))), indent);
+            body.add(cb);
         }
-        body.add(new Separator());
-        final TextField newName = new TextField(favoriteDraftName);
-        newName.maxLength(64);
-        newName.placeholder("part.favorites.name_placeholder");
-        newName.changed(v -> favoriteDraftName = v);
-        body.add(newName);
-        body.add(new Button(Component.translatable("part.favorites.create"), () -> {
-            final UUID favId = UUID.randomUUID();
-            final String name = favoriteDraftName == null ? "" : favoriteDraftName.trim();
-            PartNetworking.sendInstanceAction("favorite_create", defId, favId,
-                    name.isEmpty() ? "收藏夹" : name, new CompoundTag());
-            selectedFavorite = favId;
-            favoriteRenameFor = null;
-            favoriteDraftName = "";
-            ModelUi.forceRefreshLeft();
-        }).width(Widget.FILL));
     }
 
     @Nullable

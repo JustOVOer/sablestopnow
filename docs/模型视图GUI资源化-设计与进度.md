@@ -163,6 +163,20 @@
 | 验证 | `gradlew build --offline` BUILD SUCCESSFUL；`verify-all` VERIFY_ALL=PASS（lang zh/en=1242/1242 未定义 0、PART_DATA_CHECK 337/0、SKETCH_SOLVER 51/MODEL 2483/DATA 193、GUI spec 111/layout 3/lang 156）；详见零件系统文档 §0.0 第五轮补充修复节。 |
 
 
+### 0.3.8 实机反馈第六轮修复（2026-12-27，R6-1–R6-9）
+
+| 项 | 要求/实现 |
+|---|---|
+| 草图基准板正视 | `SketchClient.click` 在 `CHOOSING_PLANE → EDITING` 后调用 `alignCameraTo` + `centerCameraOnSketch`，点击坐标轴三块基准板也自动正视。 |
+| XYZ 轴标签 | `SketchRenderer.drawPartSpaceAxisLabels` 改为原生名字标签式 billboard（Y 轴取负、居中、字号 0.065），三轴末端清晰显示正立 X/Y/Z。 |
+| 世界内零件特征线框预览 | `FeaturePreview` 支持 owner 为零件定义 id：找不到结构 id 时用 `renderBodyForPart` + `poseForRenderBody` 解析含实例变换的合成位姿；草图预览 `subPose` 同步改合成位姿；模型工具 owner 统一改用 `hit.partId()`。 |
+| 零件库/收藏夹树状结构 | `PartUi` 新增展开状态与缩进节点：零件库“定义 → 功能按键”，收藏夹“定义 → 收藏夹 → 操作/特征勾选”。 |
+| 镜像/阵列世界参考物 | `AssemblyUi` 新增 `RefPick` 拾取模式与按钮，世界点击平面/基准面（镜像）或线/棱（阵列方向），按实例变换换算到结构局部系；`ModelInput` 左键优先处理，Esc 取消。 |
+| 零件镜像生效 | 装配体镜像轴模式平面改为“源组质心 + 轴 × 偏移”（默认偏移 1），不再过 plot 原点把实例反射到 -2e7；支持视图参考平面；模型级镜像 owner/合成位姿修正。 |
+| 左栏动画仅在界面变化时播放 | `refreshLeftPanel` 只在 `menuChanged` 或旧菜单滑出结束后滑入，同菜单内容更新不播动画并归零偏移；`leftMenuKey` 收敛为面板身份（含 `PartUi/AssemblyUi.function()`，移除 selectedModel/配合高亮 id 等内部状态）。 |
+| 配合距离/角度负数 | `AssemblyMateUi`/`AssemblyMateService` 允许负距离与负角度（角度 ±180）；`AssemblyMateSolver` 有符号距离/角度投影与残差；`PartDataCheck` 新增负值断言，共 347/0。 |
+| 验证 | `gradlew build --offline` BUILD SUCCESSFUL；`verify-all` VERIFY_ALL=PASS（lang zh/en=1256/1256 未定义 0、PART_DATA_CHECK 347/0、SKETCH_SOLVER 51/MODEL 2483/DATA 193、GUI spec 111/layout 3/lang 156）；详见零件系统文档 R6 清单与 §0.0 第六轮修复节。 |
+
 ### 0.4 第二轮配色补充
 
 | 名称 | Hex | 说明 |
@@ -396,6 +410,7 @@ otherwise              -> button_normal.png
 | 2026-12-26 | 本轮提交 | 第五轮实机反馈 R5-1–R5-12：拖动 1:1、配合编号、面填充、防穿透、左栏精简、右树配合右键、纯文字菜单标题、配合创建动画、自动选结构、清空按钮、点击优先级、相切配合 | `gradlew build --offline` 成功；`verify-all` PASS（PART_DATA_CHECK 326/0） |
 | 2026-12-27 | 本轮提交 | 第五轮补充：R5-2 编号双 # 修复、R5-3 面高亮改用模型 FeatureHover 同款渲染并修正绘制顺序、R5-13 冲突回滚与拖动恢复、R5-14 配合即时预览、R5-15 应用修改按钮、R5-16 右树悬停配合高亮零件 | `gradlew build --offline` 成功；`verify-all` PASS（lang 1242/1242、PART_DATA_CHECK 326/0） |
 | 2026-12-27 | 本轮提交 | 第五轮补充 2：R5-14 预览改为半透明+缓动动画、创建后不再播第二段动画；R5-16 改为高亮配合元素；R5-17 求解器活动端按约束分数自适应（相切零件继续创建配合不再拉锁死侧）；失败日志补充端点描述 | `gradlew build --offline` 成功；`verify-all` PASS（PART_DATA_CHECK 337/0） |
+| 2026-12-27 | 本轮提交 | 第六轮实机反馈 R6-1–R6-9：基准板草图自动正视、XYZ 轴标签正立、世界内编辑零件特征线框预览（合成位姿 + owner 修正）、零件库/收藏夹树状展开、装配体镜像/阵列世界参考物拾取、镜像默认平面过源组质心+偏移、左栏仅菜单变化播放滑入、配合距离/角度支持负数 | `gradlew build --offline` 成功；`verify-all` PASS（lang 1256/1256、PART_DATA_CHECK 347/0） |
 
 > 追加规则：每完成一步就加一行；不要删除旧行。
 

@@ -1191,6 +1191,21 @@ public final class SketchClient {
         }
         // 刚建好草图 / 正在编辑，把当前草图 id 同步给渲染器（高亮用）
         SketchRenderer.setEditing(MODE.editingId());
+        // 用户反馈 R6-1：在零件编辑空间点击“坐标轴组成的平面”（三块基准板）也会
+        // 直接走 SketchMode.click 进入编辑，之前漏了自动正视 ⇒ 这里补上。
+        if (stageBefore == com.ovo.sablestopnow.sketch.SketchSession.Stage.CHOOSING_PLANE
+                && MODE.stage() == com.ovo.sablestopnow.sketch.SketchSession.Stage.EDITING) {
+            final Sketch workingNow = MODE.working();
+            if (workingNow != null && workingNow.plane() != null) {
+                alignCameraTo(toWorldNormalForSession(workingNow.plane().normal()));
+                centerCameraOnSketch(workingNow);
+                com.ovo.sablestopnow.SablestopNow.LOGGER.info(
+                        "[sketch-plane] datum plane picked, auto face-on normal=({},{},{})",
+                        String.format(java.util.Locale.ROOT, "%.3f", workingNow.plane().normal().x),
+                        String.format(java.util.Locale.ROOT, "%.3f", workingNow.plane().normal().y),
+                        String.format(java.util.Locale.ROOT, "%.3f", workingNow.plane().normal().z));
+            }
+        }
           // ★ item 3：刚画出来的文字图元 ⇒ 立刻弹编辑框（"画出来没有输入框"）
           final int freshText = MODE.session() == null ? -1 : MODE.session().consumeCreatedText();
           if (freshText >= 0) {

@@ -69,7 +69,17 @@ public final class AssemblyUi {
     private static String patS2 = "2";
 
     private static String mirrorAxis = "X";
-    private static String mirrorOffset = "0";
+    private static String mirrorOffset = "1";
+    /** 从视图选取的镜像参考平面（体/结构局部坐标）；为空时用轴+偏移。 */
+    @Nullable
+    private static org.joml.Vector3d mirrorPickedOrigin;
+    @Nullable
+    private static org.joml.Vector3d mirrorPickedNormal;
+
+    /** 世界参考拾取模式：镜像面 / 阵列方向1 / 阵列方向2。 */
+    private enum RefPick { NONE, MIRROR_PLANE, PATTERN_DIR1, PATTERN_DIR2 }
+
+    private static RefPick refPick = RefPick.NONE;
 
     private static String propNameDraft = "";
     private static String propNameServer = "";
@@ -88,6 +98,7 @@ public final class AssemblyUi {
 
     public static void selectFunction(@Nullable final Function next) {
         final Function target = next == null ? Function.NONE : next;
+        refPick = RefPick.NONE;
         if (target != Function.MATES && (AssemblyMateUi.active() || AssemblyMateUi.awaitingBody())) {
             AssemblyMateUi.resetSilent();
             if (com.ovo.sablestopnow.client.model.ModelTools.MATE_PICK.equals(ModelMode.tool())) {
@@ -121,6 +132,9 @@ public final class AssemblyUi {
         SELECTED_SOURCES.clear();
         inspectedInstance = null;
         lastStatus = "";
+        refPick = RefPick.NONE;
+        mirrorPickedOrigin = null;
+        mirrorPickedNormal = null;
         if (AssemblyMateUi.active() || AssemblyMateUi.awaitingBody()) {
             AssemblyMateUi.resetSilent();
         }
@@ -134,6 +148,9 @@ public final class AssemblyUi {
         function = Function.NONE;
         editingOperationId = null;
         lastStatus = "";
+        refPick = RefPick.NONE;
+        mirrorPickedOrigin = null;
+        mirrorPickedNormal = null;
         if (AssemblyMateUi.active() || AssemblyMateUi.awaitingBody()) {
             AssemblyMateUi.resetSilent();
         }
@@ -240,9 +257,14 @@ public final class AssemblyUi {
             }
             case MIRROR -> {
                 mirrorAxis = "X";
-                mirrorOffset = "0";
+                // 默认偏移 1 格（平面经过源组中心 + 1）：镜像副本不会与源重叠，
+                // 用户能立刻看到镜像生效；需要原地面镜像时可改为 0。
+                mirrorOffset = "1";
+                mirrorPickedOrigin = null;
+                mirrorPickedNormal = null;
             }
         }
+        refPick = RefPick.NONE;
     }
 
     public static void buildTop(final Container row) {
@@ -585,6 +607,201 @@ public final class AssemblyUi {
         return PartClientState.instance(mc.level.dimension().location(), id);
     }
 
+    /** 当前是否正在等待玩家在 3D 视图里点选参考物（镜像面 / 阵列方向）。 */
+    public static boolean isReferencePickActive() {
+        return refPick != RefPick.NONE
+                && (function == Function.MIRROR || function == Function.PATTERN);
+    }
+
+    /** 取消参考物拾取模式（Esc / 切功能）。 */
+    public static void cancelReferencePick() {
+        if (refPick != RefPick.NONE) {
+            refPick = RefPick.NONE;
+            setStatus("part.assembly.ref_pick_cancelled", false);
+            ModelUi.forceRefreshLeft();
+        }
+    }
+
+    /**
+     * 在世界里对当前源零件点选参考物：
+     * 镜像 = 点平面/基准面作为镜像面；阵列 = 点棱/线作为方向。
+     */
+    public static boolean pickReferenceFromWorld(final Minecraft mc) {
+        if (!isReferencePickActive() || mc == null || mc.level == null) {
+            return false;
+        }
+        final UUID bodyId = ModelMode.selectedModel();
+        if (bodyId == null) {
+            setStatus("part.assembly.no_body", true);
+            ModelUi.forceRefreshLeft();
+            return true;
+        }
+        if (refPick == RefPick.MIRROR_PLANE) {
+            // ① 基准面特征方片
+            final com.ovo.sablestopnow.client.model.PlanePick.Hit ph =
+                    com.ovo.sablestopnow.client.model.PlanePick.pickNow(mc);
+            if (ph != null) {
+                final PartInstance inst = liveInstance(ph.instanceId());
+                if (inst != null && !inst.bodyId().equals(bodyId)) {
+                    setStatus("part.assembly.source_other_body", true);
+                    ModelUi.forceRefreshLeft();
+                    return true;
+                }
+                org.joml.Vector3d origin = new org.joml.Vector3d(ph.localHit());
+                org.joml.Vector3d normal = new org.joml.Vector3d(
+                        ph.plane().nx(), ph.plane().ny(), ph.plane().nz()).normalize();
+                if (inst != null) {
+                    origin = inst.transform().apply(origin);
+                    normal = inst.transform().applyNormal(normal).normalize();
+                }
+                if (origin != null && normal.lengthSquared() > 1.0e-12) {
+                    mirrorPickedOrigin = origin;
+                    mirrorPickedNormal = normal.normalize();
+                    refPick = RefPick.NONE;
+                    setStatus("part.assembly.ref_plane_set", false);
+                    ModelUi.forceRefreshLeft();
+                    return true;
+                }
+            }
+            // ② 模型上的平面（面）
+            com.ovo.sablestopnow.client.model.FeatureHover.update(mc);
+            final com.ovo.sablestopnow.client.model.FeatureHover.Hit fh =
+                    com.ovo.sablestopnow.client.model.FeatureHover.get();
+            if (fh != null && fh.face() != null && fh.face().planar()
+                    && fh.localNormal() != null) {
+                final PartInstance inst = liveInstance(fh.instanceId());
+                if (inst != null && !inst.bodyId().equals(bodyId)) {
+                    setStatus("part.assembly.source_other_body", true);
+                    ModelUi.forceRefreshLeft();
+                    return true;
+                }
+                org.joml.Vector3d origin = new org.joml.Vector3d(
+                        fh.localCenter() == null ? fh.localHit() : fh.localCenter());
+                org.joml.Vector3d normal = new org.joml.Vector3d(fh.localNormal()).normalize();
+                if (inst != null) {
+                    origin = inst.transform().apply(origin);
+                    normal = inst.transform().applyNormal(normal).normalize();
+                }
+                if (normal.lengthSquared() > 1.0e-12) {
+                    mirrorPickedOrigin = origin;
+                    mirrorPickedNormal = normal.normalize();
+                    refPick = RefPick.NONE;
+                    setStatus("part.assembly.ref_plane_set", false);
+                    ModelUi.forceRefreshLeft();
+                    return true;
+                }
+            }
+            setStatus("part.assembly.ref_plane_miss", true);
+            ModelUi.forceRefreshLeft();
+            return true;
+        }
+        // 阵列方向：点线/棱（面兜底时取离命中点最近的棱）
+        com.ovo.sablestopnow.client.model.FeatureHover.update(mc);
+        final com.ovo.sablestopnow.client.model.FeatureHover.Hit fh =
+                com.ovo.sablestopnow.client.model.FeatureHover.get();
+        double[] seg = null;
+        PartInstance inst = null;
+        if (fh != null && fh.face() != null && !fh.face().segments().isEmpty()) {
+            final java.util.List<double[]> segs = fh.face().segments();
+            int idx = fh.index();
+            if (fh.kind() != com.ovo.sablestopnow.client.model.FeatureHover.Kind.EDGE
+                    || idx < 0 || idx >= segs.size()) {
+                double best = Double.MAX_VALUE;
+                idx = -1;
+                final org.joml.Vector3d p = new org.joml.Vector3d(fh.localHit());
+                for (int i = 0; i < segs.size(); i++) {
+                    final double[] sg = segs.get(i);
+                    final org.joml.Vector3d a = new org.joml.Vector3d(sg[0], sg[1], sg[2]);
+                    final org.joml.Vector3d ab = new org.joml.Vector3d(
+                            sg[3] - sg[0], sg[4] - sg[1], sg[5] - sg[2]);
+                    final double len2 = ab.lengthSquared();
+                    double t = len2 < 1.0e-12 ? 0.0 : new org.joml.Vector3d(p).sub(a).dot(ab) / len2;
+                    t = Math.max(0.0, Math.min(1.0, t));
+                    final double d = new org.joml.Vector3d(a).fma(t, ab).distance(p);
+                    if (d < best) {
+                        best = d;
+                        idx = i;
+                    }
+                }
+                if (best > 0.5) {
+                    idx = -1;
+                }
+            }
+            if (idx >= 0) {
+                seg = segs.get(idx);
+                inst = liveInstance(fh.instanceId());
+            }
+        }
+        if (seg == null) {
+            final com.ovo.sablestopnow.client.model.BoxPick.Hit bh =
+                    com.ovo.sablestopnow.client.model.BoxPick.nearest(mc);
+            if (bh != null) {
+                final double[] loc = com.ovo.sablestopnow.client.model.BoxPick.toLocal(
+                        mc.level, bh.body(), bh.instanceId(), bh.worldPoint(), bh.worldNormal());
+                if (loc != null) {
+                    seg = com.ovo.sablestopnow.client.model.BoxPick.nearestEdgeLocal(
+                            bh.localBox(), new org.joml.Vector3d(loc[0], loc[1], loc[2]));
+                }
+                inst = liveInstance(bh.instanceId());
+            }
+        }
+        if (seg == null) {
+            setStatus("part.assembly.ref_dir_miss", true);
+            ModelUi.forceRefreshLeft();
+            return true;
+        }
+        if (inst != null && !inst.bodyId().equals(bodyId)) {
+            setStatus("part.assembly.source_other_body", true);
+            ModelUi.forceRefreshLeft();
+            return true;
+        }
+        org.joml.Vector3d dir = new org.joml.Vector3d(
+                seg[3] - seg[0], seg[4] - seg[1], seg[5] - seg[2]);
+        if (dir.lengthSquared() < 1.0e-12) {
+            setStatus("part.assembly.ref_dir_miss", true);
+            ModelUi.forceRefreshLeft();
+            return true;
+        }
+        dir.normalize();
+        if (inst != null) {
+            dir = inst.transform().applyDirection(dir).normalize();
+        }
+        final boolean second = refPick == RefPick.PATTERN_DIR2;
+        if (second) {
+            patD2x = fmt(dir.x);
+            patD2y = fmt(dir.y);
+            patD2z = fmt(dir.z);
+        } else {
+            patD1x = fmt(dir.x);
+            patD1y = fmt(dir.y);
+            patD1z = fmt(dir.z);
+        }
+        refPick = RefPick.NONE;
+        setStatus("part.assembly.ref_dir_set", false);
+        ModelUi.forceRefreshLeft();
+        return true;
+    }
+
+    /** 当前选中源实例在结构局部系的质心（用于“轴 + 相对偏移”的镜像面与克隆旋转中心）。 */
+    @Nullable
+    private static org.joml.Vector3d sourceCentroid() {
+        final Minecraft mc = Minecraft.getInstance();
+        if (mc == null || mc.level == null) {
+            return null;
+        }
+        final ResourceLocation dim = mc.level.dimension().location();
+        final org.joml.Vector3d out = new org.joml.Vector3d();
+        int n = 0;
+        for (final UUID id : SELECTED_SOURCES) {
+            final PartInstance inst = PartClientState.instance(dim, id);
+            if (inst != null) {
+                out.add(inst.transform().x(), inst.transform().y(), inst.transform().z());
+                n++;
+            }
+        }
+        return n == 0 ? null : out.div(n);
+    }
+
     private static void buildOperationParams(final Container body, final PartOperation.Kind kind) {
         switch (kind) {
             case CLONE -> {
@@ -607,6 +824,40 @@ public final class AssemblyUi {
             case PATTERN -> {
                 body.add(new Label(Component.translatable("part.assembly.pattern_params"))
                         .color(0xFF8FA0D8));
+                body.add(new Label(Component.translatable("part.assembly.pattern.pick_hint"))
+                        .color(0xFFB9C0EE).overflow(Label.Overflow.WRAP));
+                final Button pick1 = new Button(Component.translatable(
+                        refPick == RefPick.PATTERN_DIR1
+                                ? "part.assembly.pattern.pick_dir1_active"
+                                : "part.assembly.pattern.pick_dir1"), () -> {
+                    if (refPick == RefPick.PATTERN_DIR1) {
+                        refPick = RefPick.NONE;
+                        setStatus("part.assembly.ref_pick_cancelled", false);
+                    } else {
+                        refPick = RefPick.PATTERN_DIR1;
+                        setStatus("part.assembly.pattern.pick_dir1_active", false);
+                    }
+                    ModelUi.forceRefreshLeft();
+                });
+                pick1.toggled = refPick == RefPick.PATTERN_DIR1;
+                pick1.width(Widget.FILL);
+                body.add(pick1);
+                final Button pick2 = new Button(Component.translatable(
+                        refPick == RefPick.PATTERN_DIR2
+                                ? "part.assembly.pattern.pick_dir2_active"
+                                : "part.assembly.pattern.pick_dir2"), () -> {
+                    if (refPick == RefPick.PATTERN_DIR2) {
+                        refPick = RefPick.NONE;
+                        setStatus("part.assembly.ref_pick_cancelled", false);
+                    } else {
+                        refPick = RefPick.PATTERN_DIR2;
+                        setStatus("part.assembly.pattern.pick_dir2_active", false);
+                    }
+                    ModelUi.forceRefreshLeft();
+                });
+                pick2.toggled = refPick == RefPick.PATTERN_DIR2;
+                pick2.width(Widget.FILL);
+                body.add(pick2);
                 addField(body, "part.assembly.pattern.d1x", patD1x, v -> patD1x = v);
                 addField(body, "part.assembly.pattern.d1y", patD1y, v -> patD1y = v);
                 addField(body, "part.assembly.pattern.d1z", patD1z, v -> patD1z = v);
@@ -628,21 +879,48 @@ public final class AssemblyUi {
             case MIRROR -> {
                 body.add(new Label(Component.translatable("part.assembly.mirror_params"))
                         .color(0xFF8FA0D8));
+                body.add(new Label(Component.translatable("part.assembly.mirror.pick_hint"))
+                        .color(0xFFB9C0EE).overflow(Label.Overflow.WRAP));
+                final Button pickPlane = new Button(Component.translatable(
+                        refPick == RefPick.MIRROR_PLANE
+                                ? "part.assembly.mirror.pick_active"
+                                : "part.assembly.mirror.pick"), () -> {
+                    if (refPick == RefPick.MIRROR_PLANE) {
+                        refPick = RefPick.NONE;
+                        setStatus("part.assembly.ref_pick_cancelled", false);
+                    } else {
+                        refPick = RefPick.MIRROR_PLANE;
+                        setStatus("part.assembly.mirror.pick_active", false);
+                    }
+                    ModelUi.forceRefreshLeft();
+                });
+                pickPlane.toggled = refPick == RefPick.MIRROR_PLANE;
+                pickPlane.width(Widget.FILL);
+                body.add(pickPlane);
                 final Container axisRow = new Container();
                 axisRow.layout = com.ovo.sablestopnow.client.gui.lib.Layouts.hbox(2, 2);
                 axisRow.prefH = 12;
                 for (final String axis : List.of("X", "Y", "Z")) {
                     final Button b = new Button(Component.literal(axis), () -> {
                         mirrorAxis = axis;
+                        mirrorPickedOrigin = null;
+                        mirrorPickedNormal = null;
+                        refPick = RefPick.NONE;
                         ModelUi.forceRefreshLeft();
                     });
-                    b.toggled = axis.equals(mirrorAxis);
+                    b.toggled = mirrorPickedNormal == null && axis.equals(mirrorAxis);
                     b.width(Widget.FILL);
                     axisRow.add(b);
                 }
                 body.add(axisRow);
-                addField(body, "part.assembly.mirror.offset", mirrorOffset, v -> mirrorOffset = v);
-                body.add(new Label(() -> Component.translatable("part.assembly.mirror.axis_now", mirrorAxis))
+                addField(body, "part.assembly.mirror.offset", mirrorOffset, v -> {
+                    mirrorOffset = v;
+                    mirrorPickedOrigin = null;
+                    mirrorPickedNormal = null;
+                });
+                body.add(new Label(() -> mirrorPickedNormal == null
+                        ? Component.translatable("part.assembly.mirror.axis_now", mirrorAxis)
+                        : Component.translatable("part.assembly.mirror.axis_custom"))
                         .color(0xFFB9C0EE));
                 body.add(new Button(Component.translatable("part.assembly.create_mirror"), () -> {
                     if (createOperation(PartOperation.Kind.MIRROR)) {
@@ -740,7 +1018,9 @@ public final class AssemblyUi {
         for (final PartInstance src : sources) {
             final int slots = kind == PartOperation.Kind.PATTERN
                     ? com.ovo.sablestopnow.part.PartOperationMath.slotCount(kind, params) : 1;
-            for (int slot = kind == PartOperation.Kind.PATTERN ? 1 : 0; slot <= slots; slot++) {
+            final int firstSlot = kind == PartOperation.Kind.PATTERN ? 1 : 0;
+            final int lastSlot = kind == PartOperation.Kind.PATTERN ? slots : 0;
+            for (int slot = firstSlot; slot <= lastSlot; slot++) {
                 final com.ovo.sablestopnow.part.InstanceTransform next =
                         com.ovo.sablestopnow.part.PartOperationMath.resultTransform(kind, params, src.transform(),
                                 centroid, slot);
@@ -786,16 +1066,33 @@ public final class AssemblyUi {
                 p.putDouble("s2", number(patS2, 2));
             }
             case MIRROR -> {
-                final double o = number(mirrorOffset, 0);
-                final double nx = "X".equals(mirrorAxis) ? 1 : 0;
-                final double ny = "Y".equals(mirrorAxis) ? 1 : 0;
-                final double nz = "Z".equals(mirrorAxis) ? 1 : 0;
-                p.putDouble("ox", nx * o);
-                p.putDouble("oy", ny * o);
-                p.putDouble("oz", nz * o);
-                p.putDouble("nx", nx);
-                p.putDouble("ny", ny);
-                p.putDouble("nz", nz);
+                if (mirrorPickedOrigin != null && mirrorPickedNormal != null
+                        && mirrorPickedNormal.lengthSquared() > 1.0e-12) {
+                    final org.joml.Vector3d n = new org.joml.Vector3d(mirrorPickedNormal).normalize();
+                    p.putDouble("ox", mirrorPickedOrigin.x);
+                    p.putDouble("oy", mirrorPickedOrigin.y);
+                    p.putDouble("oz", mirrorPickedOrigin.z);
+                    p.putDouble("nx", n.x);
+                    p.putDouble("ny", n.y);
+                    p.putDouble("nz", n.z);
+                } else {
+                    final double o = number(mirrorOffset, 0);
+                    final double nx = "X".equals(mirrorAxis) ? 1 : 0;
+                    final double ny = "Y".equals(mirrorAxis) ? 1 : 0;
+                    final double nz = "Z".equals(mirrorAxis) ? 1 : 0;
+                    // 轴 + 偏移：平面经过源组质心（偏移 0 = 过质心），否则默认平面在
+                    // plot 局部原点、零件在 2e7 处，镜像会直接飞到结构外（R6-6）。
+                    final org.joml.Vector3d c = sourceCentroid();
+                    final org.joml.Vector3d base = c == null
+                            ? new org.joml.Vector3d() : c;
+                    base.add(nx * o, ny * o, nz * o);
+                    p.putDouble("ox", base.x);
+                    p.putDouble("oy", base.y);
+                    p.putDouble("oz", base.z);
+                    p.putDouble("nx", nx);
+                    p.putDouble("ny", ny);
+                    p.putDouble("nz", nz);
+                }
             }
         }
         return p;
@@ -830,13 +1127,25 @@ public final class AssemblyUi {
                 final double nz = p.getDouble("nz");
                 if (Math.abs(ny) > Math.abs(nx) && Math.abs(ny) >= Math.abs(nz)) {
                     mirrorAxis = "Y";
-                    mirrorOffset = fmt(p.getDouble("oy"));
                 } else if (Math.abs(nz) > Math.abs(nx) && Math.abs(nz) > Math.abs(ny)) {
                     mirrorAxis = "Z";
-                    mirrorOffset = fmt(p.getDouble("oz"));
                 } else {
                     mirrorAxis = "X";
-                    mirrorOffset = fmt(p.getDouble("ox"));
+                }
+                // 已保存平面直接作为“自定义参考平面”回填，编辑时保持精确位置。
+                final org.joml.Vector3d n = new org.joml.Vector3d(nx, ny, nz);
+                if (n.lengthSquared() > 1.0e-12) {
+                    mirrorPickedOrigin = new org.joml.Vector3d(
+                            p.getDouble("ox"), p.getDouble("oy"), p.getDouble("oz"));
+                    mirrorPickedNormal = n.normalize();
+                    final org.joml.Vector3d c = sourceCentroid();
+                    final org.joml.Vector3d axis = "X".equals(mirrorAxis)
+                            ? new org.joml.Vector3d(1, 0, 0)
+                            : "Y".equals(mirrorAxis) ? new org.joml.Vector3d(0, 1, 0)
+                                    : new org.joml.Vector3d(0, 0, 1);
+                    final org.joml.Vector3d base = c == null ? new org.joml.Vector3d() : c;
+                    mirrorOffset = fmt(mirrorPickedOrigin
+                            .sub(base, new org.joml.Vector3d()).dot(axis));
                 }
             }
         }
@@ -877,6 +1186,9 @@ public final class AssemblyUi {
                 .append('|').append(lastStatusError).append('|').append(editingOperationId)
                 .append('|').append(inspectedInstance).append('|').append(propNameFor)
                 .append('|').append(mirrorAxis)
+                .append('|').append(refPick)
+                .append('|').append(mirrorPickedOrigin)
+                .append('|').append(mirrorPickedNormal)
                 .append('#').append(AssemblyMateUi.signature());
         for (final UUID id : SELECTED_SOURCES) {
             sb.append('|').append(id);

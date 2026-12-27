@@ -180,8 +180,9 @@ public final class PatternTool {
                 ModelMode.prompt("model.pattern.pick_edge");
                 return false;
             }
+              // 特征 owner 是零件定义 id；世界内编辑零件时不能用物理结构 id。
               return addDirection(segv[3] - segv[0], segv[4] - segv[1],
-                      segv[5] - segv[2], bh.body(), segv);
+                      segv[5] - segv[2], bh.partId() != null ? bh.partId() : bh.body(), segv);
         }
         // ★ 容错：判级可能是面/点 ⇒ 取**离命中中心最近的棱**（与圆角同一套思路）
         int edgeIdx = hit.index();
@@ -222,7 +223,7 @@ public final class PatternTool {
         final double dx = seg[3] - seg[0];
         final double dy = seg[4] - seg[1];
         final double dz = seg[5] - seg[2];
-        final UUID bodyForDir = hit.body();
+        final UUID bodyForDir = hit.partId() != null ? hit.partId() : hit.body();
         return addDirection(dx, dy, dz, bodyForDir, seg);
     }
 

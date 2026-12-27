@@ -2627,7 +2627,8 @@ public final class ModelUi {
             }
             mirrorPlaneOrigin = new org.joml.Vector3d(loc[0], loc[1], loc[2]);
             mirrorPlaneNormal = new org.joml.Vector3d(loc[3], loc[4], loc[5]).normalize();
-            mirrorBody = bh.body();
+            // 特征 owner 是零件定义 id（body 只是物理结构）；世界内编辑时必须用 partId。
+            mirrorBody = bh.partId() != null ? bh.partId() : bh.body();
             // 方块面兜底：没有面的真实轮廓 ⇒ 用方框（updateMirrorPreview 里生成）
             mirrorPlaneSegs = null;
             mirrorPlaneSolidId = null; // 不是基准面特征 ⇒ 平面固定，不跟随
@@ -2643,7 +2644,7 @@ public final class ModelUi {
         }
         mirrorPlaneOrigin = new org.joml.Vector3d(hit.localCenter());
         mirrorPlaneNormal = new org.joml.Vector3d(hit.localNormal()).normalize();
-        mirrorBody = hit.body();
+        mirrorBody = hit.partId() != null ? hit.partId() : hit.body();
         // ★ 用**真实的面轮廓**做参考高亮（局部坐标，渲染侧再按 renderPose 变换）✓
         mirrorPlaneSegs = hit.face() == null ? null
                 : new java.util.ArrayList<>(hit.face().segments());
@@ -2666,7 +2667,7 @@ public final class ModelUi {
         final double[] o = plane.offsetOrigin();
         mirrorPlaneOrigin = new org.joml.Vector3d(o[0], o[1], o[2]);
         mirrorPlaneNormal = new org.joml.Vector3d(plane.nx(), plane.ny(), plane.nz()).normalize();
-        mirrorBody = hit.body();
+        mirrorBody = hit.partId() != null ? hit.partId() : hit.body();
         mirrorPlaneSolidId = hit.solidId(); // 跟随该基准面特征
         final java.util.List<double[]> segs = new java.util.ArrayList<>();
         final java.util.List<org.joml.Vector3d> cs = plane.corners(1.2);
@@ -2798,7 +2799,8 @@ public final class ModelUi {
         com.ovo.sablestopnow.sketch.Solid best = null;
         double bestD = Double.MAX_VALUE;
         for (final com.ovo.sablestopnow.sketch.Solid sd
-                : com.ovo.sablestopnow.sketch.SolidClientState.ofBody(level, hit.body())) {
+                : com.ovo.sablestopnow.sketch.SolidClientState.ofBody(level,
+                        hit.partId() != null ? hit.partId() : hit.body())) {
             if (!(sd.shape() instanceof final com.ovo.sablestopnow.sketch.Solid.Shape.Fillet f)) {
                 continue;
             }
@@ -3065,13 +3067,14 @@ public final class ModelUi {
               boolean inside = false;
               final net.minecraft.client.Minecraft mcS = net.minecraft.client.Minecraft.getInstance();
               final net.minecraft.world.level.Level lvS = mcS == null ? null : mcS.level;
-              if (lvS != null && hit.body() != null) {
+              final java.util.UUID dbgOwner = bh.partId() != null ? bh.partId() : bh.body();
+              if (lvS != null && dbgOwner != null) {
                   final org.joml.Vector3d pm = new org.joml.Vector3d(
                           (seg[0] + seg[3]) * 0.5, (seg[1] + seg[4]) * 0.5,
                           (seg[2] + seg[5]) * 0.5);
                   for (final com.ovo.sablestopnow.sketch.Solid.Placed pl
                           : com.ovo.sablestopnow.sketch.SolidClientState.placed(lvS)) {
-                      if (!pl.solid().body().equals(hit.body())) {
+                      if (!pl.solid().body().equals(dbgOwner)) {
                           continue;
                       }
                       for (final double[] b : pl.boxes()) {
@@ -3092,10 +3095,11 @@ public final class ModelUi {
                       String.format(java.util.Locale.ROOT, "%.2f", (seg[0] + seg[3]) * 0.5),
                       String.format(java.util.Locale.ROOT, "%.2f", (seg[1] + seg[4]) * 0.5),
                       String.format(java.util.Locale.ROOT, "%.2f", (seg[2] + seg[5]) * 0.5),
-                      inside, hit.body() == null ? "?" : hit.body().toString().substring(0, 8));
+                      inside, dbgOwner == null ? "?" : dbgOwner.toString().substring(0, 8));
           }
-            filletSwitchBody(bh.body());
-            filletSourceSolid = bh.body();
+            final java.util.UUID boxOwner = bh.partId() != null ? bh.partId() : bh.body();
+            filletSwitchBody(boxOwner);
+            filletSourceSolid = boxOwner;
             filletSolidId = null;
             // 盒棱沿某个世界轴 ⇒ **另外两个轴之一**当参考面法线；
             // 到底切还是补由求值侧的四象限探针实测，这里不需要把符号猜对 ✓
@@ -3168,8 +3172,9 @@ public final class ModelUi {
         final java.util.List<double[]> picked = idx < curve.length && curve[idx]
                 ? com.ovo.sablestopnow.sketch.EdgeChains.chainAt(allSegs, curve, idx)
                 : java.util.List.of(copySeg(allSegs.get(idx)));
-        filletSwitchBody(hit.body());
-        filletSourceSolid = hit.body();
+        final java.util.UUID filletOwner = hit.partId() != null ? hit.partId() : hit.body();
+        filletSwitchBody(filletOwner);
+        filletSourceSolid = filletOwner;
         filletSolidId = hit.solidId();
         final boolean isCurve = idx < curve.length && curve[idx];
         // 参考面法线：直线棱用**网格里的两个真实面法线**（支持非 90° 棱）；
@@ -4077,7 +4082,7 @@ public final class ModelUi {
             }
             planeFaceOrigin = new double[] {loc[0], loc[1], loc[2]};
             planeFaceNormal = new double[] {loc[3], loc[4], loc[5]};
-            planeSourceSolid = bh.body();
+            planeSourceSolid = bh.partId() != null ? bh.partId() : bh.body();
             planeSolidId = null; // 盒子兜底没有实体 id ⇒ 用该体任意草图
             planeSourceFace = -1;
             updatePlanePreview(planeDistance.get());
@@ -4092,7 +4097,7 @@ public final class ModelUi {
                 hit.localCenter().z};
         planeFaceNormal = new double[] {hit.localNormal().x, hit.localNormal().y,
                 hit.localNormal().z};
-        planeSourceSolid = hit.body();
+        planeSourceSolid = hit.partId() != null ? hit.partId() : hit.body();
         planeSolidId = hit.solidId();
         planeSourceFace = hit.face().id();
         updatePlanePreview(planeDistance.get());
@@ -4223,7 +4228,7 @@ public final class ModelUi {
             final org.joml.Vector3d u = hit.localU() == null
                     ? new org.joml.Vector3d(1, 0, 0) : new org.joml.Vector3d(hit.localU());
             textU = new double[] {u.x, u.y, u.z};
-            textBody = hit.body();
+            textBody = hit.partId() != null ? hit.partId() : hit.body();
             textSourceSolid = hit.solidId();
             textSourceFace = hit.face().id();
             ModelMode.prompt("model.text.second");
@@ -4231,7 +4236,8 @@ public final class ModelUi {
             refreshLeftPanel();
             return true;
         }
-        if (hit.body() == null || !hit.body().equals(textBody)) {
+        final java.util.UUID textHitOwner = hit.partId() != null ? hit.partId() : hit.body();
+        if (textHitOwner == null || !textHitOwner.equals(textBody)) {
             ModelMode.prompt("model.text.same_body");
             return true;
         }
@@ -4297,8 +4303,8 @@ public final class ModelUi {
         }
         final com.ovo.sablestopnow.client.model.FeatureHover.Hit hit =
                 com.ovo.sablestopnow.client.model.FeatureHover.get();
-        if (hit == null || hit.localHit() == null || hit.body() == null
-                || !hit.body().equals(textBody)) {
+        if (hit == null || hit.localHit() == null
+                || !(hit.partId() != null ? hit.partId() : hit.body()).equals(textBody)) {
             return;
         }
         final org.joml.Vector3d o = new org.joml.Vector3d(textOrigin);
@@ -4448,7 +4454,8 @@ public final class ModelUi {
         final org.joml.Vector3d n = new org.joml.Vector3d(h.localNormal()).normalize();
         final java.util.List<com.ovo.sablestopnow.client.model.FeaturePreview.Seg> segs =
                 triggerSegs(c, n, triggerRadius.get());
-        com.ovo.sablestopnow.client.model.FeaturePreview.set(h.body(), n, segs);
+        com.ovo.sablestopnow.client.model.FeaturePreview.set(
+                h.partId() != null ? h.partId() : h.body(), n, segs);
     }
 
     /** 触发点的线与圆（局部坐标）：点在平面上的圆 + 点处的三向小十字。 */
@@ -4492,10 +4499,11 @@ public final class ModelUi {
                 hit.localHit().z};
         triggerNormal = new double[] {hit.localNormal().x, hit.localNormal().y,
                 hit.localNormal().z};
-        triggerBody = hit.body();
+        final java.util.UUID trigOwner = hit.partId() != null ? hit.partId() : hit.body();
+        triggerBody = trigOwner;
         triggerSourceSolid = hit.solidId();
         triggerSourceFace = hit.face() == null ? -1 : hit.face().id();
-        com.ovo.sablestopnow.client.model.FeaturePreview.set(hit.body(),
+        com.ovo.sablestopnow.client.model.FeaturePreview.set(trigOwner,
                 new org.joml.Vector3d(triggerNormal),
                 triggerSegs(new org.joml.Vector3d(triggerPoint),
                         new org.joml.Vector3d(triggerNormal), triggerRadius.get()));
@@ -5297,18 +5305,19 @@ public final class ModelUi {
     /** 左栏内容的输入：功能、已选元素、已选类型、当前模型、选中的施力点/耦合。 */
     /** 左栏“菜单”的粗粒度身份：只有它变化才做整栏滑出/滑入。 */
     private static String leftMenuKey() {
+        // ⚠ 只放“界面身份”变化：选中的模型/配合元素/实例 id 等面板内部状态
+        // 不改变面板结构，不能触发整栏滑入动画（用户反馈 R6-8）。
         return TAB.get()
-                + "|" + com.ovo.sablestopnow.client.part.ClientPartEditContext.current()
+                + "|" + com.ovo.sablestopnow.client.part.ClientPartEditContext.current().kind()
                 + "|" + ModelMode.tool()
                 + "|" + com.ovo.sablestopnow.client.anim.AnimUi.isEditing()
                 + "|" + com.ovo.sablestopnow.client.SketchClient.active()
                 + "|" + com.ovo.sablestopnow.client.SketchClient.mode().stage()
-                + "|" + ModelMode.selectedModel()
-                + "|" + (textureSolidId == null ? "-" : textureSolidId)
-                + "|" + (editingSolidId == null ? "-" : editingSolidId)
-                + "|" + ModelForceUi.selectedId()
-                + "|" + com.ovo.sablestopnow.client.part.AssemblyMateUi.active()
-                + "|" + com.ovo.sablestopnow.client.part.AssemblyMateUi.highlightedMateId();
+                + "|" + com.ovo.sablestopnow.client.part.PartUi.function()
+                + "|" + com.ovo.sablestopnow.client.part.AssemblyUi.function()
+                + "|" + (textureSolidId != null)
+                + "|" + (editingSolidId != null)
+                + "|" + (ModelForceUi.selectedId() != null);
     }
 
     private static String leftPanelSignature() {
@@ -6528,25 +6537,33 @@ public final class ModelUi {
         final String menuKey = leftMenuKey();
         final boolean menuChanged = !menuKey.equals(lastLeftMenuKey);
         lastLeftMenuKey = menuKey;
+        final boolean animations = com.ovo.sablestopnow.client.gui.lib.UiSettings.animations;
+        boolean slideIn = false;
         if (pendingLeftSignature != null) {
             if (System.currentTimeMillis() < leftSlideAt) {
                 return;
             }
             pendingLeftSignature = null;
-        } else if (!firstBuild && menuChanged
-                && com.ovo.sablestopnow.client.gui.lib.UiSettings.animations
+            slideIn = true; // 刚完成旧菜单滑出，新菜单滑入
+        } else if (!firstBuild && menuChanged && animations
                 && leftPanelRef != null && LEFT_SLIDE.settled()) {
             // 旧菜单先向右滑出；到时间后由 tickRefresh 再次调用本方法重建。
             pendingLeftSignature = signature;
             leftSlideAt = System.currentTimeMillis() + 80L;
             LEFT_SLIDE.snap(0.0).to(Math.max(120.0, leftPanelRef.w));
             return;
+        } else if (!firstBuild && menuChanged && animations) {
+            slideIn = true;
         }
         lastLeftSignature = signature;
         leftPanelInitialized = true;
-        if (!firstBuild) {
-            // 新菜单从左侧滑入。
+        if (slideIn && animations) {
+            // 仅真正切换菜单时让新内容从左侧滑入；同一菜单内的参数/勾选/选元素更新不播动画。
             LEFT_SLIDE.snap(-Math.max(120.0, leftPanelRef == null ? 120 : leftPanelRef.w)).to(0.0);
+        } else {
+            // 界面身份未变：保持静止（并把可能残留的滑动偏移归零）。
+            LEFT_SLIDE.snap(0.0);
+            applyLeftSlide(0.0f);
         }
         // ★ 诊断：左栏每秒重建几次（用户怀疑"每次点击都触发重建"；>5 就说明在抖）
         perfPanelBuilds++;
@@ -7694,10 +7711,13 @@ public final class ModelUi {
               }
               // ★ 默认把该体的**全部材料特征**勾上 ⇒ "创建镜像"按钮一定出现 ✓
               //   （之前源列表为空时按钮根本不显示，用户以为"没有创建按键"✗）
-              if (lv0 != null && b0 != null && ModelTools.MIRROR.equals(toolId)) {
-                  mirrorBody = b0;
+              // 特征 owner 是零件定义 id：世界内编辑零件时 selectedModel 是物理结构 id，
+              // 必须通过 activePartId() 换成定义 id，否则特征列表永远为空。
+              final java.util.UUID owner0 = activePartId();
+              if (lv0 != null && owner0 != null && ModelTools.MIRROR.equals(toolId)) {
+                  mirrorBody = owner0;
                   for (final com.ovo.sablestopnow.sketch.Solid sd
-                          : com.ovo.sablestopnow.sketch.SolidClientState.ofBody(lv0, b0)) {
+                          : com.ovo.sablestopnow.sketch.SolidClientState.ofBody(lv0, owner0)) {
                       // ★ 圆角**不再默认勾上**：它依赖“被倒圆的材料特征”，
                       //   用户要求依赖没勾时连复选框都不显示 ⇒ 等依赖勾上后再手动勾 ✓
                       if (sd.isPlane() || sd.isMirror() || sd.isPattern()
@@ -7708,11 +7728,11 @@ public final class ModelUi {
                       mirrorSourceProp(sd.id()).set(true);
                   }
               }
-              if (lv0 != null && b0 != null && ModelTools.PATTERN.equals(toolId)) {
-                  PatternTool.prefill(b0, com.ovo.sablestopnow.sketch.SolidClientState.ofBody(lv0, b0));
+              if (lv0 != null && owner0 != null && ModelTools.PATTERN.equals(toolId)) {
+                  PatternTool.prefill(owner0, com.ovo.sablestopnow.sketch.SolidClientState.ofBody(lv0, owner0));
               }
-              if (lv0 != null && b0 != null && ModelTools.CLONE.equals(toolId)) {
-                  CloneTool.prefill(b0, com.ovo.sablestopnow.sketch.SolidClientState.ofBody(lv0, b0));
+              if (lv0 != null && owner0 != null && ModelTools.CLONE.equals(toolId)) {
+                  CloneTool.prefill(owner0, com.ovo.sablestopnow.sketch.SolidClientState.ofBody(lv0, owner0));
                   CLONE_SRC_PROPS.clear();
               }
               if (com.ovo.sablestopnow.client.SketchClient.active()) {
@@ -7818,11 +7838,12 @@ public final class ModelUi {
         if (level == null) {
             return;
         }
+        final java.util.UUID owner = activePartId();
         final java.util.List<com.ovo.sablestopnow.sketch.Solid> solids =
-                com.ovo.sablestopnow.sketch.SolidClientState.ofBody(level, activePartId());
+                com.ovo.sablestopnow.sketch.SolidClientState.ofBody(level, owner);
         final String tool = ModelMode.tool();
         if (ModelTools.MIRROR.equals(tool)) {
-            mirrorBody = body;
+            mirrorBody = owner;
             mirrorSources.clear();
             MIRROR_SRC_PROPS.clear();
             for (final com.ovo.sablestopnow.sketch.Solid sd : solids) {
@@ -7834,10 +7855,10 @@ public final class ModelUi {
                 mirrorSourceProp(sd.id()).set(true);
             }
         } else if (ModelTools.PATTERN.equals(tool)) {
-            PatternTool.prefill(body, solids);
+            PatternTool.prefill(owner, solids);
             PATTERN_SRC_PROPS.clear();
         } else if (ModelTools.CLONE.equals(tool)) {
-            CloneTool.prefill(body, solids);
+            CloneTool.prefill(owner, solids);
             CLONE_SRC_PROPS.clear();
         }
         com.ovo.sablestopnow.SablestopNow.LOGGER.info(

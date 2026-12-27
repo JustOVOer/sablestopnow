@@ -1108,6 +1108,16 @@ public final class PartDataCheck {
         res = AssemblyMateSolver.solveBody(body, List.of(dp), List.of(distPFNeg));
         check(res.converged(), "point-plane distance flip converges");
         near(res.transforms().get(dp.id()).z(), -1.5, 1e-5, "point-plane distance flip z=-1.5");
+        // R6-9：距离允许负数（有符号偏移；不需要反转复选框）。
+        final AssemblyMate distPFNegativeValue = AssemblyMate.create(UUID.randomUUID(), body,
+                AssemblyMateKind.DISTANCE, dpEnd, bodyPlaneZ, -1.5, false);
+        res = AssemblyMateSolver.solveBody(body, List.of(dp), List.of(distPFNegativeValue));
+        check(res.converged(), "point-plane negative distance converges");
+        near(res.transforms().get(dp.id()).z(), -1.5, 1e-5,
+                "point-plane negative distance z=-1.5");
+        near(AssemblyMateSolver.residual(distPFNegativeValue,
+                java.util.Map.of(dp.id(), dp), res.transforms()), 0.0, 1e-5,
+                "point-plane negative distance residual ~0");
 
         // 角度：线-线 90°、线-面 45°。
         final PartInstance aa = mateInstance(UUID.randomUUID(), body, part,
@@ -1142,6 +1152,30 @@ public final class PartDataCheck {
                 .applyDirection(new Vector3d(1, 0, 0));
         near(Math.abs(alDir.z), Math.sin(Math.toRadians(45.0)), 1e-4,
                 "line-plane angle 45 = sin45 component");
+        // R6-9：角度允许负数（向反方向旋转，残差按幅值收敛）。
+        final AssemblyMate angleLLNeg = AssemblyMate.create(UUID.randomUUID(), body,
+                AssemblyMateKind.ANGLE,
+                MateEndpoint.ofPart(new PartGeomRef(aa.id(), part, fA,
+                        MateGeom.line(new Vector3d(), new Vector3d(1, 0, 0), 2.0), "", true)),
+                MateEndpoint.ofPart(new PartGeomRef(ab.id(), part, fB,
+                        MateGeom.line(new Vector3d(), new Vector3d(1, 0, 0), 2.0), "", true)),
+                -45.0, false);
+        res = AssemblyMateSolver.solveBody(body, List.of(aa, ab), List.of(angleLLNeg));
+        check(res.converged(), "line-line negative angle converges");
+        near(AssemblyMateSolver.residual(angleLLNeg,
+                java.util.Map.of(aa.id(), aa, ab.id(), ab), res.transforms()), 0.0, 1e-5,
+                "line-line negative angle residual ~0");
+        final Vector3d abDirNeg = res.transforms().get(ab.id())
+                .applyDirection(new Vector3d(1, 0, 0));
+        near(Math.abs(abDirNeg.y), Math.sin(Math.toRadians(45.0)), 1e-4,
+                "line-line negative angle = 45 degree magnitude");
+        final AssemblyMate angleLPNeg = AssemblyMate.create(UUID.randomUUID(), body,
+                AssemblyMateKind.ANGLE, bodyPlaneZ, alEnd, -45.0, false);
+        res = AssemblyMateSolver.solveBody(body, List.of(al), List.of(angleLPNeg));
+        check(res.converged(), "line-plane negative angle converges");
+        near(AssemblyMateSolver.residual(angleLPNeg,
+                java.util.Map.of(al.id(), al), res.transforms()), 0.0, 1e-5,
+                "line-plane negative angle residual ~0");
 
         // 同心：圆心移到轴上，沿轴平移自由；镜像实例保留 mirrored。
         final PartInstance ca = mateInstance(UUID.randomUUID(), body, part,
@@ -1373,6 +1407,13 @@ public final class PartDataCheck {
         check(res.converged(), "plane-plane distance moving free anchor converges");
         near(res.transforms().get(distFree.id()).z(), -1.0, 1e-4,
                 "plane-plane distance moved free part to the constrained side");
+        final AssemblyMate planeDistNegative = AssemblyMate.create(UUID.randomUUID(), body,
+                AssemblyMateKind.DISTANCE, distFreePlane, distFixedPlane, -1.0, false);
+        res = AssemblyMateSolver.solveBody(body, List.of(distFixed, distFree),
+                List.of(groundPlane, planeDistNegative));
+        check(res.converged(), "plane-plane negative distance converges");
+        near(res.transforms().get(distFree.id()).z(), 1.0, 1e-4,
+                "plane-plane negative distance flips side to z=+1");
 
         // 已有相切配合且只部分约束的零件：与已完全锁死的零件新增配合时，
         // 应移动约束更少（相切）的那一侧，而不是硬拉锁死的零件。

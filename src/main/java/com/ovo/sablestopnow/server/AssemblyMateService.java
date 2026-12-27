@@ -81,12 +81,12 @@ public final class AssemblyMateService {
         }
         double value = incoming.value();
         if (incoming.kind() == AssemblyMateKind.DISTANCE) {
-            if (!Double.isFinite(value) || value < 0.0 || value > 4096.0) {
+            if (!Double.isFinite(value) || Math.abs(value) > 4096.0) {
                 feedback(player, "part.mate.error.value", true, "");
                 return;
             }
         } else if (incoming.kind() == AssemblyMateKind.ANGLE) {
-            if (!Double.isFinite(value) || value < 0.0 || value > 180.0) {
+            if (!Double.isFinite(value) || Math.abs(value) > 180.0) {
                 feedback(player, "part.mate.error.value", true, "");
                 return;
             }

@@ -298,8 +298,8 @@ public final class AssemblyMateUi {
             } catch (final RuntimeException ignored) {
                 return Map.of();
             }
-            if (!Double.isFinite(value) || value < 0.0
-                    || (draftKind == AssemblyMateKind.ANGLE && value > 180.0)) {
+            if (!Double.isFinite(value)
+                    || (draftKind == AssemblyMateKind.ANGLE && Math.abs(value) > 180.0)) {
                 return Map.of();
             }
         }
@@ -660,8 +660,10 @@ public final class AssemblyMateUi {
             } catch (final RuntimeException ignored) {
                 value = Double.NaN;
             }
-            if (!Double.isFinite(value) || value < 0.0
-                    || (draftKind == AssemblyMateKind.ANGLE && value > 180.0)) {
+            // R6-9：距离/角度允许负数（符号表达面与面/方向之间的有向关系；
+            // 复选框“反转”只管零件相对面的朝向）。
+            if (!Double.isFinite(value)
+                    || (draftKind == AssemblyMateKind.ANGLE && Math.abs(value) > 180.0)) {
                 setStatus("part.mate.error.value", true, "");
                 ModelUi.forceRefreshLeft();
                 return false;

@@ -41,6 +41,16 @@ import java.util.UUID;
  *
  * <p>拾取与悬停高亮使用同一套重建面逻辑（与 {@code FeatureHover} 一致）：
  * 悬停到什么面/棱/点，选中的就是那个元素。
+ *
+ * <p>拾取规则：
+ * <ul>
+ *   <li>默认优先级：面 / 圆柱面 &gt; 线（含圆边）&gt; 点（R5-11）。</li>
+ *   <li>按住 Alt：反转优先级，并且用**射线到棱线/圆边/角点的最近距离**判定，
+ *       不受面被斜视（掠射）时命中点滑远的影响；整件模型的边线都会参与候选，
+ *       被前面实体挡住的边不会误选。</li>
+ *   <li>圆角生成的圆柱面与平面一样始终按“面”处理；以前用命中点到轴线的轴向
+ *       偏移当分数，短圆角柱面几乎整块都被边界线/圆抢走。</li>
+ * </ul>
  */
 public final class GeomPick {
 
@@ -48,7 +58,15 @@ public final class GeomPick {
     public record Hit(UUID bodyId, MateEndpoint endpoint, String label, double worldDistance) {
     }
 
-    private static final IdentityHashMap<Features.Face, List<MateGeom>> FACE_CACHE =
+    /** 一个重建面的候选几何缓存（含包围球，用于按住 Alt 时快速跳过远处面）。 */
+    private record FaceInfo(List<MateGeom> geoms, Vector3d center, double radius) {
+    }
+
+    /** 按住 Alt 时扫描到的近射线棱线/圆边/角点候选。 */
+    private record FineCandidate(int priority, double ratio, double depth, Hit hit) {
+    }
+
+    private static final IdentityHashMap<Features.Face, FaceInfo> FACE_CACHE =
             new IdentityHashMap<>();
     @Nullable
     private static Hit hover;
@@ -89,15 +107,23 @@ public final class GeomPick {
         if (!(SubLevelContainer.getContainer(level) instanceof ClientSubLevelContainer container)) {
             return;
         }
+        final Vector3d worldDir = new Vector3d(dir.x, dir.y, dir.z);
+        if (worldDir.lengthSquared() < 1.0e-18) {
+            return;
+        }
+        worldDir.normalize();
         Hit best = null;
         double bestWorld = Double.MAX_VALUE;
+        /** 整件模型离相机最近的面命中距离（用于按住 Alt 时剔除被挡住的边线候选）。 */
+        double nearestSurfaceWorld = Double.MAX_VALUE;
         final long window = mc.getWindow() == null ? 0L : mc.getWindow().getWindow();
         final boolean fine = window != 0L
                 && (GLFW.glfwGetKey(window, GLFW.GLFW_KEY_LEFT_ALT) == GLFW.GLFW_PRESS
                 || GLFW.glfwGetKey(window, GLFW.GLFW_KEY_RIGHT_ALT) == GLFW.GLFW_PRESS);
+        final List<FineCandidate> fineCandidates = fine ? new ArrayList<>() : null;
 
         // 1) 零件实例上的重建面/棱/点。
-        final Vec3 far = from.add(dir.scale(512.0));
+        final Vec3 far = from.add(worldDir.x * 512.0, worldDir.y * 512.0, worldDir.z * 512.0);
         final Vector3d worldFar = new Vector3d(far.x, far.y, far.z);
         for (final ClientSubLevel sub : container.getAllSubLevels()) {
             if (sub.isRemoved() || sub.renderPose() == null
@@ -122,6 +148,7 @@ public final class GeomPick {
                 if (pose == null) {
                     continue;
                 }
+                final double poseScale = scaleOf(pose);
                 final Vector3d localFrom = pose.transformPositionInverse(
                         new Vector3d(from.x, from.y, from.z), new Vector3d());
                 final Vector3d localFar = pose.transformPositionInverse(worldFar, new Vector3d());
@@ -136,45 +163,73 @@ public final class GeomPick {
                     }
                     final Features.Graph graph = Features.ofNow(placed);
                     for (final Features.Face face : graph.faces()) {
+                        if (face == null || face.triangles() == null) {
+                            continue;
+                        }
+                        final FaceInfo info = faceInfo(graph.solidId(), face);
                         final double t = nearestTriangle(localFrom, localDir, face);
-                        if (!(t > 0.0) || !Double.isFinite(t)) {
-                            continue;
-                        }
-                        final Vector3d localHit = localFrom.fma(t, localDir, new Vector3d());
-                        final Vector3d worldHit = pose.transformPosition(localHit, new Vector3d());
-                        final double worldDist = worldHit.distance(from.x, from.y, from.z);
-                        if (worldDist >= bestWorld) {
-                            continue;
-                        }
-                        final double tol = Math.max(0.05, worldDist * 0.015);
-                        MateGeom chosen = null;
-                        int chosenPriority = Integer.MAX_VALUE;
-                        double chosenScore = Double.MAX_VALUE;
-                        for (final MateGeom geom : faceCandidates(graph.solidId(), face)) {
-                            final int priority = priority(geom.kind(), localHit, geom, tol, fine);
-                            final double score = score(geom.kind(), localHit, geom);
-                            if (priority < chosenPriority
-                                    || (priority == chosenPriority && score < chosenScore)) {
-                                chosenPriority = priority;
-                                chosenScore = score;
-                                chosen = geom;
+                        if (t > 0.0 && Double.isFinite(t)) {
+                            final Vector3d localHit = localFrom.fma(t, localDir, new Vector3d());
+                            final Vector3d worldHit = pose.transformPosition(localHit, new Vector3d());
+                            final double worldDist = worldHit.distance(from.x, from.y, from.z);
+                            if (worldDist < nearestSurfaceWorld) {
+                                nearestSurfaceWorld = worldDist;
+                            }
+                            if (worldDist < bestWorld) {
+                                final double tol = MateGeometryMath.pickTolerance(worldDist);
+                                MateGeom chosen = null;
+                                int chosenPriority = Integer.MAX_VALUE;
+                                double chosenScore = Double.MAX_VALUE;
+                                for (final MateGeom geom : info.geoms()) {
+                                    final double score =
+                                            MateGeometryMath.surfaceDistance(localHit, geom);
+                                    final int priority = MateGeometryMath.pickPriority(
+                                            geom.kind(), score, tol, fine);
+                                    if (priority < chosenPriority
+                                            || (priority == chosenPriority && score < chosenScore)) {
+                                        chosenPriority = priority;
+                                        chosenScore = score;
+                                        chosen = geom;
+                                    }
+                                }
+                                if (chosen != null) {
+                                    best = partHit(targetBodyId, instance, graph, chosen, worldDist);
+                                    bestWorld = worldDist;
+                                }
                             }
                         }
-                        if (chosen == null) {
-                            continue;
+                        if (fine) {
+                            scanFineCandidates(targetBodyId, instance, graph, info,
+                                    poseScale, localFrom, localDir, fineCandidates);
                         }
-                        final PartGeomRef ref = new PartGeomRef(instance.id(), instance.partId(),
-                                graph.solidId(), chosen, chosen.fingerprint(), true);
-                        final String label = instance.name() + " #" + instance.instanceNo()
-                                + " · " + geomName(chosen.kind());
-                        best = new Hit(targetBodyId, MateEndpoint.ofPart(ref), label, worldDist);
-                        bestWorld = worldDist;
                     }
                 }
             }
         }
 
-        // 2) 所在物理结构的方块面：只有射线完全没有命中模型零件时才允许选到，
+        // 2) 按住 Alt：优先选择近射线的棱线/圆边/角点；被前面实体挡住的候选剔除。
+        if (fine && fineCandidates != null && !fineCandidates.isEmpty()) {
+            final double slack = nearestSurfaceWorld >= Double.MAX_VALUE / 2.0 ? 0.0
+                    : Math.max(0.08, nearestSurfaceWorld * 0.015);
+            FineCandidate chosenFine = null;
+            for (final FineCandidate candidate : fineCandidates) {
+                if (nearestSurfaceWorld < Double.MAX_VALUE / 2.0
+                        && candidate.depth() > nearestSurfaceWorld + slack) {
+                    continue;
+                }
+                if (chosenFine == null
+                        || candidate.priority() < chosenFine.priority()
+                        || (candidate.priority() == chosenFine.priority()
+                        && candidate.ratio() < chosenFine.ratio())) {
+                    chosenFine = candidate;
+                }
+            }
+            if (chosenFine != null) {
+                best = chosenFine.hit();
+            }
+        }
+
+        // 3) 所在物理结构的方块面：只有射线完全没有命中模型零件时才允许选到，
         //    避免穿透模型选到下方结构方块（用户反馈 R5-4）。
         if (best == null && !firstIsBody) {
             final ModelPick.BoxHit blockHit = ModelPick.raycastFrom(from, dir, 128.0);
@@ -200,10 +255,86 @@ public final class GeomPick {
         hover = best;
     }
 
+    // ============ 按住 Alt 的精细拾取 ============
+
+    /**
+     * 扫描一个重建面上的棱线/圆边/角点候选：按射线到候选几何的最近距离判定，
+     * 而不是按“射线打到面的交点”到候选的距离（斜视面时交点会滑出很远）。
+     */
+    private static void scanFineCandidates(final UUID targetBodyId, final PartInstance instance,
+                                           final Features.Graph graph, final FaceInfo info,
+                                           final double scale, final Vector3d localFrom,
+                                           final Vector3d localDir, final List<FineCandidate> out) {
+        // 面的包围球快速剔除：中心到射线的距离超过半径 + 容差就不可能命中。
+        final double localCamDist = info.center().distance(localFrom);
+        final double preTolLocal =
+                MateGeometryMath.pickTolerance(localCamDist * scale) / scale;
+        final MateGeometryMath.RayNearest centerRay =
+                MateGeometryMath.rayToPoint(localFrom, localDir, info.center());
+        if (centerRay.distance() > info.radius() + preTolLocal) {
+            return;
+        }
+        for (final MateGeom geom : info.geoms()) {
+            final MateGeomKind kind = geom.kind();
+            if (kind != MateGeomKind.POINT && kind != MateGeomKind.LINE
+                    && kind != MateGeomKind.CIRCLE) {
+                continue;
+            }
+            final MateGeometryMath.RayNearest near;
+            if (kind == MateGeomKind.POINT) {
+                near = MateGeometryMath.rayToPoint(localFrom, localDir, geom.origin());
+            } else if (kind == MateGeomKind.LINE) {
+                final Vector3d o = geom.origin();
+                final Vector3d d = geom.direction();
+                final double half = geom.length() > 1.0e-9 ? geom.length() * 0.5 : 0.0;
+                if (half <= 0.0) {
+                    near = MateGeometryMath.rayToPoint(localFrom, localDir, o);
+                } else {
+                    near = MateGeometryMath.rayToSegment(localFrom, localDir,
+                            new Vector3d(o).fma(-half, d), new Vector3d(o).fma(half, d));
+                }
+            } else {
+                near = MateGeometryMath.rayToCircle(localFrom, localDir,
+                        geom.origin(), geom.direction(), geom.radius());
+            }
+            if (!(near.along() > 0.0) || !Double.isFinite(near.distance())) {
+                continue;
+            }
+            final double depthWorld = near.along() * scale;
+            final double distWorld = near.distance() * scale;
+            final double tolWorld = MateGeometryMath.pickTolerance(depthWorld);
+            if (distWorld > tolWorld) {
+                continue;
+            }
+            final int priority = kind == MateGeomKind.POINT ? 1 : 0;
+            out.add(new FineCandidate(priority, distWorld / tolWorld, depthWorld,
+                    partHit(targetBodyId, instance, graph, geom, depthWorld)));
+        }
+    }
+
+    private static double scaleOf(final Pose3dc pose) {
+        if (pose == null) {
+            return 1.0;
+        }
+        final Vector3d s = new Vector3d(pose.scale());
+        final double max = Math.max(Math.abs(s.x), Math.max(Math.abs(s.y), Math.abs(s.z)));
+        return max > 1.0e-6 ? max : 1.0;
+    }
+
+    private static Hit partHit(final UUID targetBodyId, final PartInstance instance,
+                               final Features.Graph graph, final MateGeom geom,
+                               final double worldDist) {
+        final PartGeomRef ref = new PartGeomRef(instance.id(), instance.partId(),
+                graph.solidId(), geom, geom.fingerprint(), true);
+        final String label = instance.name() + " #" + instance.instanceNo()
+                + " · " + geomName(geom.kind());
+        return new Hit(targetBodyId, MateEndpoint.ofPart(ref), label, worldDist);
+    }
+
     // ============ 候选几何缓存 ============
 
-    private static List<MateGeom> faceCandidates(final UUID featureId, final Features.Face face) {
-        List<MateGeom> cached = FACE_CACHE.get(face);
+    private static FaceInfo faceInfo(final UUID featureId, final Features.Face face) {
+        FaceInfo cached = FACE_CACHE.get(face);
         if (cached != null) {
             return cached;
         }
@@ -212,66 +343,27 @@ public final class GeomPick {
                 : MateGeometryMath.faceCandidates(featureId, face)) {
             out.add(candidate.geom());
         }
-        cached = List.copyOf(out);
+        final Vector3d center = face.origin() == null
+                ? new Vector3d() : new Vector3d(face.origin());
+        double radius = 0.0;
+        if (face.triangles() != null) {
+            for (final Vector3d[] tri : face.triangles()) {
+                if (tri == null) {
+                    continue;
+                }
+                for (final Vector3d p : tri) {
+                    if (p != null) {
+                        radius = Math.max(radius, p.distance(center));
+                    }
+                }
+            }
+        }
+        final FaceInfo info = new FaceInfo(List.copyOf(out), center, radius);
         if (FACE_CACHE.size() > 4096) {
             FACE_CACHE.clear();
         }
-        FACE_CACHE.put(face, cached);
-        return cached;
-    }
-
-    // ============ 命中评分 ============
-
-    private static int priority(final MateGeomKind kind, final Vector3d hit,
-                                final MateGeom geom, final double tol, final boolean fine) {
-        final double d = score(kind, hit, geom);
-        // 用户反馈 R5-11：默认点击优先级 面/圆柱面 > 线 > 点（圆边归入线一级）。
-        // 按住 Alt 时反转优先级，便于从面边缘选到线/圆边/点。
-        if (fine) {
-            return switch (kind) {
-                case LINE, CIRCLE -> d <= tol ? 0 : 4;
-                case POINT -> d <= tol ? 1 : 5;
-                case PLANE, CYLINDER_AXIS -> 2;
-            };
-        }
-        return switch (kind) {
-            case PLANE -> 0;
-            case CYLINDER_AXIS -> d <= tol ? 0 : 3;
-            case LINE, CIRCLE -> d <= tol ? 1 : 4;
-            case POINT -> d <= tol ? 2 : 5;
-        };
-    }
-
-    private static double score(final MateGeomKind kind, final Vector3d hit, final MateGeom geom) {
-        final Vector3d origin = geom.origin();
-        final Vector3d dir = geom.direction();
-        return switch (kind) {
-            case POINT -> hit.distance(origin);
-            case LINE -> distancePointSegment(hit, origin, dir, geom.length());
-            case PLANE -> Math.abs(new Vector3d(hit).sub(origin).dot(dir));
-            case CIRCLE -> {
-                final Vector3d d = new Vector3d(hit).sub(origin);
-                final double off = Math.abs(d.dot(dir));
-                d.fma(-d.dot(dir), dir);
-                final double radial = d.length();
-                yield Math.hypot(radial - geom.radius(), off);
-            }
-            case CYLINDER_AXIS -> {
-                final Vector3d d = new Vector3d(hit).sub(origin);
-                final Vector3d perp = d.fma(-d.dot(dir), dir, new Vector3d());
-                yield Math.abs(perp.length() - geom.radius()) + Math.abs(d.dot(dir));
-            }
-        };
-    }
-
-    private static double distancePointSegment(final Vector3d p, final Vector3d origin,
-                                               final Vector3d dir, final double length) {
-        final Vector3d d = new Vector3d(p).sub(origin);
-        double t = d.dot(dir);
-        if (length > 1.0e-6) {
-            t = Math.max(-length * 0.5, Math.min(length * 0.5, t));
-        }
-        return d.sub(dir.mul(t)).length();
+        FACE_CACHE.put(face, info);
+        return info;
     }
 
     private static String geomName(final MateGeomKind kind) {

@@ -995,6 +995,68 @@ public final class PartDataCheck {
         if (cylinderCandidate != null) {
             near(cylinderCandidate.geom().radius(), 1.5, 1e-4, "cylinder candidate radius");
         }
+
+        // R9 拾取回归：圆角产生的细圆柱面（半径 0.05、长度 0.24）以前用
+        // |径向偏差| + |轴向偏移| 当分数，只有轴向中点 ±tol 的一小条能算“面上”，
+        // 其余位置都被边界线/圆抢走。现在轴向位置不应再影响圆柱面优先级。
+        final MateGeom filletCyl = MateGeom.cylinderAxis(new Vector3d(0, 0, 0),
+                new Vector3d(0, 0, 1), 0.05, 0.24);
+        near(MateGeometryMath.surfaceDistance(new Vector3d(0.05, 0, 0), filletCyl),
+                0.0, 1e-9, "cylinder surface distance at mid");
+        near(MateGeometryMath.surfaceDistance(new Vector3d(0, 0.05, 0.12), filletCyl),
+                0.0, 1e-9, "cylinder surface distance at axial end");
+        near(MateGeometryMath.surfaceDistance(new Vector3d(0.05, 0, 0.20), filletCyl),
+                0.08, 1e-9, "cylinder surface distance beyond axial end");
+        check(MateGeometryMath.pickPriority(MateGeomKind.CYLINDER_AXIS, 1.0, 0.06, false) == 0,
+                "cylinder face keeps face priority at any axial score");
+        check(MateGeometryMath.pickPriority(MateGeomKind.PLANE, 0.5, 0.06, false) == 0,
+                "plane face keeps face priority");
+        check(MateGeometryMath.pickPriority(MateGeomKind.LINE, 0.05, 0.06, false) == 1,
+                "line priority in default mode when near");
+        check(MateGeometryMath.pickPriority(MateGeomKind.LINE, 0.20, 0.06, false) == 4,
+                "line priority in default mode when far");
+        check(MateGeometryMath.pickPriority(MateGeomKind.POINT, 0.05, 0.06, false) == 2,
+                "point priority in default mode when near");
+        check(MateGeometryMath.pickPriority(MateGeomKind.LINE, 0.05, 0.06, true) == 0,
+                "Alt line priority flips above face");
+        check(MateGeometryMath.pickPriority(MateGeomKind.CIRCLE, 0.05, 0.06, true) == 0,
+                "Alt circle priority flips above face");
+        check(MateGeometryMath.pickPriority(MateGeomKind.POINT, 0.05, 0.06, true) == 1,
+                "Alt point priority sits below line/circle");
+        check(MateGeometryMath.pickPriority(MateGeomKind.PLANE, 0.0, 0.06, true) == 2,
+                "Alt plane priority drops below point");
+        check(MateGeometryMath.pickPriority(MateGeomKind.CYLINDER_AXIS, 0.0, 0.06, true) == 2,
+                "Alt cylinder priority drops below point");
+
+        // 射线到棱线/圆边的距离：掠射时“面交点→棱”会滑出很远，射线→棱仍然很近。
+        final MateGeometryMath.RayNearest segNear = MateGeometryMath.rayToSegment(
+                new Vector3d(0, 0, 5), new Vector3d(0, 0, -1),
+                new Vector3d(1, -1, 0), new Vector3d(1, 1, 0));
+        near(segNear.distance(), 1.0, 1e-9, "ray to segment distance");
+        near(segNear.along(), 5.0, 1e-9, "ray to segment depth");
+        final MateGeometryMath.RayNearest segClamp = MateGeometryMath.rayToSegment(
+                new Vector3d(0, 0, 5), new Vector3d(0, 0, -1),
+                new Vector3d(1, -1, 0), new Vector3d(1, -0.5, 0));
+        near(segClamp.distance(), Math.hypot(1.0, 0.5), 1e-9,
+                "ray to segment clamps to endpoint");
+        final MateGeometryMath.RayNearest grazing = MateGeometryMath.rayToSegment(
+                new Vector3d(1, 0, 0.1), new Vector3d(-1, 0, -0.02).normalize(),
+                new Vector3d(0, -1, 0), new Vector3d(0, 1, 0));
+        check(grazing.distance() < 0.1 && grazing.along() > 0.0,
+                "ray to edge stays close at grazing angle: d=" + grazing.distance()
+                        + " t=" + grazing.along());
+        final MateGeometryMath.RayNearest circleNear = MateGeometryMath.rayToCircle(
+                new Vector3d(1.2, 0, 5), new Vector3d(0, 0, -1),
+                new Vector3d(), new Vector3d(0, 0, 1), 1.0);
+        near(circleNear.distance(), 0.2, 1e-9, "ray to circle distance");
+        near(circleNear.along(), 5.0, 1e-9, "ray to circle depth");
+        final MateGeometryMath.RayNearest circleBig = MateGeometryMath.rayToCircle(
+                new Vector3d(2.2, 0.1, 5), new Vector3d(0, 0, -1),
+                new Vector3d(), new Vector3d(0, 0, 1), 2.0);
+        near(circleBig.distance(), Math.hypot(2.2, 0.1) - 2.0, 1e-3,
+                "ray to big circle refined between samples");
+        near(MateGeometryMath.pickTolerance(4.0), 0.1, 1e-9, "pick tolerance grows with depth");
+        near(MateGeometryMath.pickTolerance(0.5), 0.06, 1e-9, "pick tolerance minimum");
     }
 
     private static void testAssemblyMateSolver() {

@@ -24,8 +24,16 @@ public final class MateGeometryMath {
 
     private static final int MAX_POINT_CANDIDATES = 192;
     private static final double DIRECTION_EPS = 2.0e-3;
+    /** 拾取线/圆/点时换算到屏幕的角容差：约 10px @ 70° FOV。 */
+    private static final double PICK_ANGULAR_TOL = 0.025;
+    private static final double PICK_MIN_TOL = 0.06;
+    private static final int PICK_CIRCLE_SEGMENTS = 48;
 
     private MateGeometryMath() {
+    }
+
+    /** 拾取射线到几何的最近点：{@code distance} 为垂距，{@code along} 为沿射线的参数。 */
+    public record RayNearest(double distance, double along) {
     }
 
     /** 从某个特征（Solid）上识别出的一个可引用几何候选。 */
@@ -195,6 +203,217 @@ public final class MateGeometryMath {
             return null;
         }
         return MateGeom.cylinderAxis(center, axis, radius, length);
+    }
+
+    // ============ 拾取距离 / 优先级 ============
+
+    /**
+     * 射线到点的最近距离与深度（沿射线参数）。只用于拾取；调用方自行过滤 {@code along <= 0}。
+     */
+    public static RayNearest rayToPoint(final Vector3dc origin, final Vector3dc direction,
+                                        final Vector3dc point) {
+        final Vector3d d = new Vector3d(direction);
+        if (origin == null || point == null || d.lengthSquared() < 1.0e-18) {
+            return new RayNearest(Double.MAX_VALUE, -1.0);
+        }
+        d.normalize();
+        final Vector3d rel = new Vector3d(point).sub(origin);
+        final double t = rel.dot(d);
+        final Vector3d perp = new Vector3d(rel).fma(-t, d);
+        return new RayNearest(perp.length(), t);
+    }
+
+    /**
+     * 射线到线段的最近距离与深度（射线最近点参数）。
+     *
+     * <p>与“射线打到面的交点再量到棱的距离”不同，这里量的是**射线本身**到棱的距离，
+     * 因此面被斜视（掠射）时不会因为交点滑远而把近在眼前的棱判丢。
+     */
+    public static RayNearest rayToSegment(final Vector3dc origin, final Vector3dc direction,
+                                          final Vector3dc a, final Vector3dc b) {
+        if (origin == null || a == null || b == null) {
+            return new RayNearest(Double.MAX_VALUE, -1.0);
+        }
+        final Vector3d d1 = new Vector3d(direction);
+        if (d1.lengthSquared() < 1.0e-18) {
+            return new RayNearest(Double.MAX_VALUE, -1.0);
+        }
+        d1.normalize();
+        final Vector3d d2 = new Vector3d(b).sub(a);
+        final double c = d2.lengthSquared();
+        if (c < 1.0e-12) {
+            return rayToPoint(origin, d1, a);
+        }
+        final Vector3d r = new Vector3d(origin).sub(a);
+        final double bDot = d1.dot(d2);
+        final double dDot = d1.dot(r);
+        final double e = d2.dot(r);
+        final double denom = c - bDot * bDot;
+        if (Math.abs(denom) < 1.0e-12) {
+            // 射线与线段平行：线段两端到射线的距离相同，取较近的一端。
+            final RayNearest ra = rayToPoint(origin, d1, a);
+            final RayNearest rb = rayToPoint(origin, d1, b);
+            return ra.distance() <= rb.distance() ? ra : rb;
+        }
+        double u = (e - dDot * bDot) / denom;
+        u = Math.max(0.0, Math.min(1.0, u));
+        double t = u * bDot - dDot;
+        if (t < 0.0) {
+            t = 0.0;
+            u = Math.max(0.0, Math.min(1.0, e / c));
+        }
+        final Vector3d pSeg = new Vector3d(a).fma(u, d2);
+        final Vector3d pRay = new Vector3d(origin).fma(t, d1);
+        return new RayNearest(pSeg.distance(pRay), t);
+    }
+
+    /**
+     * 射线到圆（按内接多边形采样）的最近距离与深度。
+     *
+     * @param center 圆心
+     * @param normal 圆平面法线
+     * @param radius 半径
+     */
+    public static RayNearest rayToCircle(final Vector3dc origin, final Vector3dc direction,
+                                         final Vector3dc center, final Vector3dc normal,
+                                         final double radius) {
+        if (origin == null || center == null || normal == null
+                || !(radius > 0.0) || !Double.isFinite(radius)) {
+            return new RayNearest(Double.MAX_VALUE, -1.0);
+        }
+        final Vector3d n = new Vector3d(normal);
+        if (n.lengthSquared() < 1.0e-18) {
+            return new RayNearest(Double.MAX_VALUE, -1.0);
+        }
+        n.normalize();
+        final Vector3d u = perpendicularTo(n);
+        final Vector3d v = new Vector3d(n).cross(u).normalize();
+        final double step = Math.PI * 2.0 / PICK_CIRCLE_SEGMENTS;
+        double bestDistance = Double.MAX_VALUE;
+        double bestAlong = -1.0;
+        double bestAngle = 0.0;
+        for (int i = 0; i < PICK_CIRCLE_SEGMENTS; i++) {
+            final double angle = step * i;
+            final RayNearest near =
+                    circleSample(origin, direction, center, u, v, radius, angle);
+            if (near.along() <= 0.0) {
+                continue;
+            }
+            if (near.distance() < bestDistance) {
+                bestDistance = near.distance();
+                bestAlong = near.along();
+                bestAngle = angle;
+            }
+        }
+        if (bestDistance == Double.MAX_VALUE) {
+            return new RayNearest(Double.MAX_VALUE, -1.0);
+        }
+        // 在最近采样点两侧做三分细化：大圆（半径几格）时仅靠粗采样会漏掉落在采样点之间的射线。
+        double lo = bestAngle - step;
+        double hi = bestAngle + step;
+        for (int iter = 0; iter < 20; iter++) {
+            final double m1 = lo + (hi - lo) / 3.0;
+            final double m2 = hi - (hi - lo) / 3.0;
+            final double d1 = circleSample(origin, direction, center, u, v, radius, m1)
+                    .distance();
+            final double d2 = circleSample(origin, direction, center, u, v, radius, m2)
+                    .distance();
+            if (d1 <= d2) {
+                hi = m2;
+            } else {
+                lo = m1;
+            }
+        }
+        final RayNearest refined = circleSample(origin, direction, center, u, v, radius,
+                (lo + hi) * 0.5);
+        if (refined.along() > 0.0 && refined.distance() < bestDistance) {
+            return refined;
+        }
+        return new RayNearest(bestDistance, bestAlong);
+    }
+
+    private static RayNearest circleSample(final Vector3dc origin, final Vector3dc direction,
+                                           final Vector3dc center, final Vector3dc u,
+                                           final Vector3dc v, final double radius,
+                                           final double angle) {
+        final Vector3d p = new Vector3d(center)
+                .fma(Math.cos(angle) * radius, u)
+                .fma(Math.sin(angle) * radius, v);
+        return rayToPoint(origin, direction, p);
+    }
+
+    /** 拾取用的点到几何的距离（命中点已在该几何所在面上）。 */
+    public static double surfaceDistance(final Vector3dc hit, final MateGeom geom) {
+        if (hit == null || geom == null) {
+            return Double.MAX_VALUE;
+        }
+        final Vector3d origin = geom.origin();
+        final Vector3d dir = geom.direction();
+        final Vector3d d = new Vector3d(hit).sub(origin);
+        return switch (geom.kind()) {
+            case POINT -> d.length();
+            case LINE -> distancePointSegment(hit, origin, dir, geom.length());
+            case PLANE -> Math.abs(d.dot(dir));
+            case CIRCLE -> {
+                final double axial = d.dot(dir);
+                final Vector3d radial = new Vector3d(d).fma(-axial, dir);
+                yield Math.hypot(radial.length() - geom.radius(), Math.abs(axial));
+            }
+            case CYLINDER_AXIS -> {
+                // 圆柱面：轴向上的位置不影响“是否在面上”（origin 在轴段中点），
+                // 只有超出轴段两端才加上越界量。旧公式把 |轴向偏移| 算进分数，
+                // 导致细长圆柱只在轴向中段一小条里才算“面上”（圆角柱面极难选中）。
+                final double axial = d.dot(dir);
+                final Vector3d perp = new Vector3d(d).fma(-axial, dir);
+                final double radial = Math.abs(perp.length() - geom.radius());
+                final double half = geom.length() * 0.5;
+                final double axialOut = geom.length() > 1.0e-9
+                        ? Math.max(0.0, Math.abs(axial) - half) : Math.abs(axial);
+                yield radial + axialOut;
+            }
+        };
+    }
+
+    /**
+     * 拾取优先级（数字越小越优先）。
+     *
+     * <p>默认遵循“面 / 圆柱面 &gt; 线（含圆边）&gt; 点”；按住 Alt（{@code fine=true}）
+     * 时反转，让棱线/圆边/角点从面上优先被选中。圆柱面与平面一样始终是最高级，
+     * 不再因为“离轴向中点太远”而掉到线/点后面。
+     */
+    public static int pickPriority(final MateGeomKind kind, final double distance,
+                                   final double tolerance, final boolean fine) {
+        if (kind == null) {
+            return 9;
+        }
+        final boolean near = distance <= tolerance;
+        if (fine) {
+            return switch (kind) {
+                case LINE, CIRCLE -> near ? 0 : 4;
+                case POINT -> near ? 1 : 5;
+                case PLANE, CYLINDER_AXIS -> 2;
+            };
+        }
+        return switch (kind) {
+            case PLANE, CYLINDER_AXIS -> 0;
+            case LINE, CIRCLE -> near ? 1 : 4;
+            case POINT -> near ? 2 : 5;
+        };
+    }
+
+    private static double distancePointSegment(final Vector3dc p, final Vector3dc origin,
+                                               final Vector3dc dir, final double length) {
+        final Vector3d d = new Vector3d(p).sub(origin);
+        double t = d.dot(dir);
+        if (length > 1.0e-6) {
+            t = Math.max(-length * 0.5, Math.min(length * 0.5, t));
+        }
+        return d.fma(-t, dir).length();
+    }
+
+    /** 屏幕空间容差（世界单位）：近处不低于 0.06 格，远处随距离线性放大（≈10px）。 */
+    public static double pickTolerance(final double worldDepth) {
+        return Math.max(PICK_MIN_TOL, Math.max(0.0, worldDepth) * PICK_ANGULAR_TOL);
     }
 
     // ============ 候选提取 ============

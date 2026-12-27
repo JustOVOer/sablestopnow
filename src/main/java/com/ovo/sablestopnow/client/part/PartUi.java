@@ -152,8 +152,10 @@ public final class PartUi {
                 UiDraw.rect(g, x, y, w, h,
                         Anim.lerpColor(0x00000000, th.panelLight, hover.f() * 0.6f));
             }
-            final int base = x + depth * 7 + 3;
-            int textX = base;
+            // 与右侧 TreeView.RowWidget 一致：每级缩进 7px，箭头位固定占 8px（叶子也留位），
+            // 文本从缩进 + 9px 开始，两棵树的子行对齐口径一致。
+            final int base = x + depth * 7 + 1;
+            final int textX = base + 9;
             if (children) {
                 final int cx = base + 4;
                 final int cy = y + h / 2;
@@ -164,7 +166,6 @@ public final class PartUi {
                 pose.mulPose(com.mojang.math.Axis.ZP.rotationDegrees(angle));
                 UiDraw.image(g, UiTextures.CHEVRON_SMALL, -3, -2, 7, 4, 7, 4, 0xFFFFFFFF);
                 pose.popPose();
-                textX = base + 9;
             }
             final float scale = ctx.theme.fontScale;
             final int color = depth == 0 ? th.textOnIvory : th.text;

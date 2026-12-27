@@ -278,10 +278,8 @@ public final class PartContextMenu {
             PartPlacement.start(definitionId, null);
             PartUi.setStatus("part.placement.started", false);
         }));
-        final MenuList.Entry export = MenuList.Entry.of("part.menu.export", () -> {
-        });
-        export.enabled = false;
-        export.shortcut = "P6";
+        final MenuList.Entry export = MenuList.Entry.of("part.menu.export",
+                () -> PartNetworking.exportDefinition(definitionId));
         menu.add(export);
         menu.add(MenuList.Entry.of("part.menu.view_refs", () -> {
             PartUi.selectDefinition(definitionId);

@@ -24,10 +24,16 @@ import java.util.function.Supplier;
  */
 public final class ModelBlueprintNbt {
 
-    /** sidecar 版本。以后格式变了就加，不要原地改语义。 */
-    public static final int FORMAT = 1;
+    /** 旧 v1 sidecar（per body 模型快照，兼容读取）。 */
+    public static final int FORMAT_V1 = 1;
+    /** 新 v2 sidecar（零件定义 + 实例 + 操作 + 配合）。 */
+    public static final int FORMAT = 2;
     public static final String FORMAT_TAG = "format";
     public static final String BODIES_TAG = "bodies";
+    public static final String DEFINITIONS_TAG = "definitions";
+    public static final String INSTANCES_TAG = "instances";
+    public static final String OPERATIONS_TAG = "operations";
+    public static final String MATES_TAG = "mates";
     public static final String SABLE_ID_TAG = "sable_id";
     public static final String BLUEPRINT_TAG = "blueprint";
     public static final String SOURCE_TAG = "source";
@@ -79,6 +85,195 @@ public final class ModelBlueprintNbt {
         rewriteTopology(out, newBody, assigned, allocator);
         rewriteAnimations(out, newBody, assigned, allocator);
         return out;
+    }
+
+    /**
+     * v2 body 条目的重映射：生成新的实例/操作/配合 id、按 delta 平移 body 局部坐标，
+     * 并把引用映射到蓝图内部的新定义 id / 副本内部 id。
+     *
+     * <p>本方法只碰 NBT，可离线测试：
+     * <ul>
+     *   <li>实例：新 id、新 partId（defMap）、新 body、driver 指向新操作 id，transform 平移；</li>
+     *   <li>操作：新 id/body、sources/results 换新实例 id、bindings 换新实例 id、
+     *       MIRROR 平面原点平移；</li>
+     *   <li>配合：新 id/body、零件端点的 instance/part/feature 映射、
+     *       结构端点的 block 坐标与几何原点平移。</li>
+     * </ul>
+     */
+    public static CompoundTag remapV2Body(final CompoundTag source, final UUID newBody,
+                                          final double dx, final double dy, final double dz,
+                                          final Map<UUID, UUID> defMap,
+                                          final Map<UUID, UUID> internalIdMap,
+                                          final Supplier<UUID> allocator) {
+        if (source == null || newBody == null || allocator == null) {
+            throw new IllegalArgumentException("model blueprint v2 remap args");
+        }
+        final CompoundTag out = source.copy();
+        final Map<UUID, UUID> instanceMap = new HashMap<>();
+        final Map<UUID, UUID> opMap = new HashMap<>();
+        final ListTag instances = out.getList(INSTANCES_TAG, Tag.TAG_COMPOUND);
+        for (int i = 0; i < instances.size(); i++) {
+            final CompoundTag inst = instances.getCompound(i);
+            if (inst.hasUUID("id")) {
+                final UUID old = inst.getUUID("id");
+                if (old != null) {
+                    instanceMap.putIfAbsent(old, allocator.get());
+                }
+            }
+        }
+        final ListTag operations = out.getList(OPERATIONS_TAG, Tag.TAG_COMPOUND);
+        for (int i = 0; i < operations.size(); i++) {
+            final CompoundTag op = operations.getCompound(i);
+            if (op.hasUUID("id")) {
+                final UUID old = op.getUUID("id");
+                if (old != null) {
+                    opMap.putIfAbsent(old, allocator.get());
+                }
+            }
+        }
+
+        for (int i = 0; i < instances.size(); i++) {
+            final CompoundTag inst = instances.getCompound(i);
+            remapUuidField(inst, "id", instanceMap);
+            remapUuidRef(inst, "part", defMap);
+            inst.putUUID("body", newBody);
+            if (inst.hasUUID("driver")) {
+                remapUuidField(inst, "driver", opMap);
+            }
+            translateTransform(inst.getCompound("transform"), dx, dy, dz);
+        }
+
+        for (int i = 0; i < operations.size(); i++) {
+            final CompoundTag op = operations.getCompound(i);
+            remapUuidField(op, "id", opMap);
+            op.putUUID("body", newBody);
+            remapUuidList(op, "sources", instanceMap);
+            remapUuidList(op, "results", instanceMap);
+            final CompoundTag params = op.getCompound("params");
+            remapBindings(params, instanceMap);
+            final String kind = op.getString("kind");
+            if ("MIRROR".equals(kind)) {
+                translateDoubleKey(params, "ox", dx);
+                translateDoubleKey(params, "oy", dy);
+                translateDoubleKey(params, "oz", dz);
+            }
+        }
+
+        final ListTag mates = out.getList(MATES_TAG, Tag.TAG_COMPOUND);
+        for (int i = 0; i < mates.size(); i++) {
+            final CompoundTag mate = mates.getCompound(i);
+            if (mate.hasUUID("id")) {
+                mate.putUUID("id", allocator.get());
+            }
+            mate.putUUID("body", newBody);
+            remapMateEndpoint(mate.getCompound("a"), newBody, dx, dy, dz,
+                    instanceMap, defMap, internalIdMap);
+            remapMateEndpoint(mate.getCompound("b"), newBody, dx, dy, dz,
+                    instanceMap, defMap, internalIdMap);
+        }
+        return out;
+    }
+
+    private static void remapMateEndpoint(final CompoundTag endpoint, final UUID newBody,
+                                          final double dx, final double dy, final double dz,
+                                          final Map<UUID, UUID> instanceMap,
+                                          final Map<UUID, UUID> defMap,
+                                          final Map<UUID, UUID> internalIdMap) {
+        if (endpoint == null || endpoint.isEmpty()) {
+            return;
+        }
+        final CompoundTag value = endpoint.getCompound("value");
+        if ("body".equals(endpoint.getString("source"))) {
+            value.putUUID("body", newBody);
+            if (value.contains("bx", Tag.TAG_INT)) {
+                value.putInt("bx", value.getInt("bx") + (int) Math.round(dx));
+            }
+            if (value.contains("by", Tag.TAG_INT)) {
+                value.putInt("by", value.getInt("by") + (int) Math.round(dy));
+            }
+            if (value.contains("bz", Tag.TAG_INT)) {
+                value.putInt("bz", value.getInt("bz") + (int) Math.round(dz));
+            }
+            translateGeom(value.getCompound("geom"), dx, dy, dz);
+            return;
+        }
+        remapUuidRef(value, "instance", instanceMap);
+        remapUuidRef(value, "part", defMap);
+        remapUuidRef(value, "feature", internalIdMap);
+    }
+
+    private static CompoundTag translateTransform(final CompoundTag transform,
+                                                  final double dx, final double dy,
+                                                  final double dz) {
+        translateDoubleKey(transform, "x", dx);
+        translateDoubleKey(transform, "y", dy);
+        translateDoubleKey(transform, "z", dz);
+        return transform;
+    }
+
+    private static void translateGeom(final CompoundTag geom,
+                                      final double dx, final double dy, final double dz) {
+        if (geom == null || geom.isEmpty()) {
+            return;
+        }
+        translateDoubleKey(geom, "ox", dx);
+        translateDoubleKey(geom, "oy", dy);
+        translateDoubleKey(geom, "oz", dz);
+    }
+
+    private static void translateDoubleKey(final CompoundTag tag, final String key,
+                                           final double delta) {
+        if (tag != null && Math.abs(delta) >= 1.0e-9 && tag.contains(key, Tag.TAG_DOUBLE)) {
+            tag.putDouble(key, tag.getDouble(key) + delta);
+        }
+    }
+
+    private static void remapBindings(final CompoundTag params,
+                                      final Map<UUID, UUID> instanceMap) {
+        if (params == null || instanceMap == null || instanceMap.isEmpty()) {
+            return;
+        }
+        final ListTag bindings = params.getList("bindings", Tag.TAG_COMPOUND);
+        for (int i = 0; i < bindings.size(); i++) {
+            final CompoundTag binding = bindings.getCompound(i);
+            remapUuidRef(binding, "instance", instanceMap);
+            remapUuidRef(binding, "source", instanceMap);
+        }
+    }
+
+    private static void remapUuidField(final CompoundTag tag, final String key,
+                                       final Map<UUID, UUID> map) {
+        if (tag == null || !tag.hasUUID(key)) {
+            return;
+        }
+        final UUID old = tag.getUUID(key);
+        final UUID fresh = old == null ? null : map.get(old);
+        if (fresh != null) {
+            tag.putUUID(key, fresh);
+        }
+    }
+
+    private static void remapUuidRef(final CompoundTag tag, final String key,
+                                     final Map<UUID, UUID> map) {
+        if (map == null || map.isEmpty()) {
+            return;
+        }
+        remapUuidField(tag, key, map);
+    }
+
+    private static void remapUuidList(final CompoundTag tag, final String key,
+                                      final Map<UUID, UUID> map) {
+        if (tag == null || map == null || map.isEmpty()) {
+            return;
+        }
+        final ListTag list = tag.getList(key, Tag.TAG_INT_ARRAY);
+        for (int i = 0; i < list.size(); i++) {
+            final UUID old = NbtUtils.loadUUID(list.get(i));
+            final UUID fresh = old == null ? null : map.get(old);
+            if (fresh != null) {
+                list.set(i, NbtUtils.createUUID(fresh));
+            }
+        }
     }
 
     /**

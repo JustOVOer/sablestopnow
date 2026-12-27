@@ -48,6 +48,10 @@ public final class PartNetworking {
                 (payload, context) -> payload.handle(context));
         MANAGER.registerServerbound(PartInstanceActionPayload.TYPE, PartInstanceActionPayload.CODEC,
                 (payload, context) -> payload.handle(context));
+        MANAGER.registerServerbound(PartFileActionPayload.TYPE, PartFileActionPayload.CODEC,
+                (payload, context) -> payload.handle(context));
+        MANAGER.registerClientbound(PartFileListPayload.TYPE, PartFileListPayload.CODEC,
+                (payload, context) -> payload.handle(context));
         MANAGER.registerClientbound(PartFocusPayload.TYPE, PartFocusPayload.CODEC,
                 (payload, context) -> payload.handle(context));
     }
@@ -201,6 +205,99 @@ public final class PartNetworking {
         }
     }
 
+    /**
+     * 客户端 → 服务端：零件定义文件列表 / 导出 / 导入（P6）。
+     *
+     * <p>action = {@code list} / {@code export}（definitionId）/ {@code import}（name=文件名）。
+     */
+    public record PartFileActionPayload(String action, String name, UUID definitionId)
+            implements CustomPacketPayload {
+        public static final Type<PartFileActionPayload> TYPE =
+                new Type<>(ResourceLocation.fromNamespaceAndPath(SablestopNow.MOD_ID,
+                        "part_file_action"));
+
+        public static final StreamCodec<RegistryFriendlyByteBuf, PartFileActionPayload> CODEC =
+                StreamCodec.composite(
+                        ByteBufCodecs.stringUtf8(24), PartFileActionPayload::action,
+                        ByteBufCodecs.stringUtf8(160), PartFileActionPayload::name,
+                        UUIDUtil.STREAM_CODEC, PartFileActionPayload::definitionId,
+                        PartFileActionPayload::new);
+
+        private void handle(final PacketContext context) {
+            if (!(context.player() instanceof final ServerPlayer player)
+                    || !(context.level() instanceof final ServerLevel level)) {
+                return;
+            }
+            final UUID defId = ZERO.equals(this.definitionId) ? null : this.definitionId;
+            switch (this.action == null ? "" : this.action) {
+                case "list" -> sendFileList(player, com.ovo.sablestopnow.server.PartFileService
+                        .listFiles(level), "", "", false, null);
+                case "export" -> {
+                    final com.ovo.sablestopnow.server.PartFileService.FileResult result =
+                            com.ovo.sablestopnow.server.PartFileService.exportDefinition(level, defId);
+                    player.displayClientMessage(fileMessage(result.messageKey(), result.arg()),
+                            !result.success());
+                    sendFileList(player, com.ovo.sablestopnow.server.PartFileService.listFiles(level),
+                            result.messageKey(), result.arg(), !result.success(), result.definitionId());
+                }
+                case "import" -> {
+                    final com.ovo.sablestopnow.server.PartFileService.FileResult result =
+                            com.ovo.sablestopnow.server.PartFileService.importFile(level, this.name);
+                    player.displayClientMessage(fileMessage(result.messageKey(), result.arg()),
+                            !result.success());
+                    sendFileList(player, com.ovo.sablestopnow.server.PartFileService.listFiles(level),
+                            result.messageKey(), result.arg(), !result.success(), result.definitionId());
+                }
+                default -> {
+                }
+            }
+        }
+
+        private static net.minecraft.network.chat.Component fileMessage(final String key,
+                                                                       final String arg) {
+            if (key == null || key.isEmpty()) {
+                return net.minecraft.network.chat.Component.empty();
+            }
+            return arg == null || arg.isEmpty()
+                    ? net.minecraft.network.chat.Component.translatable(key)
+                    : net.minecraft.network.chat.Component.translatable(key, arg);
+        }
+
+        @Override
+        public Type<? extends CustomPacketPayload> type() {
+            return TYPE;
+        }
+    }
+
+    /** 服务端 → 请求玩家：零件文件列表 + 最近一次导出/导入结果。 */
+    public record PartFileListPayload(CompoundTag data) implements CustomPacketPayload {
+        public static final Type<PartFileListPayload> TYPE =
+                new Type<>(ResourceLocation.fromNamespaceAndPath(SablestopNow.MOD_ID,
+                        "part_file_list"));
+
+        public static final StreamCodec<RegistryFriendlyByteBuf, PartFileListPayload> CODEC =
+                StreamCodec.composite(ByteBufCodecs.COMPOUND_TAG, PartFileListPayload::data,
+                        PartFileListPayload::new);
+
+        private void handle(final PacketContext context) {
+            final List<String> files = new ArrayList<>();
+            final ListTag list = this.data.getList("files", Tag.TAG_STRING);
+            for (int i = 0; i < list.size(); i++) {
+                files.add(list.getString(i));
+            }
+            final UUID defId = this.data.hasUUID("definition")
+                    ? this.data.getUUID("definition") : null;
+            PartClientState.acceptPartFiles(files,
+                    this.data.getString("message"), this.data.getString("arg"),
+                    this.data.getBoolean("error"), defId);
+        }
+
+        @Override
+        public Type<? extends CustomPacketPayload> type() {
+            return TYPE;
+        }
+    }
+
     /** 服务端 → 创建者：新建/复制成功后直接进入对应编辑上下文。 */
     public record PartFocusPayload(String mode, UUID definitionId, UUID instanceId,
                                     UUID bodyId) implements CustomPacketPayload {
@@ -267,6 +364,49 @@ public final class PartNetworking {
                 secondaryId == null ? ZERO : secondaryId,
                 name == null ? "" : name,
                 data == null ? new CompoundTag() : data));
+    }
+
+    /** 客户端请求服务端当前零件文件列表。 */
+    public static void requestPartFiles() {
+        VeilPacketManager.server().sendPacket(new PartFileActionPayload("list", "", ZERO));
+    }
+
+    /** 客户端请求导出定义到服务端零件目录。 */
+    public static void exportDefinition(@Nullable final UUID definitionId) {
+        VeilPacketManager.server().sendPacket(new PartFileActionPayload("export", "",
+                definitionId == null ? ZERO : definitionId));
+    }
+
+    /** 客户端请求从服务端零件目录导入指定文件。 */
+    public static void importPartFile(@Nullable final String fileName) {
+        VeilPacketManager.server().sendPacket(new PartFileActionPayload("import",
+                fileName == null ? "" : fileName, ZERO));
+    }
+
+    /** 服务端向指定玩家发送零件文件列表与结果提示。 */
+    public static void sendFileList(final ServerPlayer player, final List<String> files,
+                                    @Nullable final String messageKey, @Nullable final String arg,
+                                    final boolean error, @Nullable final UUID definitionId) {
+        if (player == null) {
+            return;
+        }
+        final CompoundTag data = new CompoundTag();
+        final ListTag list = new ListTag();
+        if (files != null) {
+            for (final String file : files) {
+                if (file != null) {
+                    list.add(net.minecraft.nbt.StringTag.valueOf(file));
+                }
+            }
+        }
+        data.put("files", list);
+        data.putString("message", messageKey == null ? "" : messageKey);
+        data.putString("arg", arg == null ? "" : arg);
+        data.putBoolean("error", error);
+        if (definitionId != null) {
+            data.putUUID("definition", definitionId);
+        }
+        VeilPacketManager.player(player).sendPacket(new PartFileListPayload(data));
     }
 
     public static ListTag uuidList(final List<UUID> ids) {

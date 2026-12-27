@@ -283,7 +283,7 @@ public final class PartLibraryService {
         return container != null && container.getSubLevel(bodyId) != null;
     }
 
-    private static void broadcastAll(final ServerLevel level) {
+    public static void broadcastAll(final ServerLevel level) {
         SketchNetworking.broadcast(level);
         SolidNetworking.broadcast(level);
         AnimationNetworking.broadcast(level);

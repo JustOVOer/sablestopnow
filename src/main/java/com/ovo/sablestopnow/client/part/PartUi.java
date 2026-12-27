@@ -66,6 +66,9 @@ public final class PartUi {
     /** 树状展开状态：定义节点 / 收藏夹节点（跨左栏重建保持）。 */
     private static final java.util.Set<UUID> expandedDefinitions = new java.util.HashSet<>();
     private static final java.util.Set<UUID> expandedFavorites = new java.util.HashSet<>();
+    /** 导入文件列表面板是否展开，以及最近一次处理过的服务端文件响应 epoch。 */
+    private static boolean importPanelOpen;
+    private static long lastFileEpochSeen;
 
     private static <T extends Widget> T node(final T widget, final int indent) {
         widget.marginLeft = indent;
@@ -368,6 +371,17 @@ public final class PartUi {
                     .width(Widget.FILL));
         }
         body.add(new Separator());
+        // 服务端文件操作响应：刷新一次状态，并在导入成功时选中新定义。
+        if (PartClientState.fileEpoch() != lastFileEpochSeen) {
+            lastFileEpochSeen = PartClientState.fileEpoch();
+            final String msg = PartClientState.fileMessage();
+            final UUID imported = PartClientState.lastImportedDefinition();
+            if (imported != null && !PartClientState.fileMessageError()
+                    && msg.startsWith("part.file.import") && !"part.file.import_failed".equals(msg)) {
+                selectDefinition(imported);
+                importPanelOpen = false;
+            }
+        }
         switch (function) {
             case NEW -> buildNewPanel(body);
             case LIBRARY -> buildLibraryPanel(body, level);
@@ -378,6 +392,15 @@ public final class PartUi {
         if (!lastStatus.isEmpty()) {
             body.add(new Label(Component.translatable(lastStatus))
                     .color(lastStatusError ? 0xFFFF6655 : 0xFF88DD99));
+        }
+        final String fileMsg = PartClientState.fileMessage();
+        if (!fileMsg.isEmpty()) {
+            final String arg = PartClientState.fileMessageArg();
+            final Component text = arg == null || arg.isEmpty()
+                    ? Component.translatable(fileMsg) : Component.translatable(fileMsg, arg);
+            body.add(new Label(text)
+                    .color(PartClientState.fileMessageError() ? 0xFFFF6655 : 0xFF88DD99)
+                    .overflow(Label.Overflow.WRAP));
         }
     }
 
@@ -427,6 +450,37 @@ public final class PartUi {
     private static void buildLibraryPanel(final Container body, final Level level) {
         final EditContext ctx = ClientPartEditContext.current();
         body.add(new Label(Component.translatable("part.library.title")).color(0xFF8FA0D8));
+        // 服务端目录导入：展开后请求并列出 world/sablestopnow/parts/*.nbt。
+        body.add(new TreeRow(Component.translatable("part.library.import"), 0, true,
+                importPanelOpen, false, () -> {
+            importPanelOpen = !importPanelOpen;
+            if (importPanelOpen) {
+                PartNetworking.requestPartFiles();
+            }
+            ModelUi.forceRefreshLeft();
+        }, null));
+        if (importPanelOpen) {
+            body.add(node(new Label(Component.translatable("part.library.import_hint"))
+                    .color(0xFF8FA0D8).overflow(Label.Overflow.WRAP), 18));
+            final List<String> files = PartClientState.partFiles();
+            if (files.isEmpty()) {
+                body.add(node(new Label(Component.translatable("part.library.import_empty"))
+                        .color(0xFFB9C0EE), 18));
+            } else {
+                for (final String file : files) {
+                    final String fileName = file;
+                    body.add(new TreeRow(Component.literal(fileName), 1, false, false, false,
+                            () -> {
+                                PartNetworking.importPartFile(fileName);
+                                ModelUi.forceRefreshLeft();
+                            }, null));
+                }
+            }
+            treeLeaf(body, "part.library.import_refresh", 1, () -> {
+                PartNetworking.requestPartFiles();
+                ModelUi.forceRefreshLeft();
+            });
+        }
         if (selectedDefinition == null) {
             selectedDefinition = ctx.activeDefinition();
         }
@@ -623,6 +677,10 @@ public final class PartUi {
             setStatus("part.library.copied", false);
             ModelUi.forceRefreshLeft();
         });
+        treeLeaf(body, "part.library.export", depth, () -> {
+            PartNetworking.exportDefinition(id);
+            ModelUi.forceRefreshLeft();
+        });
         treeLeaf(body, "part.library.enter_space", depth, () -> {
             ClientPartEditContext.enterPartSpace(id);
         });
@@ -755,6 +813,12 @@ public final class PartUi {
                 .append('|').append(lastStatus).append('|').append(lastStatusError)
                 .append('|').append(ClientPartEditContext.current())
                 .append('|').append(selectedFavorite).append('|').append(selectedFavoriteFor)
+                .append('|').append(importPanelOpen)
+                .append('|').append(PartClientState.fileEpoch())
+                .append('|').append(PartClientState.fileMessage())
+                .append(':').append(PartClientState.fileMessageArg())
+                .append(':').append(PartClientState.fileMessageError())
+                .append('|').append(PartClientState.partFiles())
                 .append('|').append(PartPlacement.signature());
         for (final PartDefinition def : PartClientState.definitions().values()) {
             sb.append('|').append(def.id()).append(':').append(def.name())

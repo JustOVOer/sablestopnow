@@ -197,6 +197,16 @@
 | 按钮无反应补充修复 | `ModelUi.shortId` 改为 null 安全（日志里 `activeInstance` 为 null 不再抛 NPE 吞掉点击）；模型动画按键在零件编辑空间与世界模型模式均可点，世界里未选中零件时提示 `model.anim.no_body`（请先选择一个零件 / Select a part first），不再自动猜结构内首个零件。 |
 | 验证 | `gradlew build --offline` BUILD SUCCESSFUL；`verify-all` VERIFY_ALL=PASS（lang zh/en=1256/1256 未定义 0、PART_DATA_CHECK 353/0、SKETCH_SOLVER 51/MODEL 2483/DATA 193、GUI spec 111/layout 3/lang 156）；详见零件系统文档 R8 清单与 §0.0 第八轮修复节。 |
 
+### 0.3.11 P6 导入导出与蓝图 v2 界面（2026-12-27）
+
+| 项 | 要求/实现 |
+|---|---|
+| 零件库导入树节点 | 零件库顶部新增可展开「导入零件定义」TreeRow；展开时请求服务端 `world/sablestopnow/parts/*.nbt` 文件列表，按文件名逐行 TreeRow 点击导入，并提供刷新项；目录提示/空列表提示/结果状态均使用左栏样式与中英文 key。 |
+| 导出入口 | 定义操作树新增「导出定义」；定义右键菜单导出由 P6 占位改为可用，调用 `PartNetworking.exportDefinition`，服务端写文件后返回文件列表与结果提示（左栏状态 + 聊天提示）。 |
+| 状态同步 | `PartClientState` 保存文件列表、最近消息/错误、最近导入定义 id 与 epoch；`PartUi.signature` 纳入这些状态触发左栏重建；导入成功后自动选中定义并收起文件列表。 |
+| 蓝图 v2 | Photomancy/Toolgun 事件入口不变，`ModelBlueprintCodec` 内部升级 format=2（定义+实例+操作+配合、稳定 id/hash/副本、body 局部平移、v1 兼容）；见《蓝图模型兼容-设计与进度.md》。 |
+| 验证 | `gradlew build --offline` BUILD SUCCESSFUL；`verify-all` VERIFY_ALL=PASS（lang zh/en=1267/1267 未定义 0、PART_DATA_CHECK 399/0、SKETCH_SOLVER 51/MODEL 2483/DATA 193、GUI spec 111/layout 3/lang 156）；详见零件系统文档 §0.0 P6 节。 |
+
 ### 0.4 第二轮配色补充
 
 | 名称 | Hex | 说明 |
@@ -434,6 +444,7 @@ otherwise              -> button_normal.png
 | 2026-12-27 | 本轮提交 | 第七轮实机反馈 R7-1–R7-5：草图尺寸数字/约束图标/原点轴 HUD 改用合成位姿（R7-1）、左栏零件库/收藏夹树改用右侧树同款 TreeRow 样式（R7-2）、单自由度锁旋转时相向面配合自动反向对齐（R7-3）、视图点选零件设置激活实例并展开右树高亮（R7-4）、世界内编辑零件草图正视改用含实例变换的合成位姿（R7-5） | `gradlew build --offline` 成功；`verify-all` PASS（lang 1256/1256、PART_DATA_CHECK 353/0） |
 | 2026-12-27 | 本轮提交 | 第八轮实机反馈 R8-1：动画编辑器与零件系统衔接（新建动画按零件定义 id 解析 owner、`AnimUi` 改用定义局部 `placedOfPart` 与 `hit.partId()` 选组、动画树行 key 解析激活实例、`AnimRenderer` 零件空间/激活实例位姿），保持动画原有定义级+实例级逻辑 | `gradlew build --offline` 成功；`verify-all` PASS（lang 1256/1256、PART_DATA_CHECK 353/0） |
 | 2026-12-27 | 本轮提交 | 第八轮补充：模型动画按钮无反应（`shortId(null)` NPE）修复；世界模型模式也可点，未选零件时提示“请先选择一个零件”，不再自动猜首个零件 | `gradlew build --offline` 成功；`verify-all` PASS（lang 1256/1256、PART_DATA_CHECK 353/0） |
+| 2026-12-27 | 本轮提交 | P6：零件定义服务端文件导入导出（零件库导入树/定义导出/右键导出/文件列表与冲突副本）；蓝图 v2（定义+实例+操作+新配合，稳定 id/hash/副本，body 局部坐标平移，v1 兼容） | `gradlew build --offline` 成功；`verify-all` PASS（lang 1267/1267、PART_DATA_CHECK 399/0） |
 
 > 追加规则：每完成一步就加一行；不要删除旧行。
 

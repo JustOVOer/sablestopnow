@@ -25,6 +25,8 @@ import com.ovo.sablestopnow.server.AssemblyMateData;
 import com.ovo.sablestopnow.part.EditContext;
 import com.ovo.sablestopnow.part.InstanceTransform;
 import com.ovo.sablestopnow.part.PartDefinition;
+import com.ovo.sablestopnow.compat.blueprint.ModelBlueprintNbt;
+import com.ovo.sablestopnow.part.PartDefinitionCodec;
 import com.ovo.sablestopnow.part.PartDefinitionData;
 import com.ovo.sablestopnow.part.PartFavorite;
 import com.ovo.sablestopnow.part.PartInstance;
@@ -100,6 +102,8 @@ public final class PartDataCheck {
         testMateGeometry();
         testAssemblyMateSolver();
         testAssemblyMateData();
+        testDefinitionExchangeHashAndCopy();
+        testBlueprintV2Remap();
 
         System.out.println("=== " + checks + " checks, " + failures + " failures ===");
         System.out.println("PART_DATA_CHECK=" + (failures == 0 ? "OK" : "FAIL")
@@ -1620,5 +1624,229 @@ public final class PartDataCheck {
     private static boolean defaultNameMatches(final String name, final UUID id) {
         return name != null && name.startsWith("Part-")
                 && name.endsWith(id.toString().substring(0, 8));
+    }
+
+    // ================================================================
+    // P6：定义导入导出内容 hash / 副本重映射 / 蓝图 v2 重映射
+    // ================================================================
+
+    private static CompoundTag exchangeDefTag(final UUID defId, final String name,
+                                              final UUID sketchId, final UUID solidId,
+                                              final UUID favId, final UUID favFeature,
+                                              final String sketchName) {
+        final CompoundTag tag = new CompoundTag();
+        tag.putUUID("id", defId);
+        tag.putString("name", name);
+        final CompoundTag fav = new CompoundTag();
+        fav.putUUID("id", favId);
+        fav.putString("name", "收藏夹");
+        final net.minecraft.nbt.ListTag favFeatures = new net.minecraft.nbt.ListTag();
+        favFeatures.add(net.minecraft.nbt.NbtUtils.createUUID(favFeature));
+        fav.put("features", favFeatures);
+        final net.minecraft.nbt.ListTag favs = new net.minecraft.nbt.ListTag();
+        favs.add(fav);
+        tag.put("favorites", favs);
+
+        final Sketch sketch = new Sketch(sketchId, defId, sketchName,
+                SketchPlane.base(SketchPlane.Base.FRONT, new Vector3d()));
+        final net.minecraft.nbt.ListTag sketches = new net.minecraft.nbt.ListTag();
+        sketches.add(SketchData.writeSketch(sketch));
+        tag.put("sketches", sketches);
+
+        final Solid solid = new Solid(solidId, defId, sketchId, 1,
+                new Solid.Shape.Extrusion(Extrude.Params.oneSided(1.0)), SolidAppearance.EMPTY);
+        final net.minecraft.nbt.ListTag solids = new net.minecraft.nbt.ListTag();
+        solids.add(SolidData.writeSolid(solid));
+        tag.put("solids", solids);
+        return tag;
+    }
+
+    private static void testDefinitionExchangeHashAndCopy() {
+        final UUID d1 = UUID.randomUUID();
+        final UUID d2 = UUID.randomUUID();
+        final UUID sk = UUID.randomUUID();
+        final UUID so = UUID.randomUUID();
+        final UUID fav = UUID.randomUUID();
+        final CompoundTag a = exchangeDefTag(d1, "NameA", sk, so, fav, so, "草图1");
+        final CompoundTag b = exchangeDefTag(d2, "NameB", sk, so, fav, so, "草图1");
+        final String ha = PartDefinitionCodec.contentHash(a);
+        final String hb = PartDefinitionCodec.contentHash(b);
+        check(!ha.isEmpty(), "definition content hash is non-empty");
+        check(ha.equals(hb), "content hash ignores root id/name and owner body");
+        final CompoundTag bDifferent = b.copy();
+        bDifferent.putString("name", "AnotherName");
+        check(PartDefinitionCodec.contentHash(bDifferent).equals(ha),
+                "content hash ignores definition display name");
+        final CompoundTag changed = exchangeDefTag(d2, "NameB", sk, so, fav,
+                UUID.randomUUID(), "草图1");
+        check(!PartDefinitionCodec.contentHash(changed).equals(ha),
+                "content hash changes when favorite feature changes");
+
+        // 列表顺序不影响 hash（加入第二张草图并交换顺序）。
+        final UUID sk2 = UUID.randomUUID();
+        final Sketch sketch2 = new Sketch(sk2, d1, "草图2",
+                SketchPlane.base(SketchPlane.Base.RIGHT, new Vector3d()));
+        final CompoundTag orderA = a.copy();
+        final net.minecraft.nbt.ListTag listA =
+                orderA.getList("sketches", net.minecraft.nbt.Tag.TAG_COMPOUND);
+        listA.add(SketchData.writeSketch(sketch2));
+        final CompoundTag orderB = b.copy();
+        final net.minecraft.nbt.ListTag listB = new net.minecraft.nbt.ListTag();
+        listB.add(SketchData.writeSketch(new Sketch(sk2, d2, "草图2",
+                SketchPlane.base(SketchPlane.Base.RIGHT, new Vector3d()))));
+        final net.minecraft.nbt.ListTag oldList =
+                orderB.getList("sketches", net.minecraft.nbt.Tag.TAG_COMPOUND);
+        for (int i = 0; i < oldList.size(); i++) {
+            listB.add(oldList.getCompound(i));
+        }
+        orderB.put("sketches", listB);
+        check(PartDefinitionCodec.contentHash(orderA).equals(PartDefinitionCodec.contentHash(orderB)),
+                "content hash independent of entry order");
+
+        // 复制定义：根 id/owner/内部引用/收藏夹全部换新。
+        final UUID d3 = UUID.randomUUID();
+        final PartDefinitionCodec.CopyResult copy = PartDefinitionCodec.copyForNewId(
+                a, d1, d3, "NameA-副本", UUID::randomUUID);
+        check(copy.id().equals(d3), "copy result id");
+        check(copy.remap().containsKey(d1) && copy.remap().get(d1).equals(d3),
+                "copy remap maps old definition id");
+        final CompoundTag copied = copy.tag();
+        check(copied.getUUID("id").equals(d3), "copy root id replaced");
+        final CompoundTag copiedSketch = copied.getList("sketches",
+                net.minecraft.nbt.Tag.TAG_COMPOUND).getCompound(0);
+        final CompoundTag copiedSolid = copied.getList("solids",
+                net.minecraft.nbt.Tag.TAG_COMPOUND).getCompound(0);
+        final CompoundTag copiedFav = copied.getList("favorites",
+                net.minecraft.nbt.Tag.TAG_COMPOUND).getCompound(0);
+        check(copiedSketch.getUUID("body").equals(d3), "copy sketch owner replaced");
+        check(copiedSolid.getUUID("body").equals(d3), "copy solid owner replaced");
+        check(!copiedSketch.getUUID("id").equals(sk), "copy sketch id replaced");
+        check(!copiedSolid.getUUID("id").equals(so), "copy solid id replaced");
+        check(copiedSolid.getUUID("sketch").equals(copiedSketch.getUUID("id")),
+                "copy solid sketch ref points to new sketch id");
+        final net.minecraft.nbt.ListTag copiedFavFeatures = copiedFav.getList("features",
+                net.minecraft.nbt.Tag.TAG_INT_ARRAY);
+        check(copiedFavFeatures.size() == 1 && net.minecraft.nbt.NbtUtils.loadUUID(
+                        copiedFavFeatures.get(0)).equals(copiedSolid.getUUID("id")),
+                "copy favorite feature ref points to new solid id");
+        check(!copiedFav.getUUID("id").equals(fav), "copy favorite id replaced");
+        check(!PartDefinitionCodec.contentHash(copied).equals(ha),
+                "copy content hash differs because internal ids changed");
+    }
+
+    private static void testBlueprintV2Remap() {
+        check(ModelBlueprintNbt.FORMAT_V1 == 1 && ModelBlueprintNbt.FORMAT == 2,
+                "blueprint format constants v1/v2");
+        final UUID oldBody = UUID.randomUUID();
+        final UUID newBody = UUID.randomUUID();
+        final UUID oldDef = UUID.randomUUID();
+        final UUID newDef = UUID.randomUUID();
+        final UUID oldInst = UUID.randomUUID();
+        final UUID oldResult = UUID.randomUUID();
+        final UUID oldOp = UUID.randomUUID();
+        final UUID oldFeature = UUID.randomUUID();
+        final UUID newFeature = UUID.randomUUID();
+        final UUID oldMate = UUID.randomUUID();
+
+        final CompoundTag body = new CompoundTag();
+        final net.minecraft.nbt.ListTag instances = new net.minecraft.nbt.ListTag();
+        instances.add(PartInstance.root(oldInst, oldDef, oldBody, 1, "src",
+                InstanceTransform.translation(10.0, 20.0, 30.0), 0).save());
+        instances.add(new PartInstance(oldResult, oldDef, oldBody, 2, "res",
+                InstanceTransform.translation(12.0, 20.0, 30.0), true, false, false, false,
+                oldOp, 1).save());
+        body.put(ModelBlueprintNbt.INSTANCES_TAG, instances);
+
+        final CompoundTag mirrorParams = PartOperationMath.defaultParams(PartOperation.Kind.MIRROR);
+        mirrorParams.putDouble("ox", 10.0);
+        mirrorParams.putDouble("oy", 20.0);
+        mirrorParams.putDouble("oz", 30.0);
+        PartOperationMath.setBindings(mirrorParams,
+                List.of(new PartOperationMath.Binding(oldResult, oldInst, 0)));
+        final net.minecraft.nbt.ListTag operations = new net.minecraft.nbt.ListTag();
+        operations.add(new PartOperation(oldOp, oldBody, PartOperation.Kind.MIRROR,
+                List.of(oldInst), List.of(oldResult), mirrorParams).save());
+        body.put(ModelBlueprintNbt.OPERATIONS_TAG, operations);
+
+        final PartGeomRef partRef = new PartGeomRef(oldInst, oldDef, oldFeature,
+                MateGeom.point(new Vector3d(1.0, 2.0, 3.0)), "fp", true);
+        final BodyGeomRef bodyRef = new BodyGeomRef(oldBody, 100, 101, 102, "up", -1,
+                0, 0, 0, 1, 1, 1,
+                MateGeom.plane(new Vector3d(100.5, 102.0, 102.5),
+                        new Vector3d(0, 1, 0), 0.5));
+        final AssemblyMate mate = new AssemblyMate(oldMate, oldBody, 1,
+                AssemblyMateKind.COINCIDENT, MateEndpoint.ofPart(partRef),
+                MateEndpoint.ofBody(bodyRef), 0.0, false, true, true, "");
+        final net.minecraft.nbt.ListTag mates = new net.minecraft.nbt.ListTag();
+        mates.add(mate.save());
+        body.put(ModelBlueprintNbt.MATES_TAG, mates);
+
+        final java.util.Map<UUID, UUID> defMap = java.util.Map.of(oldDef, newDef);
+        final java.util.Map<UUID, UUID> internal = java.util.Map.of(oldFeature, newFeature);
+        final CompoundTag remapped = ModelBlueprintNbt.remapV2Body(
+                body, newBody, 5.0, -3.0, 7.0, defMap, internal, UUID::randomUUID);
+
+        final PartInstance inst = PartInstance.load(remapped.getList(ModelBlueprintNbt.INSTANCES_TAG,
+                net.minecraft.nbt.Tag.TAG_COMPOUND).getCompound(0));
+        final PartInstance res = PartInstance.load(remapped.getList(ModelBlueprintNbt.INSTANCES_TAG,
+                net.minecraft.nbt.Tag.TAG_COMPOUND).getCompound(1));
+        check(inst != null && res != null, "v2 remap instances loadable");
+        if (inst != null && res != null) {
+            check(!inst.id().equals(oldInst) && !inst.id().equals(res.id()),
+                    "v2 remap creates fresh unique instance ids");
+            check(inst.partId().equals(newDef), "v2 remap instance part maps definition");
+            check(inst.bodyId().equals(newBody), "v2 remap instance body replaced");
+            near(inst.transform().x(), 15.0, 1e-9, "v2 instance transform x translated");
+            near(inst.transform().y(), 17.0, 1e-9, "v2 instance transform y translated");
+            near(inst.transform().z(), 37.0, 1e-9, "v2 instance transform z translated");
+            check(res.driver() != null && !res.driver().equals(oldOp),
+                    "v2 remap driver operation id replaced");
+        }
+        final PartOperation op = PartOperation.load(remapped.getList(
+                ModelBlueprintNbt.OPERATIONS_TAG, net.minecraft.nbt.Tag.TAG_COMPOUND)
+                .getCompound(0));
+        check(op != null, "v2 remap operation loadable");
+        if (op != null && inst != null && res != null) {
+            check(!op.id().equals(oldOp), "v2 remap operation id replaced");
+            check(op.bodyId().equals(newBody), "v2 remap operation body replaced");
+            check(op.sourceInstanceIds().equals(List.of(inst.id())),
+                    "v2 remap operation sources point to new instance");
+            check(op.resultInstanceIds().equals(List.of(res.id())),
+                    "v2 remap operation results point to new result instance");
+            near(op.paramsCopy().getDouble("ox"), 15.0, 1e-9, "v2 mirror plane ox translated");
+            near(op.paramsCopy().getDouble("oy"), 17.0, 1e-9, "v2 mirror plane oy translated");
+            near(op.paramsCopy().getDouble("oz"), 37.0, 1e-9, "v2 mirror plane oz translated");
+            final List<PartOperationMath.Binding> bindings =
+                    PartOperationMath.bindings(op.paramsCopy());
+            check(bindings.size() == 1
+                    && bindings.get(0).instanceId().equals(res.id())
+                    && bindings.get(0).sourceId().equals(inst.id()),
+                    "v2 remap operation bindings point to new instances");
+        }
+        final AssemblyMate got = AssemblyMate.load(remapped.getList(
+                ModelBlueprintNbt.MATES_TAG, net.minecraft.nbt.Tag.TAG_COMPOUND).getCompound(0));
+        check(got != null, "v2 remap mate loadable");
+        if (got != null && inst != null) {
+            check(!got.id().equals(oldMate), "v2 remap mate id replaced");
+            check(got.bodyId().equals(newBody), "v2 remap mate body replaced");
+            check(got.a().isPart() && got.a().part().instanceId().equals(inst.id()),
+                    "v2 remap mate part instance mapped");
+            check(got.a().part().partId().equals(newDef), "v2 remap mate part definition mapped");
+            check(got.a().part().featureId().equals(newFeature),
+                    "v2 remap mate feature id mapped for copied definition");
+            near(got.a().part().geom().origin().x, 1.0, 1e-9,
+                    "v2 mate part geometry stays definition-local");
+            check(got.b().isBody() && got.b().body().bodyId().equals(newBody),
+                    "v2 remap mate body endpoint mapped");
+            check(got.b().body().blockX() == 105 && got.b().body().blockY() == 98
+                    && got.b().body().blockZ() == 109,
+                    "v2 remap body endpoint block coords translated");
+            near(got.b().body().geom().origin().x, 105.5, 1e-9,
+                    "v2 remap body endpoint geom origin translated x");
+            near(got.b().body().geom().origin().y, 99.0, 1e-9,
+                    "v2 remap body endpoint geom origin translated y");
+            near(got.b().body().geom().origin().z, 109.5, 1e-9,
+                    "v2 remap body endpoint geom origin translated z");
+        }
     }
 }

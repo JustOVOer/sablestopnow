@@ -92,6 +92,39 @@ public class PartDefinitionData extends SavedData {
         return false;
     }
 
+    /** 未被占用则用 requested；重名时顺延 {@code <name>-副本}、{@code -副本2}…。 */
+    public String uniqueName(@Nullable final String requested, @Nullable final UUID exceptId) {
+        String base = requested == null ? "" : requested.trim();
+        if (base.isEmpty()) {
+            base = "Part";
+        }
+        if (!nameUsed(base, exceptId)) {
+            return base;
+        }
+        int suffix = 2;
+        while (nameUsed(base + "-副本" + (suffix == 2 ? "" : suffix), exceptId)) {
+            suffix++;
+        }
+        return base + "-副本" + (suffix == 2 ? "" : suffix);
+    }
+
+    /** 副本名称：{@code <sourceName>-副本}，重名继续顺延编号。 */
+    public String copyName(final String sourceName) {
+        final String base = sourceName == null || sourceName.isBlank()
+                ? "Part" : sourceName.trim();
+        String candidate = base + "-副本";
+        if (!nameUsed(candidate, null)) {
+            return candidate;
+        }
+        for (int i = 2; i < 10000; i++) {
+            candidate = base + "-副本" + i;
+            if (!nameUsed(candidate, null)) {
+                return candidate;
+            }
+        }
+        return base + "-副本-" + UUID.randomUUID().toString().substring(0, 4);
+    }
+
     // ============ NBT ============
 
     @Override

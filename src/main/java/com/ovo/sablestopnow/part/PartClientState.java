@@ -22,6 +22,14 @@ public final class PartClientState {
     private static final Map<ResourceLocation, PartInstanceData> INSTANCES = new HashMap<>();
     private static final java.util.Set<ResourceLocation> KNOWN_DIMENSIONS = new java.util.HashSet<>();
 
+    /** 服务端零件文件列表/最近一次文件操作结果（客户端 UI 用）。 */
+    private static List<String> PART_FILES = List.of();
+    private static String FILE_MESSAGE = "";
+    private static String FILE_MESSAGE_ARG = "";
+    private static boolean FILE_MESSAGE_ERROR;
+    private static UUID LAST_IMPORTED_DEFINITION;
+    private static long FILE_EPOCH;
+
     private PartClientState() {
     }
 
@@ -44,6 +52,51 @@ public final class PartClientState {
         DEFINITIONS.clear();
         INSTANCES.clear();
         KNOWN_DIMENSIONS.clear();
+        PART_FILES = List.of();
+        FILE_MESSAGE = "";
+        FILE_MESSAGE_ARG = "";
+        FILE_MESSAGE_ERROR = false;
+        LAST_IMPORTED_DEFINITION = null;
+        FILE_EPOCH = 0L;
+    }
+
+    /** 服务端文件列表响应：刷新文件列表并记录最近一次操作提示。 */
+    public static void acceptPartFiles(final List<String> files, final String messageKey,
+                                       final String arg, final boolean error,
+                                       @Nullable final UUID importedDefinitionId) {
+        PART_FILES = files == null ? List.of() : List.copyOf(files);
+        FILE_MESSAGE = messageKey == null ? "" : messageKey;
+        FILE_MESSAGE_ARG = arg == null ? "" : arg;
+        FILE_MESSAGE_ERROR = error;
+        if (importedDefinitionId != null) {
+            LAST_IMPORTED_DEFINITION = importedDefinitionId;
+        }
+        FILE_EPOCH++;
+    }
+
+    public static List<String> partFiles() {
+        return PART_FILES;
+    }
+
+    public static String fileMessage() {
+        return FILE_MESSAGE;
+    }
+
+    public static String fileMessageArg() {
+        return FILE_MESSAGE_ARG;
+    }
+
+    public static boolean fileMessageError() {
+        return FILE_MESSAGE_ERROR;
+    }
+
+    @Nullable
+    public static UUID lastImportedDefinition() {
+        return LAST_IMPORTED_DEFINITION;
+    }
+
+    public static long fileEpoch() {
+        return FILE_EPOCH;
     }
 
     /** 是否收到过该维度的实例表（用于区分“没有实例”和“还没同步”）。 */

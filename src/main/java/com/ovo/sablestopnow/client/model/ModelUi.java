@@ -4000,6 +4000,38 @@ public final class ModelUi {
         }
     }
 
+    /**
+     * 在世界视图中点击零件实例：切换激活实例并让右侧树展开到对应零件行高亮（R7-4）。
+     */
+    public static void selectInstanceFromView(final java.util.UUID instanceId) {
+        if (instanceId == null) {
+            return;
+        }
+        final Minecraft mc = Minecraft.getInstance();
+        if (mc == null || mc.level == null) {
+            return;
+        }
+        final com.ovo.sablestopnow.part.PartInstance inst =
+                com.ovo.sablestopnow.part.PartClientState.instance(
+                        mc.level.dimension().location(), instanceId);
+        if (inst == null) {
+            return;
+        }
+        ModelMode.selectModel(inst.bodyId());
+        final com.ovo.sablestopnow.part.EditContext ctx =
+                com.ovo.sablestopnow.client.part.ClientPartEditContext.current();
+        if (ctx.kind() != com.ovo.sablestopnow.part.EditContext.Kind.PART_SPACE
+                && ctx.kind() != com.ovo.sablestopnow.part.EditContext.Kind.WORLD_INPLACE) {
+            com.ovo.sablestopnow.client.part.ClientPartEditContext.setActiveInstance(inst);
+        }
+        com.ovo.sablestopnow.client.part.PartUi.selectDefinition(inst.partId());
+        // 右侧树默认折叠：把所属结构根节点与实例节点展开，让高亮行真正可见。
+        TREE_EXPANDED.put("model:" + inst.bodyId(), true);
+        TREE_EXPANDED.put("inst:" + inst.bodyId() + ":" + inst.id(), true);
+        refreshTreeNow();
+        forceRefreshLeft();
+    }
+
     @Nullable
     public static java.util.UUID activePartId() {
         final java.util.UUID def =

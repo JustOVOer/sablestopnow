@@ -319,8 +319,22 @@ public final class AssemblyMateUi {
                 AssemblyMateClientState.ofBody(dimension, draftBodyId));
         mates.removeIf(mate -> mate.id().equals(id));
         mates.add(draft);
-        final AssemblyMateSolver.SolveResult result =
+        AssemblyMateSolver.SolveResult result =
                 AssemblyMateSolver.solveBody(draftBodyId, instances, mates);
+        if (!result.converged() && (draftKind == AssemblyMateKind.COINCIDENT
+                || draftKind == AssemblyMateKind.DISTANCE
+                || draftKind == AssemblyMateKind.ANGLE)) {
+            // R7-3：另一侧已固定且当前零件旋转被锁死时，两个相向面的法线是反向的；
+            // 默认 flip 会要求零件转 180° 而失败。默认方向失败则尝试反向对齐（服务端
+            // apply 会同样自动对齐并保存实际 flip），预览与创建结果保持一致。
+            final AssemblyMate flipped = new AssemblyMate(id, draftBodyId, number, draftKind,
+                    DRAFT_ENDPOINTS.get(0).endpoint(), DRAFT_ENDPOINTS.get(1).endpoint(),
+                    value, !draftFlip, draftEnabled, true,
+                    existing == null ? "" : existing.name());
+            mates.remove(draft);
+            mates.add(flipped);
+            result = AssemblyMateSolver.solveBody(draftBodyId, instances, mates);
+        }
         if (!result.converged()) {
             return Map.of();
         }

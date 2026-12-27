@@ -177,6 +177,17 @@
 | 配合距离/角度负数 | `AssemblyMateUi`/`AssemblyMateService` 允许负距离与负角度（角度 ±180）；`AssemblyMateSolver` 有符号距离/角度投影与残差；`PartDataCheck` 新增负值断言，共 347/0。 |
 | 验证 | `gradlew build --offline` BUILD SUCCESSFUL；`verify-all` VERIFY_ALL=PASS（lang zh/en=1256/1256 未定义 0、PART_DATA_CHECK 347/0、SKETCH_SOLVER 51/MODEL 2483/DATA 193、GUI spec 111/layout 3/lang 156）；详见零件系统文档 R6 清单与 §0.0 第六轮修复节。 |
 
+### 0.3.9 实机反馈第七轮修复（2026-12-27，R7-1–R7-5）
+
+| 项 | 要求/实现 |
+|---|---|
+| 草图尺寸数字显示 | `SketchHud.sketchPose(owner)` 统一解析草图 owner 渲染位姿（零件空间恒等；世界内编辑用 `renderBodyForPart` + `poseForRenderBody` 合成位姿，含实例变换）；尺寸数字、角度文字、约束图标、原点轴、吸附/辅助线覆盖层、基准面编号投影全部改用该位姿。 |
+| 左栏树样式统一 | `PartUi` 新增 `TreeRow`（与右侧 `TreeView` 同款：根行米白 `TREE_ROOT_*` 九宫格、子行纯文字+hover/select 底色、`chevron_small` 展开箭头、按深度缩进）；零件库/收藏夹树行改为 TreeRow，输入框/复选框保持原 GUI 库控件。 |
+| 单自由度配合失败 | 相向面法线反向 + 零件旋转锁死时默认 flip 要求 180° 旋转导致冲突；`AssemblyMateUi.draftTargets` 与 `AssemblyMateService.apply` 默认失败时自动尝试反向 flip，服务端保存实际 flip；`PartDataCheck` 新增 1 自由度锁旋转场景，共 353/0。 |
+| 视图点选零件右树高亮 | 新增 `ModelUi.selectInstanceFromView(instanceId)`：设置 `activeInstance`、同步当前定义、展开 `model:<body>` 与 `inst:<body>:<instance>` 并刷新右树/左栏；`ModelInput` 左键点选实例时调用。 |
+| 世界内编辑草图正视 | `SketchClient.toWorldNormal` 改用 `poseForRenderBody(renderBodyForPart(body))` 合成位姿变换局部法线（含实例旋转/镜像），进入世界内草图正对该平面。 |
+| 验证 | `gradlew build --offline` BUILD SUCCESSFUL；`verify-all` VERIFY_ALL=PASS（lang zh/en=1256/1256 未定义 0、PART_DATA_CHECK 353/0、SKETCH_SOLVER 51/MODEL 2483/DATA 193、GUI spec 111/layout 3/lang 156）；详见零件系统文档 R7 清单与 §0.0 第七轮修复节。 |
+
 ### 0.4 第二轮配色补充
 
 | 名称 | Hex | 说明 |
@@ -411,6 +422,7 @@ otherwise              -> button_normal.png
 | 2026-12-27 | 本轮提交 | 第五轮补充：R5-2 编号双 # 修复、R5-3 面高亮改用模型 FeatureHover 同款渲染并修正绘制顺序、R5-13 冲突回滚与拖动恢复、R5-14 配合即时预览、R5-15 应用修改按钮、R5-16 右树悬停配合高亮零件 | `gradlew build --offline` 成功；`verify-all` PASS（lang 1242/1242、PART_DATA_CHECK 326/0） |
 | 2026-12-27 | 本轮提交 | 第五轮补充 2：R5-14 预览改为半透明+缓动动画、创建后不再播第二段动画；R5-16 改为高亮配合元素；R5-17 求解器活动端按约束分数自适应（相切零件继续创建配合不再拉锁死侧）；失败日志补充端点描述 | `gradlew build --offline` 成功；`verify-all` PASS（PART_DATA_CHECK 337/0） |
 | 2026-12-27 | 本轮提交 | 第六轮实机反馈 R6-1–R6-9：基准板草图自动正视、XYZ 轴标签正立、世界内编辑零件特征线框预览（合成位姿 + owner 修正）、零件库/收藏夹树状展开、装配体镜像/阵列世界参考物拾取、镜像默认平面过源组质心+偏移、左栏仅菜单变化播放滑入、配合距离/角度支持负数 | `gradlew build --offline` 成功；`verify-all` PASS（lang 1256/1256、PART_DATA_CHECK 347/0） |
+| 2026-12-27 | 本轮提交 | 第七轮实机反馈 R7-1–R7-5：草图尺寸数字/约束图标/原点轴 HUD 改用合成位姿（R7-1）、左栏零件库/收藏夹树改用右侧树同款 TreeRow 样式（R7-2）、单自由度锁旋转时相向面配合自动反向对齐（R7-3）、视图点选零件设置激活实例并展开右树高亮（R7-4）、世界内编辑零件草图正视改用含实例变换的合成位姿（R7-5） | `gradlew build --offline` 成功；`verify-all` PASS（lang 1256/1256、PART_DATA_CHECK 353/0） |
 
 > 追加规则：每完成一步就加一行；不要删除旧行。
 

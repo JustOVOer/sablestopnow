@@ -704,7 +704,9 @@ public final class ModelInput {
                         pendingDragAnchor = new Vector3d(partHit.worldPoint());
                         pendingDragModel = null;
                         accumulated = 0.0;
-                        ModelMode.selectModel(partHit.body());
+                        // R7-4：点击零件实例时同步切换激活实例，让右侧树展开并高亮对应零件。
+                        com.ovo.sablestopnow.client.model.ModelUi
+                                .selectInstanceFromView(partHit.instanceId());
                         return true;
                     }
                     if ((modifiers & GLFW.GLFW_MOD_ALT) != 0) {

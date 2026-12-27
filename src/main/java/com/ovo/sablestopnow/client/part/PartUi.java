@@ -1,12 +1,18 @@
 package com.ovo.sablestopnow.client.part;
 
+import com.ovo.sablestopnow.client.gui.lib.Anim;
 import com.ovo.sablestopnow.client.gui.lib.Button;
 import com.ovo.sablestopnow.client.gui.lib.Checkbox;
 import com.ovo.sablestopnow.client.gui.lib.Container;
 import com.ovo.sablestopnow.client.gui.lib.Label;
 import com.ovo.sablestopnow.client.gui.lib.Separator;
 import com.ovo.sablestopnow.client.gui.lib.TextField;
+import com.ovo.sablestopnow.client.gui.lib.UiContext;
+import com.ovo.sablestopnow.client.gui.lib.UiDraw;
+import com.ovo.sablestopnow.client.gui.lib.UiTextures;
+import com.ovo.sablestopnow.client.gui.lib.UiTheme;
 import com.ovo.sablestopnow.client.gui.lib.Widget;
+import net.minecraft.client.gui.GuiGraphics;
 import com.ovo.sablestopnow.client.model.FeatureNames;
 import com.ovo.sablestopnow.client.model.ModelMode;
 import com.ovo.sablestopnow.client.model.ModelUi;
@@ -68,6 +74,116 @@ public final class PartUi {
             widget.prefW = Widget.FILL;
         }
         return widget;
+    }
+
+    /**
+     * 左栏树行（与右侧树状图同一套视觉：根行米白右箭头贴图、子行纯文字+悬停/选中底、
+     * 展开箭头用同一张 chevron 贴图，不再用带按钮底的 ▼/▶ 文本按键）。
+     */
+    private static final class TreeRow extends Widget {
+        private Component text;
+        private final int depth;
+        private final boolean children;
+        private final boolean expanded;
+        private final boolean selected;
+        @Nullable
+        private final Runnable action;
+        @Nullable
+        private final Runnable secondary;
+        private final Anim hover = Anim.of(0.0).speed(22.0);
+        private final Anim selectAnim = Anim.of(0.0).speed(20.0);
+        private boolean wasSelected;
+
+        TreeRow(final Component text, final int depth, final boolean children,
+                final boolean expanded, final boolean selected,
+                @Nullable final Runnable action, @Nullable final Runnable secondary) {
+            this.text = text == null ? Component.empty() : text;
+            this.depth = depth;
+            this.children = children;
+            this.expanded = expanded;
+            this.selected = selected;
+            this.wasSelected = selected;
+            if (selected) {
+                this.selectAnim.snap(1.0);
+            }
+            this.action = action;
+            this.secondary = secondary;
+            this.prefW = Widget.FILL;
+            this.prefH = 12;
+        }
+
+        @Override
+        public void update(final UiContext ctx, final double dt) {
+            final boolean over = ctx.mouseX >= x && ctx.mouseX <= x + w
+                    && ctx.mouseY >= y && ctx.mouseY <= y + h;
+            hover.to(over ? 1.0 : 0.0).tick(ctx.animations, dt);
+            selectAnim.to(selected ? 1.0 : 0.0).tick(ctx.animations, dt);
+        }
+
+        @Override
+        public boolean mouseDown(final UiContext ctx, final double mx, final double my,
+                                 final int button) {
+            if (button == 1) {
+                if (secondary != null) {
+                    secondary.run();
+                }
+                return true;
+            }
+            if (button == 0 && action != null) {
+                action.run();
+            }
+            return true;
+        }
+
+        @Override
+        public void render(final UiContext ctx, final GuiGraphics g) {
+            final UiTheme th = ctx.theme;
+            if (depth == 0) {
+                final int state = selectAnim.value() > 0.35 ? 2
+                        : (hover.value() > 0.35 ? 1 : 0);
+                final net.minecraft.resources.ResourceLocation tex = state == 2
+                        ? UiTextures.TREE_ROOT_SELECTED
+                        : (state == 1 ? UiTextures.TREE_ROOT_HOVER : UiTextures.TREE_ROOT);
+                UiDraw.treeRootTexture(g, tex, x, y, w, h, 0xFFFFFFFF);
+            } else if (selectAnim.value() > 0.01) {
+                UiDraw.rect(g, x, y, w, h,
+                        Anim.lerpColor(0x00000000, th.select, selectAnim.f()));
+            } else if (hover.value() > 0.001) {
+                UiDraw.rect(g, x, y, w, h,
+                        Anim.lerpColor(0x00000000, th.panelLight, hover.f() * 0.6f));
+            }
+            final int base = x + depth * 7 + 3;
+            int textX = base;
+            if (children) {
+                final int cx = base + 4;
+                final int cy = y + h / 2;
+                final float angle = expanded ? 0.0f : -90.0f;
+                final var pose = g.pose();
+                pose.pushPose();
+                pose.translate((float) cx, (float) cy, 0.0f);
+                pose.mulPose(com.mojang.math.Axis.ZP.rotationDegrees(angle));
+                UiDraw.image(g, UiTextures.CHEVRON_SMALL, -3, -2, 7, 4, 7, 4, 0xFFFFFFFF);
+                pose.popPose();
+                textX = base + 9;
+            }
+            final float scale = ctx.theme.fontScale;
+            final int color = depth == 0 ? th.textOnIvory : th.text;
+            final String raw = text.getString();
+            final String shown = UiDraw.ellipsize(ctx.font, raw,
+                    Math.max(1, x + w - textX - 4), scale);
+            final int ty = y + (h - Math.max(1, Math.round(ctx.theme.baseLine * scale))) / 2;
+            UiDraw.text(g, ctx.font, shown, textX, ty, color, scale, false);
+        }
+    }
+
+    private static void treeLeaf(final Container body, final Component label, final int depth,
+                                 final Runnable action) {
+        body.add(new TreeRow(label, depth, false, false, false, action, null));
+    }
+
+    private static void treeLeaf(final Container body, final String labelKey, final int depth,
+                                 final Runnable action) {
+        treeLeaf(body, Component.translatable(labelKey), depth, action);
     }
 
     private PartUi() {
@@ -324,28 +440,23 @@ public final class PartUi {
             final int refs = PartClientState.referenceCount(id);
             final boolean selected = id.equals(selectedDefinition);
             final boolean expanded = expandedDefinitions.contains(id);
-            final Button row = new Button(Component.literal(
-                    (expanded ? "▼ " : "▶ ") + definition.name()
-                            + Component.translatable("part.library.count", refs).getString()),
-                    () -> {
-                        if (selected && expanded) {
-                            expandedDefinitions.remove(id);
-                        } else {
-                            if (!selected) {
-                                selectDefinition(id);
-                            }
-                            expandedDefinitions.add(id);
-                        }
-                        ModelUi.forceRefreshLeft();
-                    });
-            row.prefW = Widget.FILL;
-            row.toggled = selected && expanded;
-            row.secondaryAction = () -> PartContextMenu.openDefinition(id,
+            final Component label = Component.literal(definition.name())
+                    .append(Component.translatable("part.library.count", refs));
+            body.add(new TreeRow(label, 0, true, expanded, selected, () -> {
+                if (selected && expanded) {
+                    expandedDefinitions.remove(id);
+                } else {
+                    if (!selected) {
+                        selectDefinition(id);
+                    }
+                    expandedDefinitions.add(id);
+                }
+                ModelUi.forceRefreshLeft();
+            }, () -> PartContextMenu.openDefinition(id,
                     com.ovo.sablestopnow.client.gui.lib.Ui.mouseX(),
-                    com.ovo.sablestopnow.client.gui.lib.Ui.mouseY());
-            body.add(row);
+                    com.ovo.sablestopnow.client.gui.lib.Ui.mouseY())));
             if (expanded) {
-                buildSelected(body, definition, level, 10);
+                buildSelected(body, definition, level, 1);
             }
         }
     }
@@ -370,9 +481,9 @@ public final class PartUi {
             final UUID defId = definition.id();
             final boolean selected = defId.equals(selectedDefinition);
             final boolean expanded = expandedDefinitions.contains(defId);
-            final Button row = new Button(Component.literal(
-                    (expanded ? "▼ " : "▶ ") + definition.name()
-                            + " [" + definition.favorites().size() + "]"), () -> {
+            final Component defLabel = Component.literal(definition.name()
+                    + " [" + definition.favorites().size() + "]");
+            body.add(new TreeRow(defLabel, 0, true, expanded, selected, () -> {
                 if (selected && expanded) {
                     expandedDefinitions.remove(defId);
                 } else {
@@ -382,16 +493,13 @@ public final class PartUi {
                     expandedDefinitions.add(defId);
                 }
                 ModelUi.forceRefreshLeft();
-            });
-            row.prefW = Widget.FILL;
-            row.toggled = selected && expanded;
-            body.add(row);
+            }, null));
             if (!expanded) {
                 continue;
             }
             if (definition.favorites().isEmpty()) {
                 body.add(node(new Label(Component.translatable("part.tree.no_favorites"))
-                        .color(0xFF8FA0D8), 10));
+                        .color(0xFF8FA0D8), 18));
             }
             if (selectedFavoriteFor == null || !selectedFavoriteFor.equals(defId)) {
                 selectedFavoriteFor = defId;
@@ -402,9 +510,10 @@ public final class PartUi {
                 final UUID favId = favorite.id();
                 final boolean favSelected = favId.equals(selectedFavorite);
                 final boolean favExpanded = expandedFavorites.contains(favId);
-                final Button favRow = new Button(Component.literal(
-                        (favExpanded ? "▼ " : "▶ ") + favorite.name()
-                                + " [" + favorite.featureIds().size() + "]"), () -> {
+                final Component favLabel = Component.literal(
+                        favorite.name() + " [" + favorite.featureIds().size() + "]");
+                body.add(new TreeRow(favLabel, 1, true, favExpanded,
+                        favSelected && favExpanded, () -> {
                     if (favSelected && favExpanded) {
                         expandedFavorites.remove(favId);
                     } else {
@@ -414,24 +523,20 @@ public final class PartUi {
                     }
                     favoriteRenameFor = null;
                     ModelUi.forceRefreshLeft();
-                });
-                favRow.prefW = Widget.FILL;
-                favRow.toggled = favSelected && favExpanded;
-                favRow.secondaryAction = () -> PartContextMenu.openFavorite(defId, favId,
+                }, () -> PartContextMenu.openFavorite(defId, favId,
                         com.ovo.sablestopnow.client.gui.lib.Ui.mouseX(),
-                        com.ovo.sablestopnow.client.gui.lib.Ui.mouseY());
-                body.add(node(favRow, 10));
+                        com.ovo.sablestopnow.client.gui.lib.Ui.mouseY())));
                 if (favExpanded) {
-                    buildFavoriteActions(body, definition, favorite, level, 20);
+                    buildFavoriteActions(body, definition, favorite, level, 2);
                 }
             }
-            body.add(new Separator());
-            final TextField newName = node(new TextField(favoriteDraftName), 10);
+            body.add(node(new Separator(), 14));
+            final TextField newName = node(new TextField(favoriteDraftName), 18);
             newName.maxLength(64);
             newName.placeholder("part.favorites.name_placeholder");
             newName.changed(v -> favoriteDraftName = v);
             body.add(newName);
-            final Button create = node(new Button(Component.translatable("part.favorites.create"), () -> {
+            treeLeaf(body, "part.favorites.create", 1, () -> {
                 final UUID favId = UUID.randomUUID();
                 final String name = favoriteDraftName == null ? "" : favoriteDraftName.trim();
                 PartNetworking.sendInstanceAction("favorite_create", defId, favId,
@@ -443,9 +548,7 @@ public final class PartUi {
                 favoriteRenameFor = null;
                 favoriteDraftName = "";
                 ModelUi.forceRefreshLeft();
-            }), 10);
-            create.width(Widget.FILL);
-            body.add(create);
+            });
         }
     }
 
@@ -490,56 +593,55 @@ public final class PartUi {
     }
 
     private static void buildSelected(final Container body, final PartDefinition definition,
-                                      final Level level, final int indent) {
+                                      final Level level, final int depth) {
         final UUID id = definition.id();
         final UUID activeInstance = ClientPartEditContext.activeInstance();
         final PartInstance activeObj = activeInstance == null ? null
                 : (level == null ? null : PartClientState.instance(level.dimension().location(), activeInstance));
         final boolean isActive = activeObj != null && activeObj.partId().equals(id);
-        body.add(node(new Label(Component.translatable("part.library.selected", definition.name()))
-                .color(0xFFCFD8FF), indent));
+        final int px = depth * 7 + 10;
         if (renameDraftFor == null || !renameDraftFor.equals(id)) {
             renameDraftFor = id;
             renameDraft = definition.name();
         }
-        final TextField rename = node(new TextField(renameDraft), indent);
+        final TextField rename = node(new TextField(renameDraft), px);
         rename.maxLength(64);
         rename.placeholder("part.library.rename_placeholder");
         rename.changed(value -> renameDraft = value);
         body.add(rename);
-        body.add(node(new Button(Component.translatable("part.library.rename"), () -> {
+        treeLeaf(body, "part.library.rename", depth, () -> {
             final String value = renameDraft == null ? "" : renameDraft.trim();
             if (!value.isEmpty()) {
                 PartNetworking.sendAction("rename", id, PartNetworking.ZERO, value, null);
                 setStatus("part.library.renamed", false);
             }
             ModelUi.forceRefreshLeft();
-        }), indent).width(Widget.FILL));
-        body.add(node(new Button(Component.translatable("part.library.copy"), () -> {
+        });
+        treeLeaf(body, "part.library.copy", depth, () -> {
             PartNetworking.sendAction("copy", id, UUID.randomUUID(), "", null);
             setStatus("part.library.copied", false);
             ModelUi.forceRefreshLeft();
-        }), indent).width(Widget.FILL));
-        body.add(node(new Button(Component.translatable("part.library.enter_space"), () -> {
+        });
+        treeLeaf(body, "part.library.enter_space", depth, () -> {
             ClientPartEditContext.enterPartSpace(id);
-        }), indent).width(Widget.FILL));
+        });
         if (isActive) {
-            body.add(node(new Button(Component.translatable("part.library.edit_in_world"), () -> {
+            treeLeaf(body, "part.library.edit_in_world", depth, () -> {
                 ClientPartEditContext.enterWorldInPlace(id, activeObj.id(), activeObj.bodyId());
-            }), indent).width(Widget.FILL));
+            });
         }
         // 快捷放置：与右键“创建实例”共用放置预览（§5.6 / §10.1 #18）。
-        body.add(node(new Button(Component.translatable("part.library.create_instance"), () -> {
+        treeLeaf(body, "part.library.create_instance", depth, () -> {
             // 按钮语义是“在选中结构上放置”；有选中结构时限制目标，没有时允许任意结构表面。
             PartPlacement.start(id, ModelMode.selectedModel());
             setStatus("part.placement.started", false);
             ModelUi.forceRefreshLeft();
-        }), indent).width(Widget.FILL));
+        });
 
         final int refs = PartClientState.referenceCount(id);
         if (refs > 0) {
             body.add(node(new Label(Component.translatable("part.library.referenced", refs))
-                    .color(0xFFFFCC55), indent));
+                    .color(0xFFFFCC55), px));
             int shown = 0;
             for (final PartClientState.InstanceRef ref : PartClientState.instanceRefsOfPart(id)) {
                 if (shown++ >= 6) {
@@ -548,53 +650,54 @@ public final class PartUi {
                 body.add(node(new Label(Component.literal("· " + ref.instance().name()
                         + " @ " + shortId(ref.instance().bodyId())
                         + " [" + ref.dimension().toString() + "]"))
-                        .color(0xFFB9C0EE), indent));
+                        .color(0xFFB9C0EE), px));
             }
-            body.add(node(new Button(Component.translatable("part.library.delete"), () -> {
+            treeLeaf(body, "part.library.delete", depth, () -> {
                 setStatus("part.library.delete_blocked", true);
                 ModelUi.forceRefreshLeft();
-            }), indent).width(Widget.FILL));
+            });
         } else {
-            body.add(node(new Button(Component.translatable("part.library.delete"), () -> {
+            treeLeaf(body, "part.library.delete", depth, () -> {
                 PartNetworking.sendAction("delete", id, PartNetworking.ZERO, "", null);
                 setStatus("part.library.delete_requested", false);
                 ModelUi.forceRefreshLeft();
-            }), indent).width(Widget.FILL));
+            });
         }
     }
 
     /** 收藏夹节点展开后的操作与特征勾选（定义级、只含特征；§5.9）。 */
     private static void buildFavoriteActions(final Container body, final PartDefinition definition,
                                              final PartFavorite favorite, final Level level,
-                                             final int indent) {
+                                             final int depth) {
         final UUID defId = definition.id();
+        final int px = depth * 7 + 10;
         if (favoriteRenameFor == null || !favoriteRenameFor.equals(favorite.id())) {
             favoriteRenameFor = favorite.id();
             favoriteRenameDraft = favorite.name();
         }
-        final TextField rename = node(new TextField(favoriteRenameDraft), indent);
+        final TextField rename = node(new TextField(favoriteRenameDraft), px);
         rename.maxLength(64);
         rename.placeholder("part.favorites.name_placeholder");
         rename.changed(v -> favoriteRenameDraft = v);
         body.add(rename);
-        body.add(node(new Button(Component.translatable("part.favorites.rename"), () -> {
+        treeLeaf(body, "part.favorites.rename", depth, () -> {
             final String value = favoriteRenameDraft == null ? "" : favoriteRenameDraft.trim();
             if (!value.isEmpty()) {
                 PartNetworking.sendInstanceAction("favorite_rename", defId, favorite.id(),
                         value, new CompoundTag());
             }
             ModelUi.forceRefreshLeft();
-        }), indent).width(Widget.FILL));
-        body.add(node(new Button(Component.translatable("part.favorites.delete"), () -> {
+        });
+        treeLeaf(body, "part.favorites.delete", depth, () -> {
             PartNetworking.sendInstanceAction("favorite_delete", defId, favorite.id(), "",
                     new CompoundTag());
             selectedFavorite = null;
             favoriteRenameFor = null;
             expandedFavorites.remove(favorite.id());
             ModelUi.forceRefreshLeft();
-        }), indent).width(Widget.FILL));
+        });
         body.add(node(new Label(Component.translatable("part.favorites.features_hint"))
-                .color(0xFF8FA0D8).overflow(Label.Overflow.WRAP), indent));
+                .color(0xFF8FA0D8).overflow(Label.Overflow.WRAP), px));
         final List<Solid> solids = new ArrayList<>(SolidClientState.ofPart(defId));
         solids.sort(Comparator.comparingInt(Solid::index));
         for (final Solid solid : solids) {
@@ -602,7 +705,7 @@ public final class PartUi {
                 final PartFavorite live = liveFavorite(defId, favorite.id());
                 return live != null && live.featureIds().contains(solid.id());
             }, on -> toggleFavoriteFeature(defId, favorite.id(), solid.id(), on),
-                    () -> Component.literal(FeatureNames.of(solid, true))), indent);
+                    () -> Component.literal(FeatureNames.of(solid, true))), px);
             body.add(cb);
         }
     }

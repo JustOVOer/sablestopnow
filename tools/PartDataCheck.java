@@ -1458,6 +1458,76 @@ public final class PartDataCheck {
         near(res.transforms().get(locked.id()).x(), 0.0, 1e-6,
                 "fully locked part stays fixed");
 
+        // R7-3：只剩最后一个自由度（直线拖动）且旋转被两个机身面锁住时，新配合与已固定
+        // 元素相连、且两平面法线反向（相向面）：默认 flip 不可解，反向 flip 应能沿剩余
+        // 自由度收敛（服务端/预览会自动尝试反向对齐并保存实际 flip）。
+        final MateEndpoint bodyPlaneX2 = bodyEndpoint(body,
+                MateGeom.plane(new Vector3d(), new Vector3d(1, 0, 0), 1.0));
+        final MateEndpoint bodyPlaneY2 = bodyEndpoint(body,
+                MateGeom.plane(new Vector3d(0, 5, 0), new Vector3d(0, 1, 0), 1.0));
+        final PartInstance oneDof = mateInstance(UUID.randomUUID(), body, part,
+                InstanceTransform.IDENTITY, true);
+        final MateEndpoint oneDofX = MateEndpoint.ofPart(new PartGeomRef(oneDof.id(), part, fA,
+                MateGeom.plane(new Vector3d(), new Vector3d(1, 0, 0), 1.0), "", true));
+        final MateEndpoint oneDofZ = MateEndpoint.ofPart(new PartGeomRef(oneDof.id(), part, fA,
+                MateGeom.plane(new Vector3d(), new Vector3d(0, 0, 1), 1.0), "", true));
+        final MateEndpoint oneDofDown = MateEndpoint.ofPart(new PartGeomRef(oneDof.id(), part, fB,
+                MateGeom.plane(new Vector3d(), new Vector3d(0, -1, 0), 1.0), "", true));
+        final AssemblyMate lockRotX = AssemblyMate.create(UUID.randomUUID(), body,
+                AssemblyMateKind.COINCIDENT, bodyPlaneX2, oneDofX, 0.0, false);
+        final AssemblyMate lockRotZ = AssemblyMate.create(UUID.randomUUID(), body,
+                AssemblyMateKind.COINCIDENT, bodyPlaneZ, oneDofZ, 0.0, false);
+        final AssemblyMate antiParallelBody = AssemblyMate.create(UUID.randomUUID(), body,
+                AssemblyMateKind.DISTANCE, oneDofDown, bodyPlaneY2, 2.0, false);
+        res = AssemblyMateSolver.solveBody(body, List.of(oneDof),
+                List.of(lockRotX, lockRotZ, antiParallelBody.withFlip(true)));
+        check(res.converged(), "1-DOF locked-rotation anti-parallel body distance converges");
+        near(res.transforms().get(oneDof.id()).y(), 3.0, 1e-4,
+                "1-DOF part slides along its free line to satisfy anti-parallel distance");
+        near(AssemblyMateSolver.residual(antiParallelBody.withFlip(true),
+                java.util.Map.of(oneDof.id(), oneDof), res.transforms()), 0.0, 1e-5,
+                "anti-parallel distance residual ~0 with flipped alignment");
+
+        // 同样的“另一个元素已固定”是另一个零件实例（3 个机身面完全锁死）。
+        final PartInstance fixedPart = mateInstance(UUID.randomUUID(), body, part,
+                InstanceTransform.translation(0, 10, 0), true);
+        final MateEndpoint fixedX = MateEndpoint.ofPart(new PartGeomRef(fixedPart.id(), part, fA,
+                MateGeom.plane(new Vector3d(), new Vector3d(1, 0, 0), 1.0), "", true));
+        final MateEndpoint fixedZ = MateEndpoint.ofPart(new PartGeomRef(fixedPart.id(), part, fA,
+                MateGeom.plane(new Vector3d(), new Vector3d(0, 0, 1), 1.0), "", true));
+        final MateEndpoint fixedUp = MateEndpoint.ofPart(new PartGeomRef(fixedPart.id(), part, fB,
+                MateGeom.plane(new Vector3d(), new Vector3d(0, 1, 0), 1.0), "", true));
+        final MateEndpoint bodyPlaneY10 = bodyEndpoint(body,
+                MateGeom.plane(new Vector3d(0, 10, 0), new Vector3d(0, 1, 0), 1.0));
+        final AssemblyMate lockFixedX = AssemblyMate.create(UUID.randomUUID(), body,
+                AssemblyMateKind.COINCIDENT, bodyPlaneX2, fixedX, 0.0, false);
+        final AssemblyMate lockFixedZ = AssemblyMate.create(UUID.randomUUID(), body,
+                AssemblyMateKind.COINCIDENT, bodyPlaneZ, fixedZ, 0.0, false);
+        final AssemblyMate lockFixedY = AssemblyMate.create(UUID.randomUUID(), body,
+                AssemblyMateKind.COINCIDENT, bodyPlaneY10, fixedUp, 0.0, false);
+        final PartInstance oneDof2 = mateInstance(UUID.randomUUID(), body, part,
+                InstanceTransform.IDENTITY, true);
+        final MateEndpoint oneDof2X = MateEndpoint.ofPart(new PartGeomRef(oneDof2.id(), part, fA,
+                MateGeom.plane(new Vector3d(), new Vector3d(1, 0, 0), 1.0), "", true));
+        final MateEndpoint oneDof2Z = MateEndpoint.ofPart(new PartGeomRef(oneDof2.id(), part, fA,
+                MateGeom.plane(new Vector3d(), new Vector3d(0, 0, 1), 1.0), "", true));
+        final MateEndpoint oneDof2Down = MateEndpoint.ofPart(new PartGeomRef(oneDof2.id(), part, fB,
+                MateGeom.plane(new Vector3d(), new Vector3d(0, -1, 0), 1.0), "", true));
+        final AssemblyMate lock2X = AssemblyMate.create(UUID.randomUUID(), body,
+                AssemblyMateKind.COINCIDENT, bodyPlaneX2, oneDof2X, 0.0, false);
+        final AssemblyMate lock2Z = AssemblyMate.create(UUID.randomUUID(), body,
+                AssemblyMateKind.COINCIDENT, bodyPlaneZ, oneDof2Z, 0.0, false);
+        final AssemblyMate antiParallelPart = AssemblyMate.create(UUID.randomUUID(), body,
+                AssemblyMateKind.COINCIDENT, oneDof2Down, fixedUp, 0.0, false);
+        res = AssemblyMateSolver.solveBody(body, List.of(fixedPart, oneDof2),
+                List.of(lockFixedX, lockFixedZ, lockFixedY, lock2X, lock2Z,
+                        antiParallelPart.withFlip(true)));
+        check(res.converged(), "1-DOF part anti-parallel coincident to fixed part converges");
+        near(res.transforms().get(oneDof2.id()).y(), 10.0, 1e-4,
+                "1-DOF part slides to fixed part plane along its free line");
+        near(res.transforms().get(fixedPart.id()).y(), 10.0, 1e-6,
+                "fully fixed mate target part stays fixed");
+
         // 定义编辑后的引用严格重匹配：同 featureId+几何才有效。
         final List<Vector3d> ring = circlePoints(new Vector3d(), new Vector3d(0, 0, 1), 1.0, 24);
         final List<double[]> ringSegs = new java.util.ArrayList<>();

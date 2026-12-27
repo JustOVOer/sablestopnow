@@ -1452,22 +1452,37 @@ public final class SketchClient {
         if (com.ovo.sablestopnow.client.part.ClientPartEditContext.isPartSpace()) {
             return fallback;
         }
+        // R7-5：世界内编辑零件上的草图时，草图法线在**定义局部系**，必须先经
+        // 零件实例变换（旋转/镜像）再经物理结构位姿，才能得到世界的正视方向。
+        // 以前这里只用了 sub.renderPose()（只有结构位姿）⇒ 实例被旋转过的零件
+        // 会从侧面/斜面对着草图。
         UUID renderBody = body;
-        var sub = com.ovo.sablestopnow.client.model.BoxPick.sub(mc.level, renderBody);
-        if (sub == null) {
-            renderBody = renderBodyForPart(body);
-            if (renderBody != null && !renderBody.equals(body)) {
-                sub = com.ovo.sablestopnow.client.model.BoxPick.sub(mc.level, renderBody);
+        boolean isSublevel = com.ovo.sablestopnow.client.model.BoxPick.sub(mc.level, renderBody) != null;
+        if (!isSublevel) {
+            final UUID resolved = renderBodyForPart(body);
+            if (resolved != null) {
+                renderBody = resolved;
             }
         }
-        if (sub == null || sub.renderPose() == null) {
+        Pose3dc pose = poseForRenderBody(renderBody);
+        if (pose == null && !renderBody.equals(body)) {
+            pose = poseForRenderBody(body);
+        }
+        if (pose == null) {
+            final var sub = com.ovo.sablestopnow.client.model.BoxPick.sub(mc.level, renderBody);
+            if (sub != null) {
+                pose = sub.renderPose();
+            }
+        }
+        if (pose == null) {
             return fallback;
         }
-        final Pose3dc pose = sub.renderPose();
         final org.joml.Vector3d o0 = pose.transformPosition(new org.joml.Vector3d(0, 0, 0),
                 new org.joml.Vector3d());
-        return pose.transformPosition(new org.joml.Vector3d(local), new org.joml.Vector3d())
-                .sub(o0).normalize();
+        final org.joml.Vector3d d = pose.transformPosition(
+                        new org.joml.Vector3d(local), new org.joml.Vector3d())
+                .sub(o0);
+        return d.lengthSquared() < 1.0e-12 ? fallback : d.normalize();
     }
 
     public static void alignCameraTo(final org.joml.Vector3dc normal) {

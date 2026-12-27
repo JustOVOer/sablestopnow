@@ -98,26 +98,45 @@ public final class AssemblyMateService {
                 incoming.kind(), checked.mate().a(), checked.mate().b(), value, incoming.flip(),
                 incoming.enabled(), true, normalizeName(incoming.name()));
         data.put(normalized);
-        final SolveApply solved = solveAndApply(level, normalized.bodyId());
-        SablestopNow.LOGGER.info("[mate] apply id={} body={} kind={} value={} converged={} changed={} iters={}",
-                normalized.id().toString().substring(0, 8), normalized.bodyId(),
-                normalized.kind(), normalized.value(), solved.solve().converged(),
-                solved.changed(), solved.solve().iterations());
-        if (!solved.solve().converged()) {
-            // 冲突 / 过约束：不保存这次尝试（否则冲突配合会留在右树并让后续所有拖动/求解都失败）。
-            if (existing != null) {
-                data.put(existing);
+        SolveApply solved = solveAndApply(level, normalized.bodyId());
+        AssemblyMate effective = normalized;
+        if (!solved.solve().converged()
+                && (normalized.kind() == AssemblyMateKind.COINCIDENT
+                        || normalized.kind() == AssemblyMateKind.DISTANCE
+                        || normalized.kind() == AssemblyMateKind.ANGLE)) {
+            // R7-3：另一侧已经固定（旋转锁死）时，相向两面的法线是反向的，默认 flip 会要求
+            // 零件旋转 180° 而失败。默认方向失败时自动尝试反向对齐（CAD 里同款自动对齐），
+            // 收敛则把实际 flip 保存下来，后续拖动/求解不再冲突。
+            final AssemblyMate autoAligned = normalized.withFlip(!normalized.flip());
+            data.put(autoAligned);
+            final SolveApply retry = solveAndApply(level, normalized.bodyId());
+            if (retry.solve().converged()) {
+                effective = autoAligned;
+                solved = retry;
+                SablestopNow.LOGGER.info(
+                        "[mate] apply auto-aligned flip id={} body={} kind={} flip={}",
+                        autoAligned.id().toString().substring(0, 8), autoAligned.bodyId(),
+                        autoAligned.kind(), autoAligned.flip());
             } else {
-                data.remove(normalized.id());
+                // 冲突 / 过约束：不保存这次尝试（否则冲突配合会留在右树并让后续所有拖动/求解都失败）。
+                if (existing != null) {
+                    data.put(existing);
+                } else {
+                    data.remove(normalized.id());
+                }
+                AssemblyMateNetworking.broadcast(level);
+                SablestopNow.LOGGER.warn("[mate] apply rolled back id={} body={} kind={} a={} b={} conflicts={}",
+                        normalized.id().toString().substring(0, 8), normalized.bodyId(),
+                        normalized.kind(), endpointDesc(normalized.a()), endpointDesc(normalized.b()),
+                        conflictDetail(solved.solve()));
+                feedback(player, "part.mate.conflict", true, conflictDetail(solved.solve()));
+                return;
             }
-            AssemblyMateNetworking.broadcast(level);
-            SablestopNow.LOGGER.warn("[mate] apply rolled back id={} body={} kind={} a={} b={} conflicts={}",
-                    normalized.id().toString().substring(0, 8), normalized.bodyId(),
-                    normalized.kind(), endpointDesc(normalized.a()), endpointDesc(normalized.b()),
-                    conflictDetail(solved.solve()));
-            feedback(player, "part.mate.conflict", true, conflictDetail(solved.solve()));
-            return;
         }
+        SablestopNow.LOGGER.info("[mate] apply id={} body={} kind={} value={} flip={} converged={} changed={} iters={}",
+                effective.id().toString().substring(0, 8), effective.bodyId(),
+                effective.kind(), effective.value(), effective.flip(), solved.solve().converged(),
+                solved.changed(), solved.solve().iterations());
         AssemblyMateNetworking.broadcast(level);
         if (solved.changed()) {
             PartNetworking.broadcastInstances(level);

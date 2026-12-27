@@ -396,12 +396,10 @@ public final class SketchHud {
             if (!(sd.shape() instanceof final com.ovo.sablestopnow.sketch.Solid.Shape.Plane plane)) {
                 continue;
             }
-            final dev.ryanhcode.sable.sublevel.ClientSubLevel sub =
-                    com.ovo.sablestopnow.client.model.BoxPick.sub(mc.level, sd.body());
-            if (sub == null || sub.renderPose() == null) {
+            final dev.ryanhcode.sable.companion.math.Pose3dc pose = sketchPose(sd.body());
+            if (pose == null) {
                 continue;
             }
-            final var pose = sub.renderPose();
             final java.util.List<org.joml.Vector3d> cs = plane.corners(1.0);
             double sx = Double.MAX_VALUE;
             double sy = Double.MAX_VALUE;
@@ -568,17 +566,11 @@ public final class SketchHud {
         if (working == null) {
             return;
         }
-        // 找到这张草图所属的子结构（拿它的渲染位姿把平面坐标变成世界坐标）
-        dev.ryanhcode.sable.sublevel.ClientSubLevel sub = null;
-        if (dev.ryanhcode.sable.api.sublevel.SubLevelContainer.getContainer(mc.level)
-                instanceof final dev.ryanhcode.sable.api.sublevel.ClientSubLevelContainer c) {
-            for (final dev.ryanhcode.sable.sublevel.ClientSubLevel s : c.getAllSubLevels()) {
-                if (s.getUniqueId().equals(working.body())) {
-                    sub = s;
-                }
-            }
-        }
-        if (sub == null) {
+        // 找到这张草图所属零件实例的渲染位姿（含实例变换；零件空间为恒等位姿）。
+        // 以前按 working.body()（零件定义 id）找物理结构，世界内编辑/零件空间都找不到
+        // 子结构 ⇒ 尺寸数字整层不画（用户反馈 R7-1）。
+        final dev.ryanhcode.sable.companion.math.Pose3dc sketchPose = sketchPose(working.body());
+        if (sketchPose == null) {
             return;
         }
         final org.joml.Vector3d tmp = new org.joml.Vector3d();
@@ -608,7 +600,7 @@ public final class SketchHud {
             final double[] luv = labelUv(d); // ★ 画与命中共用这个位置 ✓（拖过就用拖到的 ✓）
             final org.joml.Vector3d local =
                     working.plane().toLocal(luv[0], luv[1]);
-            final org.joml.Vector3d world = sub.renderPose().transformPosition(local, tmp);
+            final org.joml.Vector3d world = sketchPose.transformPosition(local, tmp);
             final double[] screen = com.ovo.sablestopnow.client.model.ModelCamera
                     .projectToScreen(new net.minecraft.world.phys.Vec3(world.x, world.y, world.z), mc);
             if (screen == null || screen.length < 2) { // ★ 只要 2 个分量 ✓（projectToScreen 返回 {x,y} ✗ 无深度 ✓；
@@ -651,8 +643,8 @@ public final class SketchHud {
             final double[] ends = com.ovo.sablestopnow.sketch.SketchMeasure
                     .endpointsOf(working, d);
             if (ends != null) {
-                final double[] sa = project(working, sub, ends[0], ends[1], mc, tmp);
-                final double[] sb = project(working, sub, ends[2], ends[3], mc, tmp);
+                final double[] sa = project(working, sketchPose, ends[0], ends[1], mc, tmp);
+                final double[] sb = project(working, sketchPose, ends[2], ends[3], mc, tmp);
                 if (sa != null && sb != null) {
                     // 尺寸线 = 参考点连线**平移到标签所在的那一侧** ✓（于是标签正好落在线中 ✓）
                     // ★ 与参考图 1/2 一致 ✓：尺寸线与文字要**偏在实体外侧** ✓
@@ -696,7 +688,7 @@ public final class SketchHud {
                               : (dimVert ? dimOff : offX * dimOff));
                       final double mdV = (ends[1] + ends[3]) * 0.5 + (dimHoriz ? dimOff
                               : (dimVert ? 0.0 : offY * dimOff));
-                      final double[] mdScreen = project(working, sub, mdU, mdV, mc, tmp);
+                      final double[] mdScreen = project(working, sketchPose, mdU, mdV, mc, tmp);
                       final double baseX = mdScreen != null ? mdScreen[0] : mx + offX * 18.0;
                       final double baseY = mdScreen != null ? mdScreen[1] : my + offY * 18.0;
                     if (!LABEL_OVERRIDE.containsKey(d.constraintIndex())) {
@@ -865,16 +857,7 @@ public final class SketchHud {
         //   为什么不动系统指针 ✗：GLFW 指针由 Minecraft 每帧接管 ✓ 强改会闪烁甚至消失 ✗
         // ★ 需求 (4) ✓：预览也**沿用已放置尺寸的画法** ✓（界线 + 尺寸线 + V 形箭头 ✓ 不是只有文字 ✗）
         //   实现 ✓：与别的覆盖层同一套路 —— 找子结构 ✓ 用 endpointsOfVars 推参考点 ✓ 画半透明尺寸 ✓
-        dev.ryanhcode.sable.sublevel.ClientSubLevel psub = null;
-        if (mc.level != null
-                && dev.ryanhcode.sable.api.sublevel.SubLevelContainer.getContainer(mc.level)
-                instanceof final dev.ryanhcode.sable.api.sublevel.ClientSubLevelContainer pc) {
-            for (final dev.ryanhcode.sable.sublevel.ClientSubLevel s : pc.getAllSubLevels()) {
-                if (s.getUniqueId().equals(working.body())) {
-                    psub = s;
-                }
-            }
-        }
+        final dev.ryanhcode.sable.companion.math.Pose3dc psub = sketchPose(working.body());
         // ★ 用户实测："角度尺寸的预览和最终在草图上的显示不一致，预览还是线段尺寸的样式" ✗
         //   ⇒ 角度预览也走**同一套**角度画法（弧线 + 切向箭头 + 两线自身作界线 ✓）
         //   标签位置就用指针 ⇒ 弧半径随指针变化 ⇒ **松手落下的就是看到的** ✓
@@ -1077,15 +1060,7 @@ public final class SketchHud {
         if (work == null) {
             return;
         }
-        dev.ryanhcode.sable.sublevel.ClientSubLevel sub = null;
-        if (dev.ryanhcode.sable.api.sublevel.SubLevelContainer.getContainer(mc.level)
-                instanceof final dev.ryanhcode.sable.api.sublevel.ClientSubLevelContainer c) {
-            for (final dev.ryanhcode.sable.sublevel.ClientSubLevel s : c.getAllSubLevels()) {
-                if (s.getUniqueId().equals(work.body())) {
-                    sub = s;
-                }
-            }
-        }
+        final dev.ryanhcode.sable.companion.math.Pose3dc sub = sketchPose(work.body());
         if (sub == null) {
             return;
         }
@@ -1303,15 +1278,7 @@ public final class SketchHud {
         if (work == null) {
             return;
         }
-        dev.ryanhcode.sable.sublevel.ClientSubLevel sub = null;
-        if (dev.ryanhcode.sable.api.sublevel.SubLevelContainer.getContainer(mc.level)
-                instanceof final dev.ryanhcode.sable.api.sublevel.ClientSubLevelContainer c) {
-            for (final dev.ryanhcode.sable.sublevel.ClientSubLevel s : c.getAllSubLevels()) {
-                if (s.getUniqueId().equals(work.body())) {
-                    sub = s;
-                }
-            }
-        }
+        final dev.ryanhcode.sable.companion.math.Pose3dc sub = sketchPose(work.body());
         if (sub == null) {
             return;
         }
@@ -1339,7 +1306,7 @@ public final class SketchHud {
     /** 从原点画一支带箭头的轴 ✓（屏幕空间 ✓）。 */
     private static void arrow(final net.minecraft.client.gui.GuiGraphics g,
                               final com.ovo.sablestopnow.sketch.Sketch work,
-                              final dev.ryanhcode.sable.sublevel.ClientSubLevel sub,
+                              final dev.ryanhcode.sable.companion.math.Pose3dc sub,
                               final Minecraft mc, final org.joml.Vector3d tmp,
                               final double[] o, final double du, final double dv, final int argb) {
         final double[] tip = projectUv(work, sub, mc, tmp, du, dv);
@@ -1416,11 +1383,14 @@ public final class SketchHud {
     /** 平面 uv → 屏幕 ✓（角度尺寸画法自用 ✓ 与主循环同一条投影链 ✓）。 */
     @Nullable
     private static double[] projectUv(final com.ovo.sablestopnow.sketch.Sketch work,
-                                      final dev.ryanhcode.sable.sublevel.ClientSubLevel sub,
+                                      final dev.ryanhcode.sable.companion.math.Pose3dc sub,
                                       final Minecraft mc, final org.joml.Vector3d tmp,
                                       final double u, final double v) {
+        if (sub == null) {
+            return null;
+        }
         final org.joml.Vector3d local = work.plane().toLocal(u, v);
-        final org.joml.Vector3d world = sub.renderPose().transformPosition(local, tmp);
+        final org.joml.Vector3d world = sub.transformPosition(local, tmp);
         final double[] s = com.ovo.sablestopnow.client.model.ModelCamera.projectToScreen(
                 new net.minecraft.world.phys.Vec3(world.x, world.y, world.z), mc);
         return s == null || s.length < 2 ? null : s;
@@ -1437,7 +1407,7 @@ public final class SketchHud {
      */
     private static void drawAngularDimension(final net.minecraft.client.gui.GuiGraphics g,
                                              final com.ovo.sablestopnow.sketch.Sketch work,
-                                             final dev.ryanhcode.sable.sublevel.ClientSubLevel sub,
+                                             final dev.ryanhcode.sable.companion.math.Pose3dc sub,
                                              final Minecraft mc, final org.joml.Vector3d tmp,
                                              final int[] v, final double[] labelScreen,
                                              final int argb, final int textArgb, final double value,
@@ -1553,15 +1523,7 @@ public final class SketchHud {
         if (working == null) {
             return;
         }
-        dev.ryanhcode.sable.sublevel.ClientSubLevel sub = null;
-        if (dev.ryanhcode.sable.api.sublevel.SubLevelContainer.getContainer(mc.level)
-                instanceof final dev.ryanhcode.sable.api.sublevel.ClientSubLevelContainer c) {
-            for (final dev.ryanhcode.sable.sublevel.ClientSubLevel s : c.getAllSubLevels()) {
-                if (s.getUniqueId().equals(working.body())) {
-                    sub = s;
-                }
-            }
-        }
+        final dev.ryanhcode.sable.companion.math.Pose3dc sub = sketchPose(working.body());
         if (sub == null) {
             return;
         }
@@ -1604,15 +1566,7 @@ public final class SketchHud {
         if (list.isEmpty()) {
             return;
         }
-        dev.ryanhcode.sable.sublevel.ClientSubLevel sub = null;
-        if (dev.ryanhcode.sable.api.sublevel.SubLevelContainer.getContainer(mc.level)
-                instanceof final dev.ryanhcode.sable.api.sublevel.ClientSubLevelContainer c) {
-            for (final dev.ryanhcode.sable.sublevel.ClientSubLevel s : c.getAllSubLevels()) {
-                if (s.getUniqueId().equals(work.body())) {
-                    sub = s;
-                }
-            }
-        }
+        final dev.ryanhcode.sable.companion.math.Pose3dc sub = sketchPose(work.body());
         if (sub == null) {
             return;
         }
@@ -1649,7 +1603,7 @@ public final class SketchHud {
     /** 把平面上的两点投影后连成**虚线** ✓（投影失败就不画 ✓）。 */
     private static void drawDashBetween(final net.minecraft.client.gui.GuiGraphics g,
                                         final com.ovo.sablestopnow.sketch.Sketch sketch,
-                                        final dev.ryanhcode.sable.sublevel.ClientSubLevel sub,
+                                        final dev.ryanhcode.sable.companion.math.Pose3dc sub,
                                         final Minecraft mc, final org.joml.Vector3d tmp,
                                         final double u0, final double v0, final double u1,
                                         final double v1, final int argb) {
@@ -1695,13 +1649,61 @@ public final class SketchHud {
                 Component.translatable(kp.kind().labelKey()));
     }
 
+    /**
+     * 草图 owner 的渲染位姿（含零件实例变换；零件空间为恒等位姿）。
+     *
+     * <p>草图 owner 现在是**零件定义 id**；世界内编辑该零件时几何在定义局部系、实例变换
+     * 把它放到结构里的位置与朝向。以前 HUD 用 owner 找 ClientSubLevel 并在零件空间/世界
+     * 内编辑时找不到 ⇒ 尺寸数字/约束图标/原点轴/吸附虚线整层缺失（用户反馈 R7-1）；
+     * 且世界内编辑时草图正视法线也漏了实例旋转（R7-5）。
+     */
+    @Nullable
+    private static dev.ryanhcode.sable.companion.math.Pose3dc sketchPose(final java.util.UUID owner) {
+        if (owner == null) {
+            return null;
+        }
+        final Minecraft mc = Minecraft.getInstance();
+        if (mc == null) {
+            return null;
+        }
+        if (com.ovo.sablestopnow.client.part.ClientPartEditContext.isPartSpace()) {
+            return com.ovo.sablestopnow.client.SketchClient.poseForRenderBody(null);
+        }
+        final java.util.UUID renderBody =
+                com.ovo.sablestopnow.client.SketchClient.renderBodyForPart(owner);
+        final dev.ryanhcode.sable.companion.math.Pose3dc pose =
+                com.ovo.sablestopnow.client.SketchClient.poseForRenderBody(
+                        renderBody == null ? owner : renderBody);
+        if (pose != null) {
+            return pose;
+        }
+        if (mc.level != null) {
+            final dev.ryanhcode.sable.sublevel.ClientSubLevel direct =
+                    com.ovo.sablestopnow.client.model.BoxPick.sub(mc.level, owner);
+            if (direct != null && direct.renderPose() != null) {
+                return direct.renderPose();
+            }
+            if (renderBody != null) {
+                final dev.ryanhcode.sable.sublevel.ClientSubLevel viaBody =
+                        com.ovo.sablestopnow.client.model.BoxPick.sub(mc.level, renderBody);
+                if (viaBody != null && viaBody.renderPose() != null) {
+                    return viaBody.renderPose();
+                }
+            }
+        }
+        return null;
+    }
+
     /** 平面 uv → 屏幕（相机背后返回 null ✓ 不画）。与上面循环里用的是同一条链路 ✓。 */
     private static double[] project(final com.ovo.sablestopnow.sketch.Sketch sketch,
-                                    final dev.ryanhcode.sable.sublevel.ClientSubLevel sub,
+                                    final dev.ryanhcode.sable.companion.math.Pose3dc sub,
                                     final double u, final double v, final Minecraft mc,
                                     final org.joml.Vector3d tmp) {
+        if (sub == null) {
+            return null;
+        }
         final org.joml.Vector3d local = sketch.plane().toLocal(u, v);
-        final org.joml.Vector3d world = sub.renderPose().transformPosition(local, tmp);
+        final org.joml.Vector3d world = sub.transformPosition(local, tmp);
         final double[] screen = com.ovo.sablestopnow.client.model.ModelCamera
                 .projectToScreen(new net.minecraft.world.phys.Vec3(world.x, world.y, world.z), mc);
         if (screen == null || screen.length < 2) { // ★ 只要 2 个分量 ✓（projectToScreen 返回 {x,y} ✗ 无深度 ✓；

@@ -32,6 +32,23 @@ public final class GeometryOutputAdapter {
      * 以保留逐角法线；坐标/索引约定不变。
      */
     public static SolidMesh.Mesh toMesh(@Nullable final TessellatedMesh mesh) {
+        return toMeshInternal(mesh, null);
+    }
+
+    /**
+     * S4 UV 版本：按后端拓扑面语义生成 SIDE 面使用的方块单位 UV（平面/圆柱/三平面兜底），
+     * 封盖面的 UV 仍由渲染侧按 planeNormal 投影处理。没有面 id 时退回全 0。
+     */
+    public static SolidMesh.Mesh toMesh(@Nullable final TessellatedMesh mesh,
+                                        @Nullable final TopologyInfo topology,
+                                        @Nullable final Vector3d planeOrigin,
+                                        @Nullable final Vector3d planeNormal) {
+        return toMeshInternal(mesh, GeometryUvPolicy.cornerUvs(
+                mesh, topology, planeOrigin, planeNormal));
+    }
+
+    private static SolidMesh.Mesh toMeshInternal(@Nullable final TessellatedMesh mesh,
+                                                 @Nullable final double[] uvs) {
         if (mesh == null) {
             return new SolidMesh.Mesh(List.of(), new int[0]);
         }
@@ -78,8 +95,13 @@ public final class GeometryOutputAdapter {
                 if (n.lengthSquared() > 1.0e-24) {
                     n.normalize();
                 }
-                out.add(new SolidMesh.Vertex(pos, n, 0.0, 0.0));
-                outIndices[t * 3 + k] = t * 3 + k;
+                final int corner = t * 3 + k;
+                final double u = uvs != null && corner * 2 + 1 < uvs.length
+                        ? uvs[corner * 2] : 0.0;
+                final double v = uvs != null && corner * 2 + 1 < uvs.length
+                        ? uvs[corner * 2 + 1] : 0.0;
+                out.add(new SolidMesh.Vertex(pos, n, u, v));
+                outIndices[corner] = corner;
             }
         }
         return new SolidMesh.Mesh(List.copyOf(out), outIndices);

@@ -418,13 +418,15 @@ public final class SmlibGeometryBackend implements ModelGeometryBackend, AutoClo
             }
             final Vector3d planeNormal = materialSketch.plane() == null
                     ? null : materialSketch.plane().normal();
+            final Vector3d planeOrigin = materialSketch.plane() == null
+                    ? null : materialSketch.plane().origin();
             final List<Solid.Placed> out = new ArrayList<>();
             for (final TransformSpec transform : transforms) {
                 final BodyHandle copy = kernel.transform(base, transform);
                 owned.add(copy);
                 final Solid view = new Solid(feature.id(), feature.body(), material.sketchId(),
                         feature.index(), material.shape(), material.appearance());
-                final Solid.Placed placed = bakePlaced(view, copy, planeNormal);
+                final Solid.Placed placed = bakePlaced(view, copy, planeOrigin, planeNormal);
                 if (placed == null) {
                     return null;
                 }
@@ -504,7 +506,7 @@ public final class SmlibGeometryBackend implements ModelGeometryBackend, AutoClo
             }
             final Solid view = new Solid(cloneSolid.id(), cloneSolid.body(), material.sketchId(),
                     cloneSolid.index(), material.shape(), material.appearance());
-            return bakePlaced(view, handle, planeNormal);
+            return bakePlaced(view, handle, null, planeNormal);
         } finally {
             for (final BodyHandle handle : owned) {
                 try {
@@ -545,13 +547,15 @@ public final class SmlibGeometryBackend implements ModelGeometryBackend, AutoClo
 
     @Nullable
     private Solid.Placed bakePlaced(final Solid view, final BodyHandle handle,
+                                    @Nullable final Vector3d planeOrigin,
                                     @Nullable final Vector3d planeNormal) {
         final BakeResult baked = kernel.bake(handle,
                 new BakeSpec(TessellationSpec.render(), true, true, null));
         if (!baked.ok() || baked.mesh() == null || baked.topology() == null) {
             return null;
         }
-        final SolidMesh.Mesh mesh = GeometryOutputAdapter.toMesh(baked.mesh());
+        final SolidMesh.Mesh mesh = GeometryOutputAdapter.toMesh(
+                baked.mesh(), baked.topology(), planeOrigin, planeNormal);
         if (mesh.isEmpty()) {
             return null;
         }
@@ -756,26 +760,11 @@ public final class SmlibGeometryBackend implements ModelGeometryBackend, AutoClo
                 handle = next;
             }
 
-            final BakeResult baked = kernel.bake(handle,
-                    new BakeSpec(TessellationSpec.render(), true, true, null));
-            if (!baked.ok() || baked.mesh() == null || baked.topology() == null) {
-                return null;
-            }
-            final SolidMesh.Mesh mesh = GeometryOutputAdapter.toMesh(baked.mesh());
-            if (mesh.isEmpty()) {
-                return null;
-            }
-            // S4: 让 Features.of/ofNow 直接消费后端精确拓扑，而不是从渲染网格重建。
-            GeometryTopologyCache.register(mesh, GeometryOutputAdapter.toGraph(
-                    material.id(), baked.topology(), baked.mesh()));
-            final List<Vector3d[]> edges = edgesOf(baked.topology());
-            final List<double[]> boxes = boxesOf(mesh);
-            if (boxes.isEmpty()) {
-                return null;
-            }
             final Vector3d planeNormal = materialSketch.plane() == null
                     ? null : materialSketch.plane().normal();
-            return new Solid.Placed(material, boxes, edges, mesh, planeNormal);
+            final Vector3d planeOrigin = materialSketch.plane() == null
+                    ? null : materialSketch.plane().origin();
+            return bakePlaced(material, handle, planeOrigin, planeNormal);
         } finally {
             for (final BodyHandle handle : owned) {
                 try {

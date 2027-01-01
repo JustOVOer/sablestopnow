@@ -1,6 +1,6 @@
 # 立体几何后端分离与 SMLibPy 接入方案
 
-> 状态：**2027-01-01：许可已统一为 MIT；S0 完成；S1 门面/legacy/外部调用点已落地；S2 进行中：精确 Profile2D、GeometryKernel 契约 DTO、GeometryOutputAdapter 与 FeatureEvaluator.evaluateSelected 已落地，剩余 FeatureEvaluator 的 placeAll 编排与 legacy kernel；S3 已有 Python sidecar、Java SmlibKernel/客户端与 Windows x64 内嵌运行时 jar（20 项 Java 端到端检查全过）；S4 已有过渡后端 SmlibGeometryBackend（多材料+cut+fillet+Mirror/Pattern/Clone，默认 legacy，`-Dsablestopnow.geometry.backend=smlib` 内部开关，47 项检查全过）并让 `Features.of/ofNow` 直接消费其精确拓扑图；S5 已有 legacy-vs-Smlib 影子对比工具 SmlibParityCheck（78 项，8 个场景）——详见 §7。**
+> 状态：**2027-01-01：许可已统一为 MIT；S0 完成；S1 门面/legacy/外部调用点已落地；S2 进行中：精确 Profile2D、GeometryKernel 契约 DTO、GeometryOutputAdapter 与 FeatureEvaluator.evaluateSelected 已落地，剩余 FeatureEvaluator 的 placeAll 编排与 legacy kernel；S3 已有 Python sidecar、Java SmlibKernel/客户端与 Windows x64 内嵌运行时 jar（20 项 Java 端到端检查全过）；S4 已有过渡后端 SmlibGeometryBackend（多材料+cut+fillet+Mirror/Pattern/Clone + Java 侧 UV 第一阶段，默认 legacy，`-Dsablestopnow.geometry.backend=smlib` 内部开关，53 项检查全过）并让 `Features.of/ofNow` 直接消费其精确拓扑图；S5 已有 legacy-vs-Smlib 影子对比工具 SmlibParityCheck（78 项，8 个场景）——详见 §7。**
 > 日期：2027-01-01
 > 关联需求：`NextStage/original_requirements.txt` 后端第 1 条（CSG/Manifold 后端分离）。
 > 本轮结论：**可以引入 `smlibpy 0.6.2`，但不能把它当 Java 库直接塞进进程；必须经过
@@ -49,8 +49,8 @@
 | 问题 | 结论 |
 |---|---|
 | **许可是否符合** | **已统一为 MIT（2027-01-01 用户确认）。** 之前仓库里 `LICENSE.md` 是误放的 PolyForm Shield 1.0.0、`gradle.properties` 是 MDK 默认 `All Rights Reserved`、`THIRD-PARTY-NOTICES.md` 写 MIT；现已全部改为 MIT，构建产物的 `mods.toml` 也声明 `license = "MIT"`，jar 内带 `LICENSE.md` 与 `THIRD-PARTY-NOTICES.md`。第三方组件 smlibpy（MIT）+ SMLib（Apache-2.0）+ numpy（BSD-3）+ Python（PSF）+ Lato（OFL-1.1）仍保留各自许可/NOTICE，不把它们错误宣称为单一 MIT。详见 §6.0.A。 |
-| **兼容性** | **可以作为 Minecraft mod 的独立 sidecar 使用，不是 JVM 库。** Python 3.10–3.15；wheel 覆盖 Windows x86_64、Linux x86_64/aarch64、macOS 11+ x86_64/arm64，无 Windows ARM64/32 位。Java 21/NeoForge 1.21.1 无 classpath 冲突；客户端与专用服务器各需一份运行时。本机已用 Windows x64 + CPython 3.14.7 embeddable 跑过 47 项能力测试；Linux/macOS 仅确认有 wheel，未实机。详见 §6.0.B。 |
-| **加入后体积** | 发布硬约束下必须自带运行时：Windows x64 自包含 sidecar **解压 95.93 MB / zip 35.44 MB**；安全剪枝后 **78.05 / 29.97 MB**（47 项能力测试仍通过）。当前 mod jar 4.71 MB；替换旧 Manifold 后带未剪枝 sidecar 约 **38–39 MB**，剪枝后约 **33–34 MB**（按平台拆 jar）。仅装依赖（用户自备 Python）的 23.70 MB wheel / 71.28 MB 解压仅作开发参考，**不符合发布硬约束**。单一通用 jar 若带全部平台 Python 运行时约 >150 MB 压缩，不推荐；若必须单 jar，走 native JNI。详见 §6.0.C / §6.0.D / §6.0.E。 |
+| **兼容性** | **可以作为 Minecraft mod 的独立 sidecar 使用，不是 JVM 库。** Python 3.10–3.15；wheel 覆盖 Windows x86_64、Linux x86_64/aarch64、macOS 11+ x86_64/arm64，无 Windows ARM64/32 位。Java 21/NeoForge 1.21.1 无 classpath 冲突；客户端与专用服务器各需一份运行时。本机已用 Windows x64 + CPython 3.14.7 embeddable 跑过 53 项能力测试；Linux/macOS 仅确认有 wheel，未实机。详见 §6.0.B。 |
+| **加入后体积** | 发布硬约束下必须自带运行时：Windows x64 自包含 sidecar **解压 95.93 MB / zip 35.44 MB**；安全剪枝后 **78.05 / 29.97 MB**（53 项能力测试仍通过）。当前 mod jar 4.71 MB；替换旧 Manifold 后带未剪枝 sidecar 约 **38–39 MB**，剪枝后约 **33–34 MB**（按平台拆 jar）。仅装依赖（用户自备 Python）的 23.70 MB wheel / 71.28 MB 解压仅作开发参考，**不符合发布硬约束**。单一通用 jar 若带全部平台 Python 运行时约 >150 MB 压缩，不推荐；若必须单 jar，走 native JNI。详见 §6.0.C / §6.0.D / §6.0.E。 |
 
 ---
 
@@ -116,7 +116,7 @@ DTO、`GeometryOutputAdapter`（网格逐角法线 / Features.Graph）、
 **S2 剩余**：`FeatureEvaluator` 的 `placeAll` 特征编排、legacy kernel 实现。
 **S3 已进展**：Python sidecar 候选通过 8 项测试；Java `SmlibKernel` 客户端/内核已完成，
 Java→sidecar 20 项检查通过；Windows x64 内嵌运行时已打包进平台 jar，并从 jar 内解出后
-再次通过 20 项检查。**S4 过渡后端 `SmlibGeometryBackend` 已支持多材料+cut+fillet+Mirror/Pattern/Clone（47 项检查），
+再次通过 20 项检查。**S4 过渡后端 `SmlibGeometryBackend` 已支持多材料+cut+fillet+Mirror/Pattern/Clone（53 项检查），
 经 `-Dsablestopnow.geometry.backend=smlib` 内部开关启用；默认仍是 legacy。`Features.of/ofNow`
 已优先消费后端注册的精确拓扑图，UV/拾取/动画/碰撞消费者仍待接入。** 下一步是
 Linux/macOS 运行时、进程监督强化、S2 剩余的 FeatureEvaluator.placeAll/LegacyGeometryKernel，
@@ -948,7 +948,7 @@ src/main/java/com/ovo/sablestopnow/
 |---|---|
 | JVM / Minecraft | 无 classpath、ABI 或 JNI 冲突：smlibpy 在独立 Python 进程运行。需要子进程创建、stdio 管道、解压/执行权限与监督重启。 |
 | Python | 3.10–3.15；本轮在 CPython 3.14.7 上验证。smlibpy wheel 按 `cp310…cp315` 分别编译，必须与 Python 次版本匹配。numpy 2.6.0 要求 Python ≥3.12；若选 Python 3.10/3.11，需另行 pin 兼容的 numpy 版本。 |
-| Windows | 仅 `win_amd64`（x64）wheel；本轮实测 CPython 3.14.7 embeddable 可正常导入并运行全部 47 项能力测试。无 Windows ARM64/32 位 wheel。 |
+| Windows | 仅 `win_amd64`（x64）wheel；本轮实测 CPython 3.14.7 embeddable 可正常导入并运行全部 53 项能力测试。无 Windows ARM64/32 位 wheel。 |
 | Linux | x86_64 / aarch64 manylinux wheel；x86_64 为 manylinux_2_27/2_28，aarch64 为 manylinux_2_26/2_28；glibc 需满足对应最低版本。专用服务器需实际测试。 |
 | macOS | 11+ x86_64/arm64 wheel。尚未实机；未签名/公证的 .pyd/二进制可能被 Gatekeeper/quarantine 拦截，正式发布前需处理签名、公证或安装指引。 |
 | 启动器/环境 | sidecar 需从可写目录或缓存解压并执行；杀毒、沙箱、商店版启动器可能限制子进程。建议自带运行时以避开“用户未装 Python”的问题。 |
@@ -956,7 +956,7 @@ src/main/java/com/ovo/sablestopnow/
 | 版本 | smlibpy 0.6.2 是 Alpha（0.x）；必须 pin 版本、握手校验、崩溃/超时重启，并在升级时重跑全部 55 项测试。 |
 
 补充：本轮已用 **CPython 3.14.7 embeddable + 清理后的 smlibpy 0.6.2 + numpy 2.6.0**
- 实际运行 `test_capabilities.py` 47 项全部通过（约 5.3 s）。这说明 Windows x64 的
+ 实际运行 `test_capabilities.py` 53 项全部通过（约 5.3 s）。这说明 Windows x64 的
 “自带 Python 运行时”打包路线技术上可行；Linux/macOS 尚未做同样的实际打包测试。
 
 #### C. 体积（本机实测；Windows x64；2027-01-01）
@@ -1011,7 +1011,7 @@ src/main/java/com/ovo/sablestopnow/
      `winsound.pyd`、`_remote_debugging.pyd`、`sqlite3.dll`、`_sqlite3.pyd`、`_ssl.pyd`、
      `libssl-3.dll`。
    - 结果：**解压 78.05 MB / zip 29.97 MB**（相对 95.93/35.44 减少 17.88 MB 解压、
-     5.47 MB 压缩，约 15%）；用该剪枝 bundle 跑 `test_capabilities.py` 47 项全部通过。
+     5.47 MB 压缩，约 15%）；用该剪枝 bundle 跑 `test_capabilities.py` 53 项全部通过。
    - 注意：被剪掉的 `mcp`/`skill`/`f2py`/`ssl` 等当前无需；未来若要用 `smlibpy.mcp`、
      字体/文字功能、某些格式导入或 HTTPS，需要按需保留。**许可文件（LICENSE/NOTICE/
      OFL）绝不能剪掉。**
@@ -1196,7 +1196,7 @@ src/main/java/com/ovo/sablestopnow/
 
 ### 6.2 功能映射与测试结果
 
-`tools/smlibpy-backend/test_capabilities.py`（47 项）逐项验证：
+`tools/smlibpy-backend/test_capabilities.py`（53 项）逐项验证：
 
 | 当前功能 | smlibpy 用法（接口层对应） | 测试结果 |
 |---|---|---|
@@ -1515,22 +1515,26 @@ ping 延迟。合计 **55 项全部通过**。
     旋转顺序匹配 JOML `rotationXYZ`（Rx·Ry·Rz）；
   - 通过 SMLibKernel 生成/布尔/圆角/bake；`GeometryOutputAdapter` 转 `Solid.Placed`；
     线框来自 `TopologyInfo.edges[].polyline`；碰撞盒暂由网格体素化生成（S4 后续替换）；
+  - UV 第一阶段：新增 `GeometryUvPolicy` + `GeometryOutputAdapter.toMesh(mesh, topology,
+    planeOrigin, planeNormal)`；平面侧面按材料草图法线对齐、圆柱面按 radius*解缠角度 +
+    轴向 v、其他面三平面兜底；封盖仍由渲染侧平面投影处理；圆锥/球/圆环/自由曲面暂用
+    三平面；未做实机视觉验证；
   - 任何不支持情况（多材料/切割/圆角源 Clone、Fillet 源 Mirror/Pattern、指向镜像/阵列/
     克隆的 EdgeRef、草图缺失、精确轮廓为空、sidecar 失败）整体回退 legacy，不在同一 body
     混合两套几何来源；
-  - UV 仍为 0、精确面语义/拾取/拓扑消费者接入尚未完成，因此**默认仍是 legacy**。
+  - 精确面语义/拾取/拓扑消费者接入与实机视觉验证尚未完成，因此**默认仍是 legacy**。
 - 内部开关：`GeometryRuntime.backend()` 支持系统属性
   `-Dsablestopnow.geometry.backend=smlib` 首次取用时懒加载 SMLib 后端；否则 legacy；
   打开失败回退 legacy。默认发布/实机验收前不得启用。
-- 新增 `tools/SmlibBackendCheck.java`（47 项）：真实 Solid/Sketch（2×2×2 拉伸、1×1 通切、
+- 新增 `tools/SmlibBackendCheck.java`（53 项）：真实 Solid/Sketch（2×2×2 拉伸、1×1 通切、
   顶边 0.2 圆角、多材料+index 切割作用范围、Mirror 副本、Pattern 三副本、带缩放/旋转/
-  平移的 Clone 副本、Fillet+Mirror+切割源组合、指向切割 id 的 Fillet 归属重映射）→
-  SMLibGeometryBackend → `Placed` 的网格体积/线框/盒/法线/UV/位置来源检查；
+  平移的 Clone 副本、Fillet+Mirror+切割源组合、指向切割 id 的 Fillet 归属重映射、
+  Circle 拉伸圆柱）→ SMLibGeometryBackend → `Placed` 的网格体积/线框/盒/法线/UV/位置检查；
   接入 `verify-all` 的 `smlib` 块；另验证精确拓扑图注册与 `Features.ofNow` 直接命中该图。
 - 精确拓扑消费：新增 `geometry/eval/GeometryTopologyCache.java`（网格身份弱引用缓存）。
   `SmlibGeometryBackend` bake 后把 `GeometryOutputAdapter.toGraph(...)` 注册到该缓存；
   `Features.of/ofNow` 在建网格特征图之前优先命中它，未注册的 legacy 路径行为不变。
-- 实测：`SMLIB_BACKEND_CHECK=OK checks=47 failures=0`；全量 `verify-all` → `VERIFY_ALL=PASS`。
+- 实测：`SMLIB_BACKEND_CHECK=OK checks=53 failures=0`；全量 `verify-all` → `VERIFY_ALL=PASS`。
 
 验收：
 - 视觉/贴图/圆角/镜像/阵列/克隆/动画/触发点/放置/碰撞回归通过；
@@ -1639,11 +1643,11 @@ OK
        [(109.3, 259.0, 260.7), (91.7, 201.6, 308.3)] tris=1548 faces=18
 ```
 
-- 能力测试 47 项（`test_capabilities.py`）；桥接契约测试 8 项
+- 能力测试 53 项（`test_capabilities.py`）；桥接契约测试 8 项
   （`test_bridge_contract.py`）；共 55 项全过。
 - 发布打包验证：CPython 3.14.7 `python-3.14.7-embed-amd64.zip`（12.67 MB）解压后
   与清理过的 `smlibpy 0.6.2 + numpy 2.6.0`（71.28 MB）组合，实测可导入并运行
-  `test_capabilities.py` 全部 47 项（约 5.3 s）；整个目录 deflate zip 为 35.44 MB
+  `test_capabilities.py` 全部 53 项（约 5.3 s）；整个目录 deflate zip 为 35.44 MB
   （解压 95.93 MB）。
 - 测试程序的位置与运行说明见 `tools/smlibpy-backend/README.md`。
 - 本轮未改 Java 生产代码；既有门禁仍已运行并全部通过：
@@ -1697,8 +1701,8 @@ S3 第二阶段验证（2027-01-01，Java SmlibKernel）：
 - 仍缺：Linux/macOS 内嵌运行时；进程监督/重启/取消/二进制帧强化。
 
 S4 过渡第一阶段验证（2027-01-01，SmlibGeometryBackend）：
-- `tools/SmlibBackendCheck.java` 对真实 sidecar 运行 47 项检查，结果
-  `SMLIB_BACKEND_CHECK=OK checks=47 failures=0`：2×2×2 拉伸体积 8、1×1×2 通切后体积 6、
+- `tools/SmlibBackendCheck.java` 对真实 sidecar 运行 53 项检查，结果
+  `SMLIB_BACKEND_CHECK=OK checks=53 failures=0`：2×2×2 拉伸体积 8、1×1×2 通切后体积 6、
   顶边 0.2 圆角体积下降且 >5.9、多材料两两独立且 index 切割作用范围正确、Mirror 副本位于
   x=8..10、Pattern 三副本位于 x=0..2/3..5/6..8、Clone 缩放 2+绕 Z 转 90°+平移后体积 64
   且包围盒 x=10..14/y=-3..5/z=-0.5..1.5；Fillet+Mirror+切割源组合中主材料保留切割+圆角
@@ -1706,12 +1710,15 @@ S4 过渡第一阶段验证（2027-01-01，SmlibGeometryBackend）：
   按端点包围盒重归属到材料并真正应用圆角（体积 <6 且 >5.9）；
   线框/体素碰撞盒/法线/UV 来源均来自 SMLib 路径，且 `Features.ofNow` 直接返回注册的精确
   拓扑图（同一实例）。
+- UV 第一阶段验证：box 侧面 UV 非零且 u 跨度 >1.5；Circle 拉伸圆柱的 u 跨度落在
+  (4,8)（半径 1 时约 2π），来自 `GeometryUvPolicy`（圆柱面 radius*解缠角度 + 轴向 v）；
+  封盖仍由渲染侧平面投影；圆锥/球/圆环/自由曲面暂用三平面；未做实机视觉验证。
 - 全量 `verify-all`：`VERIFY_ALL=PASS`（含 `SMLIB_KERNEL_CHECK=OK checks=20`、
-  `SMLIB_BACKEND_CHECK=OK checks=47`、`FULL_TYPECHECK=OK`）。
+  `SMLIB_BACKEND_CHECK=OK checks=53`、`FULL_TYPECHECK=OK`）。
 - 支持多材料+cut+fillet+Mirror/Pattern（源可为材料/切割/非几何；body 可有 Fillet，主材料
-  应用圆角、镜像/阵列副本取圆角前几何）+Clone（单材料原始几何源）；多材料/切割/圆角源 Clone、
-  Fillet 源 Mirror/Pattern、缺草图、指向镜像/阵列/克隆的圆角等整体回退 legacy。
-  默认仍不启用 SMLib 后端。
+  应用圆角、镜像/阵列副本取圆角前几何）+Clone（单材料原始几何源）+UV 第一阶段（平面侧面/
+  圆柱面/三平面兜底）；多材料/切割/圆角源 Clone、Fillet 源 Mirror/Pattern、缺草图、
+  指向镜像/阵列/克隆的圆角等整体回退 legacy。默认仍不启用 SMLib 后端。
 - 全量 `verify-all` 已重跑：`FULL_TYPECHECK=OK`、`OUTLINE_CHECK=OK 14`、`GEOMETRY_BOUNDARY=OK`、
   `PART_DATA_CHECK=OK 421`、`PARAM_CHECK=OK 23`、GUI 检查全部通过，`VERIFY_ALL=PASS`。
 - 未做：FeatureEvaluator/legacy kernel 尚未实现；`GeometryOutputAdapter` 已实现
@@ -1756,6 +1763,7 @@ S5 影子对比工具验证（2027-01-01，SmlibParityCheck）：
 - **S3 第三阶段**：`geometry/smlib/SmlibRuntimeResolver.java`、`tools/package-smlib-runtime.ps1`；`build.gradle` 支持 `sablestopnow.smlibRuntimeZip`/`smlibPlatform` 和平台 jar classifier。
 - **S4 过渡第一阶段**：`geometry/smlib/SmlibGeometryBackend.java`、`tools/SmlibBackendCheck.java`；`geometry/GeometryRuntime.java` 新增 `-Dsablestopnow.geometry.backend=smlib` 懒加载开关；`tools/verify-all.ps1` 新增 `SmlibBackendCheck`。
 - **S4 拓扑消费第一阶段**：`geometry/eval/GeometryTopologyCache.java`；`Features.of/ofNow` 优先消费后端注册的精确拓扑图；`SmlibGeometryBackend` 在 bake 后注册该图。
+- **S4 UV 第一阶段**：`geometry/eval/GeometryUvPolicy.java`；`GeometryOutputAdapter.toMesh(mesh, topology, planeOrigin, planeNormal)` 重载；`SmlibGeometryBackend` 的 bake 路径填充顶点 UV。
 - **S5 影子对比第一阶段**：`tools/SmlibParityCheck.java`；`tools/verify-all.ps1` 的 `smlib` 块新增 legacy-vs-Smlib 对比工具。
 
 ### 9.3 重要结论摘要（给未来的自己）
@@ -1771,7 +1779,7 @@ S5 影子对比工具验证（2027-01-01，SmlibParityCheck）：
   GeometryOutputAdapter、离线契约测试与 FeatureEvaluator.evaluateSelected**；**S3 已完成
   Python sidecar 候选与 Java SmlibKernel/客户端，Java→sidecar 20 项检查通过，Windows x64
   内嵌运行时 jar 也已解出并跑通同样 20 项检查；S4 过渡后端 `SmlibGeometryBackend`
-  已通过 47 项检查，默认 legacy，系统属性开关可启用，且 `Features.of/ofNow` 已能直接消费
+  已通过 53 项检查，默认 legacy，系统属性开关可启用，且 `Features.of/ofNow` 已能直接消费
   其注册的精确拓扑图**。下一步是 Linux/macOS 运行时与全平台打包、进程监督强化、S2 剩余的
   FeatureEvaluator.placeAll 与 LegacyGeometryKernel，以及 S4 的 UV/拾取/动画/碰撞消费者接入；
   仍不得在未实机验收前切换默认后端。

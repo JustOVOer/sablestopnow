@@ -460,6 +460,7 @@ if (-not (Test-Path $solverSrc) -or -not (Test-Path $harnessSrc)) {
             ($geomDir + '\legacy\LegacyGeometryBackend.java'),
             ($geomDir + '\eval\FeatureEvaluator.java'),
             ($geomDir + '\eval\GeometryTopologyCache.java'),
+            ($geomDir + '\eval\GeometryUvPolicy.java'),
             ($geomDir + '\eval\GeometryOutputAdapter.java'),
             ($geomDir + '\legacy\Csg.java'),
             ($geomDir + '\legacy\CsgMesh.java'),

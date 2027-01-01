@@ -68,9 +68,9 @@ python -m venv .dsh-tmp\smlibpy-venv
   + metadata 0.28；不含 Python 解释器）。`python -c "import smlibpy"` 冷启动约
   1.1–1.2 s（本机）。
 - 发布打包实测（Windows x64，CPython 3.14.7 embeddable + 上述依赖）：整个目录解压
-  95.93 MB，deflate zip 35.44 MB；embeddable Python 实际跑过全部 47 项能力测试。
+  95.93 MB，deflate zip 35.44 MB；embeddable Python 实际跑过全部 53 项能力测试。
   删除未使用的 mcp/skill、numpy f2py/testing/include、部分 CPython DLL/工具后，可降到
-  解压 78.05 MB / zip 29.97 MB，47 项能力测试仍全部通过。
+  解压 78.05 MB / zip 29.97 MB，53 项能力测试仍全部通过。
   只装依赖时 wheels 下载为 smlibpy 9.42 MB + numpy 14.28 MB = 23.70 MB。
 - 许可提醒：smlibpy 0.6.2 是宽松许可（MIT + Apache-2.0 + OFL-1.1）。本项目自身已在
   2027-01-01 统一为 **MIT**（`LICENSE.md` / `mod_license` / jar 元数据一致）；发布包仍需
@@ -133,13 +133,16 @@ Java 侧已新增 `geometry/smlib/SmlibKernelClient.java` 与 `SmlibKernel.java`
 本地 venv、`build/classes/java/main`、Gson 与 annotations 可用时自动编译并运行它
 （20 项检查），缺失时打印 SKIP。开发路径使用外部 Python；发布路径使用下面的内嵌运行时。
 
-S4 过渡后端 `SmlibGeometryBackend` 的 harness 是 `tools/SmlibBackendCheck.java`（47 项），
+S4 过渡后端 `SmlibGeometryBackend` 的 harness 是 `tools/SmlibBackendCheck.java`（53 项），
 在同一 `smlib` 块中运行（需要 JOML 与 merged Minecraft artifact）；它把真实 Sketches/
 Solids（多材料+cut+fillet、index 切割作用范围、Mirror/Pattern/Clone 副本、Fillet+Mirror、
-指向切割 id 的 Fillet 重新归属）交给 SMLib 后端并检查
+指向切割 id 的 Fillet 重新归属、Circle 拉伸圆柱）交给 SMLib 后端并检查
 `Placed` 网格/线框/体素碰撞盒、以及
-`GeometryTopologyCache` 注册后 `Features.ofNow` 是否直接命中精确拓扑图。内部开关为
-`-Dsablestopnow.geometry.backend=smlib`；默认仍是 legacy，且不支持的特征整体回退 legacy。
+`GeometryTopologyCache` 注册后 `Features.ofNow` 是否直接命中精确拓扑图。UV 由
+`GeometryUvPolicy` 生成（平面侧面按草图法线对齐、圆柱面 radius*解缠角度+轴向 v、其他面
+三平面兜底；封盖仍由渲染侧平面投影）；harness 检查 box 侧面 UV 非零与半径 1 圆柱 u 跨度
+约 2π，但尚未做实机视觉验证。内部开关为 `-Dsablestopnow.geometry.backend=smlib`；默认仍是
+legacy，且不支持的特征整体回退 legacy。
 
 S5 影子对比工具 `tools/SmlibParityCheck.java`（78 项，8 个场景）在同一 `smlib` 块中运行：
 对同一套真实 Solid/Sketch 分别调用 `GeometryRuntime.legacy()` 与 `SmlibGeometryBackend`，

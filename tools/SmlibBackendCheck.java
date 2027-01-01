@@ -78,13 +78,38 @@ public final class SmlibBackendCheck {
         return new double[] {minX, minY, minZ, maxX, maxY, maxZ};
     }
 
-    private static boolean zeroUv(final SolidMesh.Mesh mesh) {
+    private static boolean fromSmlibBackend(final SolidMesh.Mesh mesh) {
+        // SmlibGeometryBackend registers every baked mesh in the topology cache;
+        // legacy meshes never appear there.
+        return mesh != null && GeometryTopologyCache.get(mesh) != null;
+    }
+
+    private static boolean anyNonZeroUv(final SolidMesh.Mesh mesh) {
         for (final SolidMesh.Vertex vertex : mesh.vertices()) {
-            if (vertex.u() != 0.0 || vertex.v() != 0.0) {
-                return false;
+            if (Math.abs(vertex.u()) > 1.0e-12 || Math.abs(vertex.v()) > 1.0e-12) {
+                return true;
             }
         }
-        return true;
+        return false;
+    }
+
+    private static double uvSpan(final SolidMesh.Mesh mesh, final boolean u) {
+        double min = Double.MAX_VALUE;
+        double max = -Double.MAX_VALUE;
+        for (final SolidMesh.Vertex vertex : mesh.vertices()) {
+            final double value = u ? vertex.u() : vertex.v();
+            min = Math.min(min, value);
+            max = Math.max(max, value);
+        }
+        return max - min;
+    }
+
+    private static Sketch circleSketch(final UUID body, final String name,
+                                       final double cx, final double cy, final double radius) {
+        final SketchPlane plane = SketchPlane.base(SketchPlane.Base.FRONT, new Vector3d(0, 0, 0));
+        final Sketch sketch = new Sketch(UUID.randomUUID(), body, name, plane);
+        sketch.addCircle(cx, cy, radius);
+        return sketch;
     }
 
     public static void main(final String[] args) {
@@ -105,7 +130,9 @@ public final class SmlibBackendCheck {
             final Solid.Placed basePlaced = base.get(0);
             final SolidMesh.Mesh baseMesh = basePlaced.mesh();
             check(baseMesh != null && !baseMesh.isEmpty(), "Smlib mesh is non-empty");
-            check(zeroUv(baseMesh), "mesh came through GeometryOutputAdapter (UV zero)");
+            check(fromSmlibBackend(baseMesh), "mesh came through Smlib adapter/topology cache");
+            check(anyNonZeroUv(baseMesh), "Smlib UV policy produces non-zero UVs for box sides");
+            check(uvSpan(baseMesh, true) > 1.5, "box side UV span covers the face width");
             check(basePlaced.boxes() != null && !basePlaced.boxes().isEmpty(),
                     "collision boxes generated from mesh");
             check(basePlaced.edges() != null && !basePlaced.edges().isEmpty(),
@@ -128,7 +155,7 @@ public final class SmlibBackendCheck {
             check(cutResult.size() == 1, "extrusion + cut maps to one Placed");
             if (cutResult.size() == 1) {
                 final SolidMesh.Mesh cutMesh = cutResult.get(0).mesh();
-                check(zeroUv(cutMesh), "cut mesh came through Smlib backend");
+                check(fromSmlibBackend(cutMesh), "cut mesh came through Smlib backend");
                 check(near(meshVolume(cutMesh), 6.0, 0.02),
                         "cut removes 1x1x2 volume (expected 6)");
             }
@@ -143,7 +170,7 @@ public final class SmlibBackendCheck {
             check(filletResult.size() == 1, "extrusion + cut + fillet maps to one Placed");
             if (filletResult.size() == 1) {
                 final SolidMesh.Mesh filletMesh = filletResult.get(0).mesh();
-                check(zeroUv(filletMesh), "fillet mesh came through Smlib backend");
+                check(fromSmlibBackend(filletMesh), "fillet mesh came through Smlib backend");
                 final double volume = meshVolume(filletMesh);
                 check(volume < 6.0 && volume > 5.9,
                         "fillet reduces cut volume (got " + volume + ")");
@@ -172,7 +199,7 @@ public final class SmlibBackendCheck {
                 check(multi.get(0).solid().id().equals(solidA.id())
                                 && multi.get(1).solid().id().equals(solidB.id()),
                         "multi-material Placed order follows input material order");
-                check(zeroUv(multi.get(0).mesh()) && zeroUv(multi.get(1).mesh()),
+                check(fromSmlibBackend(multi.get(0).mesh()) && fromSmlibBackend(multi.get(1).mesh()),
                         "multi-material meshes came through Smlib backend");
                 check(near(meshVolume(multi.get(0).mesh()), 6.0, 0.02),
                         "cut above material A applies to A");
@@ -194,7 +221,7 @@ public final class SmlibBackendCheck {
                 check(mirrored.get(0).solid().id().equals(mirrorSource.id())
                                 && mirrored.get(1).solid().id().equals(mirror.id()),
                         "mirror output uses source view and mirror id");
-                check(zeroUv(mirrored.get(1).mesh()), "mirror mesh came through Smlib backend");
+                check(fromSmlibBackend(mirrored.get(1).mesh()), "mirror mesh came through Smlib backend");
                 check(near(meshVolume(mirrored.get(1).mesh()), 8.0, 1e-6),
                         "mirror copy keeps volume 8");
                 final double[] mb = meshBounds(mirrored.get(1).mesh());
@@ -218,7 +245,7 @@ public final class SmlibBackendCheck {
                                 && patterned.get(1).solid().id().equals(pattern.id())
                                 && patterned.get(2).solid().id().equals(pattern.id()),
                         "pattern copies use the pattern view id");
-                check(zeroUv(patterned.get(1).mesh()) && zeroUv(patterned.get(2).mesh()),
+                check(fromSmlibBackend(patterned.get(1).mesh()) && fromSmlibBackend(patterned.get(2).mesh()),
                         "pattern meshes came through Smlib backend");
                 final double[] pb1 = meshBounds(patterned.get(1).mesh());
                 final double[] pb2 = meshBounds(patterned.get(2).mesh());
@@ -243,7 +270,7 @@ public final class SmlibBackendCheck {
             if (cloned.size() == 2) {
                 check(cloned.get(1).solid().id().equals(clone.id()),
                         "clone uses the clone feature view id");
-                check(zeroUv(cloned.get(1).mesh()), "clone mesh came through Smlib backend");
+                check(fromSmlibBackend(cloned.get(1).mesh()), "clone mesh came through Smlib backend");
                 check(near(meshVolume(cloned.get(1).mesh()), 64.0, 1e-4),
                         "clone volume reflects scale 2 (expected 64)");
                 final double[] cb = meshBounds(cloned.get(1).mesh());
@@ -276,7 +303,7 @@ public final class SmlibBackendCheck {
             if (mixed.size() == 2) {
                 check(mixed.get(1).solid().id().equals(mixMirror.id()),
                         "mirror copy keeps mirror view id with main-body fillet present");
-                check(zeroUv(mixed.get(1).mesh()), "mirror copy mesh came through Smlib backend");
+                check(fromSmlibBackend(mixed.get(1).mesh()), "mirror copy mesh came through Smlib backend");
                 final double mainVol = meshVolume(mixed.get(0).mesh());
                 check(mainVol < 6.0 && mainVol > 5.9,
                         "main material keeps cut + fillet (got " + mainVol + ")");
@@ -308,10 +335,29 @@ public final class SmlibBackendCheck {
             if (remapped.size() == 1) {
                 check(remapped.get(0).solid().id().equals(remapMaterial.id()),
                         "remapped fillet keeps material view id");
-                check(zeroUv(remapped.get(0).mesh()), "remapped fillet mesh came through Smlib");
+                check(fromSmlibBackend(remapped.get(0).mesh()), "remapped fillet mesh came through Smlib");
                 final double vol = meshVolume(remapped.get(0).mesh());
                 check(vol < 6.0 && vol > 5.9,
                         "cut-owned fillet ref is applied to material top edge (got " + vol + ")");
+            }
+
+            // Cylindrical side UV: circle profile extruded into a cylinder. The
+            // cylindrical face should use radius * angle, giving a UV span around
+            // the circumference (about 2*pi for radius 1).
+            final UUID bodyCyl = UUID.randomUUID();
+            final Sketch cylSketch = circleSketch(bodyCyl, "cylinder", 0, 0, 1);
+            final Solid cylinder = Solid.create(bodyCyl, cylSketch.id(), 1,
+                    Extrude.Params.oneSided(2));
+            final List<Solid.Placed> cylResult = backend.placeAll(
+                    List.of(cylinder), List.of(cylSketch));
+            check(cylResult.size() == 1, "cylinder maps to one Placed");
+            if (cylResult.size() == 1) {
+                final SolidMesh.Mesh cylMesh = cylResult.get(0).mesh();
+                check(fromSmlibBackend(cylMesh), "cylinder mesh came through Smlib backend");
+                check(anyNonZeroUv(cylMesh), "cylinder side UV is non-zero");
+                final double span = uvSpan(cylMesh, true);
+                check(span > 4.0 && span < 8.0,
+                        "cylinder side u spans the circumference (span=" + span + ")");
             }
         } catch (final Throwable error) {
             failures++;

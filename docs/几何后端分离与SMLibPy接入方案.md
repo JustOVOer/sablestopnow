@@ -1,6 +1,6 @@
 # 立体几何后端分离与 SMLibPy 接入方案
 
-> 状态：**2027-01-01：许可已统一为 MIT；S0 完成；S1 门面/legacy/外部调用点已落地；S2 进行中：精确 Profile2D、GeometryKernel 契约 DTO、GeometryOutputAdapter 与 FeatureEvaluator.evaluateSelected 已落地，剩余 FeatureEvaluator 的 placeAll 编排与 legacy kernel；S3 已有 Python sidecar、Java SmlibKernel/客户端与 Windows x64 内嵌运行时 jar（20 项 Java 端到端检查全过），sidecar 进程死亡后下一次调用会自动重启；S4 已有过渡后端 SmlibGeometryBackend（多材料+cut+fillet+Mirror/Pattern/Clone + Java 侧 UV 第一阶段，默认 legacy，`-Dsablestopnow.geometry.backend=smlib` 内部开关，89 项检查全过）并让 `Features.of/ofNow` 直接消费其精确拓扑图；S5 已有 legacy-vs-Smlib 影子对比工具 SmlibParityCheck（157 项，14 个场景）与进程内影子开关 `-Dsablestopnow.geometry.backend=shadow`；实机验收清单见 `docs/SMLib后端实机验收清单.md`——详见 §7。**
+> 状态：**2027-01-01：许可已统一为 MIT；S0 完成；S1 门面/legacy/外部调用点已落地；S2 进行中：精确 Profile2D、GeometryKernel 契约 DTO、GeometryOutputAdapter 与 FeatureEvaluator.evaluateSelected 已落地，剩余 FeatureEvaluator 的 placeAll 编排与 legacy kernel；S3 已有 Python sidecar、Java SmlibKernel/客户端与 Windows x64 内嵌运行时 jar（20 项 Java 端到端检查全过），sidecar 进程死亡后下一次调用会自动重启；S4 已有过渡后端 SmlibGeometryBackend（多材料+cut+fillet+Mirror/Pattern/Clone + Java 侧 UV 第一阶段，默认 legacy，`-Dsablestopnow.geometry.backend=smlib` 内部开关，94 项检查全过）并让 `Features.of/ofNow` 直接消费其精确拓扑图；S5 已有 legacy-vs-Smlib 影子对比工具 SmlibParityCheck（157 项，14 个场景）与进程内影子开关 `-Dsablestopnow.geometry.backend=shadow`；实机验收清单见 `docs/SMLib后端实机验收清单.md`——详见 §7。**
 > 日期：2027-01-01
 > 关联需求：`NextStage/original_requirements.txt` 后端第 1 条（CSG/Manifold 后端分离）。
 > 本轮结论：**可以引入 `smlibpy 0.6.2`，但不能把它当 Java 库直接塞进进程；必须经过
@@ -116,7 +116,7 @@ DTO、`GeometryOutputAdapter`（网格逐角法线 / Features.Graph）、
 **S2 剩余**：`FeatureEvaluator` 的 `placeAll` 特征编排、legacy kernel 实现。
 **S3 已进展**：Python sidecar 候选通过 8 项测试；Java `SmlibKernel` 客户端/内核已完成，
 Java→sidecar 20 项检查通过；Windows x64 内嵌运行时已打包进平台 jar，并从 jar 内解出后
-再次通过 20 项检查。**S4 过渡后端 `SmlibGeometryBackend` 已支持多材料+cut+fillet+Mirror/Pattern/Clone（89 项检查），
+再次通过 20 项检查。**S4 过渡后端 `SmlibGeometryBackend` 已支持多材料+cut+fillet+Mirror/Pattern/Clone（94 项检查），
 经 `-Dsablestopnow.geometry.backend=smlib` 内部开关启用；默认仍是 legacy。`Features.of/ofNow`
 已优先消费后端注册的精确拓扑图，UV/拾取/动画/碰撞消费者仍待接入。** 下一步是
 Linux/macOS 运行时、进程监督强化、S2 剩余的 FeatureEvaluator.placeAll/LegacyGeometryKernel，
@@ -1541,18 +1541,19 @@ ping 延迟。合计 **55 项全部通过**。
 - 内部开关：`GeometryRuntime.backend()` 支持系统属性
   `-Dsablestopnow.geometry.backend=smlib` 首次取用时懒加载 SMLib 后端；否则 legacy；
   打开失败回退 legacy。默认发布/实机验收前不得启用。
-- 新增 `tools/SmlibBackendCheck.java`（89 项）：真实 Solid/Sketch（2×2×2 拉伸、1×1 通切、
+- 新增 `tools/SmlibBackendCheck.java`（94 项）：真实 Solid/Sketch（2×2×2 拉伸、1×1 通切、
   顶边 0.2 圆角、多材料+index 切割作用范围、Mirror 副本、Pattern 三副本、带缩放/旋转/
   平移的 Clone 副本、Clone 选中材料+切割+圆角子集求值副本、Fillet+Mirror+切割源组合、
+  
   指向切割 id 的 Fillet 归属重映射、镜像/阵列产物上的 Fillet、镜像/阵列的圆角源、
   Clone 产物上的 Fillet 引用（忽略）、Circle 拉伸圆柱、Cone/Sphere/Torus 合成 UV、
-  sidecar 强制杀死后重启）→
+  ModelGroups 连通分量与精确拓扑边段、sidecar 强制杀死后重启）→
   SMLibGeometryBackend → `Placed` 的网格体积/线框/盒/法线/UV/位置检查；
   接入 `verify-all` 的 `smlib` 块；另验证精确拓扑图注册与 `Features.ofNow` 直接命中该图。
 - 精确拓扑消费：新增 `geometry/eval/GeometryTopologyCache.java`（网格身份弱引用缓存）。
   `SmlibGeometryBackend` bake 后把 `GeometryOutputAdapter.toGraph(...)` 注册到该缓存；
   `Features.of/ofNow` 在建网格特征图之前优先命中它，未注册的 legacy 路径行为不变。
-- 实测：`SMLIB_BACKEND_CHECK=OK checks=89 failures=0`；全量 `verify-all` → `VERIFY_ALL=PASS`。
+- 实测：`SMLIB_BACKEND_CHECK=OK checks=94 failures=0`；全量 `verify-all` → `VERIFY_ALL=PASS`。
 
 验收：
 - 视觉/贴图/圆角/镜像/阵列/克隆/动画/触发点/放置/碰撞回归通过；
@@ -1736,8 +1737,8 @@ S3 第二阶段验证（2027-01-01，Java SmlibKernel）：
   强杀/优先级与二进制帧强化（sidecar 进程崩溃后下一次 `placeAll` 自动重启已落地）。
 
 S4 过渡第一阶段验证（2027-01-01，SmlibGeometryBackend）：
-- `tools/SmlibBackendCheck.java` 对真实 sidecar 运行 89 项检查，结果
-  `SMLIB_BACKEND_CHECK=OK checks=89 failures=0`：2×2×2 拉伸体积 8、1×1×2 通切后体积 6、
+- `tools/SmlibBackendCheck.java` 对真实 sidecar 运行 94 项检查，结果
+  `SMLIB_BACKEND_CHECK=OK checks=94 failures=0`：2×2×2 拉伸体积 8、1×1×2 通切后体积 6、
   顶边 0.2 圆角体积下降且 >5.9、多材料两两独立且 index 切割作用范围正确、Mirror 副本位于
   x=8..10、Pattern 三副本位于 x=0..2/3..5/6..8、Clone 缩放 2+绕 Z 转 90°+平移后体积 64
   且包围盒 x=10..14/y=-3..5/z=-0.5..1.5；Clone 选中材料+切割+圆角子集后体积 <6 且 >5.9、
@@ -1747,13 +1748,14 @@ S4 过渡第一阶段验证（2027-01-01，SmlibGeometryBackend）：
   Fillet 引用在副本上生效（主材料保持体积 8，镜像副本体积 7.9..8，阵列两副本体积
   7.9..8）；镜像/阵列源列表包含 Fillet 时，主材料与副本体积均为 7.9..8（圆角随源复制）；
   线框/体素碰撞盒/法线/UV 来源均来自 SMLib 路径，且 `Features.ofNow` 直接返回注册的精确
-  拓扑图（同一实例）。
+  拓扑图（同一实例）；精确图包含 6 个平面面与 >=24 条边界线段；`ModelGroups.build` 对
+  SMLib 网格识别出 1 个连通分量并能为面/点查询返回有效组件。
 - UV 第一阶段验证：box 侧面 UV 非零且 u 跨度 >1.5；Circle 拉伸圆柱的 u 跨度落在
   (4,8)（半径 1 时约 2π），来自 `GeometryUvPolicy`（圆柱面 radius*解缠角度 + 轴向 v）；
   合成 CONE/SPHERE/TORUS 面各返回 6 个有限角 UV 值且两轴跨度均 >0.05；封盖仍由渲染侧
   平面投影；B 样条/自由曲面暂用三平面；未做实机视觉验证。
 - 全量 `verify-all`：`VERIFY_ALL=PASS`（含 `SMLIB_KERNEL_CHECK=OK checks=20`、
-  `SMLIB_BACKEND_CHECK=OK checks=89`、`FULL_TYPECHECK=OK`）。
+  `SMLIB_BACKEND_CHECK=OK checks=94`、`FULL_TYPECHECK=OK`）。
 - 进程监督验证：强制杀死 sidecar 后，下一次 `placeAll` 自动重开新 sidecar（kernel 实例
   更换），返回的网格仍来自 SMLib 路径且体积 8。崩溃/超时/未知句柄会标记下次调用前重启；
   取消/超时强杀/优先级仍待完成。
@@ -1825,7 +1827,7 @@ S5 影子对比工具验证（2027-01-01，SmlibParityCheck）：
   GeometryOutputAdapter、离线契约测试与 FeatureEvaluator.evaluateSelected**；**S3 已完成
   Python sidecar 候选与 Java SmlibKernel/客户端，Java→sidecar 20 项检查通过，Windows x64
   内嵌运行时 jar 也已解出并跑通同样 20 项检查；S4 过渡后端 `SmlibGeometryBackend`
-  已通过 89 项检查，默认 legacy，系统属性开关可启用，且 `Features.of/ofNow` 已能直接消费
+  已通过 94 项检查，默认 legacy，系统属性开关可启用，且 `Features.of/ofNow` 已能直接消费
   其注册的精确拓扑图**。下一步是 Linux/macOS 运行时与全平台打包、进程监督强化、S2 剩余的
   FeatureEvaluator.placeAll 与 LegacyGeometryKernel，以及 S4 的 UV/拾取/动画/碰撞消费者接入；
   仍不得在未实机验收前切换默认后端。

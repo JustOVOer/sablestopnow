@@ -167,6 +167,6 @@ shadow 模式在 `System.err` 输出：
   - `THIRD-PARTY-NOTICES.md`
 - 使用全新 `user.home` 验证 jar 内嵌运行时被重新解压，不设置任何 Python 系统属性：
   - `SmlibKernelCheck`：`OK checks=20`
-  - `SmlibBackendCheck`：`OK checks=89`
+  - `SmlibBackendCheck`：`OK checks=94`
   - `SmlibParityCheck`：`OK checks=157`
 - 以上验证只说明离线/无外部 Python 路径可运行；**仍需要真实游戏内验收**。

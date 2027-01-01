@@ -2,6 +2,7 @@
 // Requires the development or embedded SMLib runtime configuration used by SmlibKernel.open().
 // Usage: java -cp "<build classes>;<gson>;<joml>;<minecraft>" SmlibBackendCheck
 
+import com.ovo.sablestopnow.anim.ModelGroups;
 import com.ovo.sablestopnow.geometry.api.TessellatedMesh;
 import com.ovo.sablestopnow.geometry.api.TopologyInfo;
 import com.ovo.sablestopnow.geometry.api.Vec3;
@@ -215,6 +216,21 @@ public final class SmlibBackendCheck {
                     "Features.ofNow consumes registered exact topology");
             check(exactGraph != null && exactGraph.faces().size() == 6,
                     "exact topology has six faces for the box");
+            final int exactSegments = exactGraph == null ? 0 : exactGraph.faces().stream()
+                    .mapToInt(face -> face.segments().size()).sum();
+            check(exactSegments >= 24,
+                    "exact topology graph maps planar boundary segments (got "
+                            + exactSegments + ")");
+            check(exactGraph != null && exactGraph.faces().stream()
+                            .allMatch(face -> face.planar()),
+                    "box exact topology faces are planar");
+            final ModelGroups.Body groups = ModelGroups.build(List.of(basePlaced));
+            check(groups.componentCount() == 1,
+                    "ModelGroups finds one connected component for the SMLib box");
+            check(groups.componentOfFace(basePlaced, 0) >= 0,
+                    "ModelGroups maps an SMLib mesh face to a component");
+            check(groups.componentOfPoint(basePlaced, new Vector3d(1, 1, 1)) >= 0,
+                    "ModelGroups point lookup finds an SMLib component");
 
             final Sketch cutSketch = rectangleSketch(body, "cut", 0.5, 0.5, 1.5, 1.5);
             final Solid cut = Solid.createCut(body, cutSketch.id(), 2,

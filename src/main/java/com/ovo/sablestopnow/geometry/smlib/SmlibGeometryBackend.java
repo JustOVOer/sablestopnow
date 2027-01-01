@@ -46,6 +46,7 @@ import java.util.LinkedHashMap;
 import java.util.List;
 import java.util.Map;
 import java.util.UUID;
+import java.util.concurrent.atomic.AtomicLong;
 import java.util.function.Predicate;
 import java.util.function.Supplier;
 
@@ -71,6 +72,8 @@ public final class SmlibGeometryBackend implements ModelGeometryBackend, AutoClo
     private final Supplier<GeometryKernel> factory;
     private final Object restartLock = new Object();
     private volatile boolean restartNeeded;
+    private static final AtomicLong FALLBACK_LOGS = new AtomicLong();
+    private static final int MAX_FALLBACK_LOGS = 20;
 
     public SmlibGeometryBackend(final GeometryKernel kernel) {
         this.kernel = kernel;
@@ -100,6 +103,7 @@ public final class SmlibGeometryBackend implements ModelGeometryBackend, AutoClo
             return List.of();
         }
         if (!ensureKernelAvailable()) {
+            logFallback("sidecar restart failed");
             return GeometryRuntime.legacy().placeAll(solids, sketches);
         }
         try {
@@ -107,9 +111,11 @@ public final class SmlibGeometryBackend implements ModelGeometryBackend, AutoClo
             if (result != null) {
                 return result;
             }
+            logFallback("unsupported feature/body/profile");
         } catch (final GeometryKernelException error) {
             // 整个调用回退 legacy；崩溃/超时/句柄失效时下次调用前重启 sidecar。
             final GeometryError.Code code = error.error().code();
+            logFallback(code + ": " + error.getMessage());
             if (code == GeometryError.Code.KERNEL_CRASH
                     || code == GeometryError.Code.KERNEL_TIMEOUT
                     || code == GeometryError.Code.UNKNOWN_HANDLE) {
@@ -117,6 +123,15 @@ public final class SmlibGeometryBackend implements ModelGeometryBackend, AutoClo
             }
         }
         return GeometryRuntime.legacy().placeAll(solids, sketches);
+    }
+
+    private static void logFallback(final String reason) {
+        final long count = FALLBACK_LOGS.incrementAndGet();
+        if (count <= MAX_FALLBACK_LOGS) {
+            System.err.println("[sablestopnow][smlib] fallback legacy: " + reason);
+        } else if (count == MAX_FALLBACK_LOGS + 1) {
+            System.err.println("[sablestopnow][smlib] additional fallback logs suppressed");
+        }
     }
 
     private boolean ensureKernelAvailable() {

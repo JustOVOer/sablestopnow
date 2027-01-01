@@ -1,6 +1,6 @@
 # 立体几何后端分离与 SMLibPy 接入方案
 
-> 状态：**2027-01-01：许可已统一为 MIT；S0 完成；S1 门面/legacy/外部调用点已落地；S2 进行中：精确 Profile2D、GeometryKernel 契约 DTO、GeometryOutputAdapter 与 FeatureEvaluator.evaluateSelected 已落地，剩余 FeatureEvaluator 的 placeAll 编排与 legacy kernel；S3 已有 Python sidecar、Java SmlibKernel/客户端与 Windows x64 内嵌运行时 jar（20 项 Java 端到端检查全过），sidecar 进程死亡后下一次调用会自动重启；S4 已有过渡后端 SmlibGeometryBackend（多材料+cut+fillet+Mirror/Pattern/Clone + Java 侧 UV 第一阶段，默认 legacy，`-Dsablestopnow.geometry.backend=smlib` 内部开关，89 项检查全过）并让 `Features.of/ofNow` 直接消费其精确拓扑图；S5 已有 legacy-vs-Smlib 影子对比工具 SmlibParityCheck（157 项，14 个场景）与进程内影子开关 `-Dsablestopnow.geometry.backend=shadow`——详见 §7。**
+> 状态：**2027-01-01：许可已统一为 MIT；S0 完成；S1 门面/legacy/外部调用点已落地；S2 进行中：精确 Profile2D、GeometryKernel 契约 DTO、GeometryOutputAdapter 与 FeatureEvaluator.evaluateSelected 已落地，剩余 FeatureEvaluator 的 placeAll 编排与 legacy kernel；S3 已有 Python sidecar、Java SmlibKernel/客户端与 Windows x64 内嵌运行时 jar（20 项 Java 端到端检查全过），sidecar 进程死亡后下一次调用会自动重启；S4 已有过渡后端 SmlibGeometryBackend（多材料+cut+fillet+Mirror/Pattern/Clone + Java 侧 UV 第一阶段，默认 legacy，`-Dsablestopnow.geometry.backend=smlib` 内部开关，89 项检查全过）并让 `Features.of/ofNow` 直接消费其精确拓扑图；S5 已有 legacy-vs-Smlib 影子对比工具 SmlibParityCheck（157 项，14 个场景）与进程内影子开关 `-Dsablestopnow.geometry.backend=shadow`；实机验收清单见 `docs/SMLib后端实机验收清单.md`——详见 §7。**
 > 日期：2027-01-01
 > 关联需求：`NextStage/original_requirements.txt` 后端第 1 条（CSG/Manifold 后端分离）。
 > 本轮结论：**可以引入 `smlibpy 0.6.2`，但不能把它当 Java 库直接塞进进程；必须经过
@@ -1591,6 +1591,8 @@ ping 延迟。合计 **55 项全部通过**。
   结果且无差异日志。
 - 仍未做：真实游戏内/旧存档影子对比与用户实机验收；S5 任务 1 完成了可重复的自动对比
   与进程内开关，尚未做实机验证。
+- 实机验收步骤、日志观察项与反馈格式见
+  [`SMLib后端实机验收清单.md`](SMLib后端实机验收清单.md)。
 
 验收：
 - 用户实机通过；关闭 legacy 回退后构建/测试均通过；
@@ -1724,9 +1726,11 @@ S3 第二阶段验证（2027-01-01，Java SmlibKernel）：
   `GEOMETRY_BOUNDARY=OK` 356 文件、`FULL_TYPECHECK=OK`）。
 - **内嵌运行时实测**：`tools/package-smlib-runtime.ps1` → 32,288,577 字节 runtime.zip；
   `gradlew build -Psablestopnow.smlibRuntimeZip=... -Psablestopnow.smlibPlatform=windows-x86_64`
-  → `build/libs/aeronautics-tweaks-toolkit-1.1.1-windows-x86_64.jar`（36,929,995 字节），
-  jar 内含 `sablestopnow/smlib/windows-x86_64/runtime.zip`；不设置 Python 系统属性的 Java
-  端到端检查仍通过 20 项。
+  → `build/libs/aeronautics-tweaks-toolkit-1.1.1-windows-x86_64.jar`（36,969,536 字节），
+  jar 内含 `sablestopnow/smlib/windows-x86_64/runtime.zip`、`LICENSE.md` 与
+  `THIRD-PARTY-NOTICES.md`；使用全新 `user.home`、不设置任何 Python 系统属性时，
+  `SmlibKernelCheck=OK 20`、`SmlibBackendCheck=OK 89`、`SmlibParityCheck=OK 157` 均由
+  jar 内嵌运行时通过。
 - 打包脚本已通用化（自动识别 python.exe/python3/python、OutZip/平台参数任意），Windows x64
   已复测 zip 32,288,577 字节；仍缺：实际 Linux/macOS 内嵌运行时制作与实机验证；取消/超时
   强杀/优先级与二进制帧强化（sidecar 进程崩溃后下一次 `placeAll` 自动重启已落地）。

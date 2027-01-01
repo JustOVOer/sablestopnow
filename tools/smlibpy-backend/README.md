@@ -119,6 +119,21 @@ python -m venv .dsh-tmp\smlibpy-venv
     stderr，防止未来内核/依赖的 printf 污染帧。测试覆盖了此行为（否则原生代码
     一次输出就会让 JSON-lines 解析失败）。
 
+## Java 客户端与端到端检查（S3）
+
+Java 侧已新增 `geometry/smlib/SmlibKernelClient.java` 与 `SmlibKernel.java`，用 JSON-lines
+协议启动并调用上面的 `sidecar.py`。开发/测试需要给 JVM 传：
+
+```powershell
+-Dsablestopnow.smlib.python=<python.exe>
+-Dsablestopnow.smlib.sidecar=<repo>\tools\smlibpy-backend\sidecar.py
+```
+
+端到端 harness 是 `tools/SmlibKernelCheck.java`；`tools/verify-all.ps1` 的 `smlib` 块会在
+本地 venv、`build/classes/java/main`、Gson 与 annotations 可用时自动编译并运行它
+（20 项检查），缺失时打印 SKIP。发布版仍需要把 Python 运行时与 sidecar 脚本打包进平台
+jar，当前开发路径只是外部 Python；进程监督/重启/二进制帧尚未强化。
+
 ## 与生产代码的边界
 
 本目录仍不参与 Gradle 构建；`sidecar.py` 是 S3 的生产候选，但 Java 侧

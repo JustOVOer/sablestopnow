@@ -270,6 +270,38 @@ Write-Host '=== geometry backend dependency boundary ==='
     Select-String -Pattern 'scanned java files|transitional exceptions|VIOLATION|GEOMETRY_BOUNDARY' | ForEach-Object { Write-Host ('  ' + $_.Line) }
 if ($LASTEXITCODE -ne 0) { $failed.Add('geometry boundary check failed') }
 
+# --- S3 optional end-to-end Java SmlibKernel -> Python sidecar check ------------
+if (Want 'smlib') {
+    Write-Host '=== S3 SMLib kernel (Java -> Python sidecar) ==='
+    $smlibPy = $root + '\.dsh-tmp\smlibpy-venv\Scripts\python.exe'
+    $smlibSidecar = $root + '\tools\smlibpy-backend\sidecar.py'
+    $smlibClasses = $root + '\build\classes\java\main'
+    $smlibGson = Get-ChildItem (Join-Path $env:USERPROFILE '.gradle\caches\modules-2\files-2.1\com.google.code.gson\gson') -Recurse -Filter 'gson-*.jar' -ErrorAction SilentlyContinue | Where-Object { $_.Name -notmatch 'sources|javadoc' } | Select-Object -First 1
+    $smlibAnn = Get-ChildItem (Join-Path $env:USERPROFILE '.gradle\caches\modules-2\files-2.1\org.jetbrains\annotations') -Recurse -Filter 'annotations-*.jar' -ErrorAction SilentlyContinue | Where-Object { $_.Name -notmatch 'sources|javadoc' } | Select-Object -First 1
+    if ((Test-Path $smlibPy) -and (Test-Path $smlibSidecar) -and (Test-Path $smlibClasses) -and $smlibGson -and $smlibAnn) {
+        $smlibOut = $env:TEMP + '\smlibkernel-gate'
+        Remove-Item -Recurse -Force $smlibOut -ErrorAction SilentlyContinue
+        New-Item -ItemType Directory -Force -Path $smlibOut | Out-Null
+        $smlibCp = $smlibClasses + ';' + $smlibGson.FullName + ';' + $smlibAnn.FullName
+        & javac -encoding UTF-8 -nowarn -cp $smlibCp -d $smlibOut ($root + '\tools\SmlibKernelCheck.java') 2>&1 |
+            Select-Object -First 20 | ForEach-Object { Write-Host ('  ' + $_) }
+        if (Test-Path ($smlibOut + '\SmlibKernelCheck.class')) {
+            $smlibRun = & java "-Dsablestopnow.smlib.python=$smlibPy" "-Dsablestopnow.smlib.sidecar=$smlibSidecar" -cp ($smlibOut + ';' + $smlibCp) SmlibKernelCheck 2>&1
+            $smlibRun | Select-String -Pattern 'FAIL ' | ForEach-Object { Write-Host ('  ' + $_.Line) }
+            $smlibLine = $smlibRun | Select-String -Pattern 'SMLIB_KERNEL_CHECK=' | Select-Object -Last 1
+            if ($smlibLine) { Write-Host ('  ' + $smlibLine.Line) }
+            if (-not $smlibLine -or $smlibLine.Line -notmatch 'SMLIB_KERNEL_CHECK=OK') {
+                $failed.Add('S3 Java SmlibKernel end-to-end check failed')
+            }
+        } else {
+            Write-Host '  SMLIB_KERNEL_CHECK=FAIL (compile)'
+            $failed.Add('S3 SmlibKernelCheck failed to compile')
+        }
+    } else {
+        Write-Host '  SMLIB_KERNEL_CHECK=SKIP (local Python venv, build/classes, Gson or annotations unavailable)'
+    }
+}
+
 # --- 6/6 sketch solver contract (real native library, via JNA) ------------------
 # This is the one gate that exercises Rust code. It compiles the solver facade plus the
 # harness with plain javac and runs 30 assertions against the real .dll/.so, so a broken

@@ -1,6 +1,6 @@
 # 立体几何后端分离与 SMLibPy 接入方案
 
-> 状态：**2027-01-01：许可已统一为 MIT；S0 完成；S1 门面/legacy/外部调用点已落地；S2 进行中：精确 Profile2D、GeometryKernel 契约 DTO、GeometryOutputAdapter 与 FeatureEvaluator.evaluateSelected 已落地并通过离线契约测试，剩余 FeatureEvaluator 的 placeAll 编排与 legacy kernel；S3 已先行启动 Python sidecar 候选并通过 8 项测试（Java SmlibKernel/集成待做）——详见 §7。**
+> 状态：**2027-01-01：许可已统一为 MIT；S0 完成；S1 门面/legacy/外部调用点已落地；S2 进行中：精确 Profile2D、GeometryKernel 契约 DTO、GeometryOutputAdapter 与 FeatureEvaluator.evaluateSelected 已落地并通过离线契约测试，剩余 FeatureEvaluator 的 placeAll 编排与 legacy kernel；S3 已有 Python sidecar 候选（63 项 Python 测试全过）与 Java SmlibKernel 客户端/内核（SMLIB_KERNEL_CHECK=OK 20 项，全量 verify-all PASS），待内嵌运行时/打包与进程监督强化——详见 §7。**
 > 日期：2027-01-01
 > 关联需求：`NextStage/original_requirements.txt` 后端第 1 条（CSG/Manifold 后端分离）。
 > 本轮结论：**可以引入 `smlibpy 0.6.2`，但不能把它当 Java 库直接塞进进程；必须经过
@@ -114,9 +114,9 @@ DTO、`GeometryOutputAdapter`（网格逐角法线 / Features.Graph）、
 `FeatureEvaluator.evaluateSelected`/`selectedBounds`（克隆子集语义与缓存已迁出）、离线
 `GeometryContractCheck`（57 项）通过；`verify-all -Only sketch` PASS。
 **S2 剩余**：`FeatureEvaluator` 的 `placeAll` 特征编排、legacy kernel 实现。
-**S3 已启动**：Python sidecar 候选已通过 8 项测试；Java `SmlibKernel` 客户端/进程监督
-与打包尚未接入。下一步优先做 Java 客户端与打包，同时补 S2 剩余；仍不得在实机验收前
-切换默认后端或移除 legacy。
+**S3 已进展**：Python sidecar 候选通过 8 项测试；Java `SmlibKernel` 客户端/内核已完成，
+Java→sidecar 20 项检查通过；**内嵌运行时与生产打包仍未接入**。下一步优先做内嵌运行时/
+打包与进程监督强化，同时补 S2 剩余；仍不得在实机验收前切换默认后端或移除 legacy。
 
 ---
 
@@ -1438,9 +1438,25 @@ ping 延迟。合计 **55 项全部通过**。
   - bake 结果按句柄+容差缓存；空结果/未知句柄/坏请求/无效轮廓映射为结构化错误码。
 - 新增 `tools/smlibpy-backend/test_sidecar.py` 8 项测试；本目录 Python 测试现共 **63 项**
   （47 能力 + 8 原型桥接 + 8 sidecar），全部通过。
-- **S3 仍待完成**：Java `SmlibKernel` 客户端与进程监督/重启/取消；长度前缀或二进制
-  批量帧；打包与平台运行时；`EdgeSelector` 法线消歧与完整 tangent chain、拓扑圆棱
-  axis/start/sweep 等细化；S4 接入前不得切换默认后端。
+- **S3 第二阶段：Java 客户端与内核**：
+  - `geometry/smlib/SmlibKernelClient.java`：启动外部 Python（开发/测试用，系统属性
+    `sablestopnow.smlib.python`/`sablestopnow.smlib.sidecar` 或环境变量
+    `SABLESTOPNOW_SMLIB_PYTHON`/`SABLESTOPNOW_SMLIB_SIDECAR`）；JSON-lines `hello`
+    握手（protocol=1、smlibpy 0.6.2）；后台线程读响应/消费 stderr；按 id 的
+    CompletableFuture + 超时；结构化错误映射；close 发送 shutdown/回收进程。
+  - `geometry/smlib/SmlibKernel.java`：实现全部 `GeometryKernel` 操作并完成
+    DTO↔协议映射（精确 Profile2D 四类曲线、Frame3、变换、EdgeSelector、BakeResult、
+    TopologyInfo、TessellatedMesh、MeasureInfo）；sidecar 失败在 bake 中返回
+    `BakeResult.failed`，其余操作抛 `GeometryKernelException`。
+  - `tools/SmlibKernelCheck.java`：Java → 真实 Python sidecar 端到端 20 项检查（带孔板
+    2e7 坐标、布尔差集、圆角、变换、bake 拓扑/网格/精确测量、精确圆弧/贝塞尔、旋转、
+    错误码/释放）。已接入 `verify-all` 的可选 `smlib` 块（需本地 Python venv、
+    `build/classes/java/main`、Gson 与 annotations jar；缺省时 SKIP）。
+  - 实测：`SMLIB_KERNEL_CHECK=OK checks=20 failures=0`；全量 `verify-all` → `VERIFY_ALL=PASS`。
+- **S3 仍待完成**：内嵌 Python 运行时与打包（Windows x64 先行）；Java 进程监督/自动重启/
+  取消/优先级强化；长度前缀或二进制批量帧；生产环境路径发现与权限/日志策略；`EdgeSelector`
+  法线消歧与完整 tangent chain、拓扑圆棱 axis/start/sweep 等细化；S4 接入前不得切换
+  默认后端。
 
 验收：
 - 本目录 63 项 Python 测试在 CI/开发机全过（版本 pin）；
@@ -1606,7 +1622,14 @@ S3 第一阶段验证（2027-01-01，Python sidecar 候选）：
 - `test_sidecar.py` 覆盖：握手门禁/版本不匹配、带孔板在 2e7 坐标下的精确体积/bbox、
   旋转体、布尔差集/空结果、四种变换、圆角 EdgeSelector 与 bake（拓扑/网格/精确测量）、
   精确圆弧/贝塞尔轮廓、错误码/release/stdout 隔离。
-- 未做：Java 客户端/进程监督/打包；sidecar 尚未进入 jar 或 Gradle 运行路径。
+- 未做：内嵌运行时/打包；sidecar 尚未进入 jar 或 Gradle 运行路径。
+
+S3 第二阶段验证（2027-01-01，Java SmlibKernel）：
+- `tools/SmlibKernelCheck.java` 对真实 sidecar 运行 20 项检查，结果
+  `SMLIB_KERNEL_CHECK=OK checks=20 failures=0`。
+- 全量 `verify-all`：`VERIFY_ALL=PASS`（含 `SMLIB_KERNEL_CHECK=OK checks=20`、
+  `GEOMETRY_BOUNDARY=OK` 356 文件、`FULL_TYPECHECK=OK`）。
+- 仍缺：内嵌 Python 运行时与生产打包；客户端进程监督/重启/取消/二进制帧尚未强化。
 - 全量 `verify-all` 已重跑：`FULL_TYPECHECK=OK`、`OUTLINE_CHECK=OK 14`、`GEOMETRY_BOUNDARY=OK`、
   `PART_DATA_CHECK=OK 421`、`PARAM_CHECK=OK 23`、GUI 检查全部通过，`VERIFY_ALL=PASS`。
 - 未做：FeatureEvaluator/legacy kernel 尚未实现；`GeometryOutputAdapter` 已实现
@@ -1640,6 +1663,7 @@ S3 第一阶段验证（2027-01-01，Python sidecar 候选）：
 - **S2 适配器**：`geometry/eval/GeometryOutputAdapter.java`（`TessellatedMesh` → `SolidMesh.Mesh`，`TopologyInfo` + mesh → `Features.Graph`）。
 - **S2 特征语义**：`geometry/eval/FeatureEvaluator.java`（`evaluateSelected`/`selectedBounds`）；`Solid` 与 `LegacyGeometryBackend` 的对应入口改为转发。
 - **S3 第一阶段**：`tools/smlibpy-backend/sidecar.py`（生产候选 Python sidecar）、`tools/smlibpy-backend/test_sidecar.py`（8 项测试）；更新 `tools/smlibpy-backend/README.md`。
+- **S3 第二阶段**：`geometry/smlib/SmlibKernelClient.java`、`geometry/smlib/SmlibKernel.java`、`tools/SmlibKernelCheck.java`；更新 `tools/verify-all.ps1`（可选 `smlib` 端到端块）。
 
 ### 9.3 重要结论摘要（给未来的自己）
 
@@ -1651,10 +1675,10 @@ S3 第一阶段验证（2027-01-01，Python sidecar 候选）：
 - SMLib 面/棱编号只能视为一次求值内的索引；存档继续使用特征参数和 `EdgeRef`。
 - 测试环境：Python 3.14.7 + smlibpy 0.6.2；所有 63 项测试通过（47 能力 + 8 原型桥接 + 8 S3 sidecar）。
   S1 的分离与门面已落地；**S2 已完成精确 Profile2D、GeometryKernel 契约 DTO、
-  GeometryOutputAdapter、离线契约测试与 FeatureEvaluator.evaluateSelected**；**S3 已启动
-  Python sidecar 候选并通过 8 项测试**。下一步优先补 Java SmlibKernel 客户端/进程监督、
-  S2 剩余的 FeatureEvaluator.placeAll 与 LegacyGeometryKernel，然后进入 S4；仍不得在
-  未实机验收前切换默认后端。
+  GeometryOutputAdapter、离线契约测试与 FeatureEvaluator.evaluateSelected**；**S3 已完成
+  Python sidecar 候选与 Java SmlibKernel/客户端，Java→sidecar 20 项检查通过**。下一步是
+  内嵌运行时/生产打包、进程监督强化、S2 剩余的 FeatureEvaluator.placeAll 与
+  LegacyGeometryKernel，然后进入 S4；仍不得在未实机验收前切换默认后端。
 
 ---
 

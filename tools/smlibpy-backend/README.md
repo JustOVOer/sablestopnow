@@ -133,6 +133,11 @@ Java 侧已新增 `geometry/smlib/SmlibKernelClient.java` 与 `SmlibKernel.java`
 本地 venv、`build/classes/java/main`、Gson 与 annotations 可用时自动编译并运行它
 （20 项检查），缺失时打印 SKIP。开发路径使用外部 Python；发布路径使用下面的内嵌运行时。
 
+S4 过渡后端 `SmlibGeometryBackend` 的 harness 是 `tools/SmlibBackendCheck.java`（14 项），
+在同一 `smlib` 块中运行（需要 JOML 与 merged Minecraft artifact）；它把真实 Sketches/
+Solids（单材料+cut+fillet）交给 SMLib 后端并检查 `Placed` 网格/线框/盒。内部开关为
+`-Dsablestopnow.geometry.backend=smlib`；默认仍是 legacy，且不支持的特征整体回退 legacy。
+
 ## 内嵌运行时打包（Windows x64，已实测）
 
 `tools/package-smlib-runtime.ps1` 把准备好的 embeddable Python 目录 + `sidecar.py`

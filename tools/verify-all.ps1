@@ -297,6 +297,30 @@ if (Want 'smlib') {
             Write-Host '  SMLIB_KERNEL_CHECK=FAIL (compile)'
             $failed.Add('S3 SmlibKernelCheck failed to compile')
         }
+        $smlibJoml = Get-ChildItem (Join-Path $env:USERPROFILE '.gradle\caches\modules-2\files-2.1\org.joml') -Recurse -Filter 'joml-*.jar' -ErrorAction SilentlyContinue | Where-Object { $_.Name -notmatch 'sources|javadoc' } | Select-Object -First 1
+        $smlibMerged = Get-ChildItem ($root + '\build\moddev\artifacts') -Filter 'neoforge-*-merged.jar' -ErrorAction SilentlyContinue | Select-Object -First 1
+        if ($smlibJoml -and $smlibMerged) {
+            $smlibBackendOut = $env:TEMP + '\smlibbackend-gate'
+            Remove-Item -Recurse -Force $smlibBackendOut -ErrorAction SilentlyContinue
+            New-Item -ItemType Directory -Force -Path $smlibBackendOut | Out-Null
+            $smlibBackendCp = $smlibCp + ';' + $smlibJoml.FullName + ';' + $smlibMerged.FullName
+            & javac -encoding UTF-8 -nowarn -cp $smlibBackendCp -d $smlibBackendOut ($root + '\tools\SmlibBackendCheck.java') 2>&1 |
+                Select-Object -First 20 | ForEach-Object { Write-Host ('  ' + $_) }
+            if (Test-Path ($smlibBackendOut + '\SmlibBackendCheck.class')) {
+                $smlibBackendRun = & java "-Dsablestopnow.smlib.python=$smlibPy" "-Dsablestopnow.smlib.sidecar=$smlibSidecar" -cp ($smlibBackendOut + ';' + $smlibBackendCp) SmlibBackendCheck 2>&1
+                $smlibBackendRun | Select-String -Pattern 'FAIL ' | ForEach-Object { Write-Host ('  ' + $_.Line) }
+                $smlibBackendLine = $smlibBackendRun | Select-String -Pattern 'SMLIB_BACKEND_CHECK=' | Select-Object -Last 1
+                if ($smlibBackendLine) { Write-Host ('  ' + $smlibBackendLine.Line) }
+                if (-not $smlibBackendLine -or $smlibBackendLine.Line -notmatch 'SMLIB_BACKEND_CHECK=OK') {
+                    $failed.Add('S4-stage SmlibGeometryBackend check failed')
+                }
+            } else {
+                Write-Host '  SMLIB_BACKEND_CHECK=FAIL (compile)'
+                $failed.Add('SmlibGeometryBackend check failed to compile')
+            }
+        } else {
+            Write-Host '  SMLIB_BACKEND_CHECK=SKIP (JOML or merged Minecraft artifact unavailable)'
+        }
     } else {
         Write-Host '  SMLIB_KERNEL_CHECK=SKIP (local Python venv, build/classes, Gson or annotations unavailable)'
     }

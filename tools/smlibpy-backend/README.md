@@ -1,7 +1,8 @@
-# SMLibPy 后端可行性测试（仅测试与原型，不是生产代码）
+# SMLibPy 后端测试、sidecar 原型与 S3 生产候选
 
-本目录是 `docs/几何后端分离与SMLibPy接入方案.md` 的配套测试程序。它不接入
-Gradle 构建、不修改任何生产代码；mod 运行时不会引用这里的任何文件。
+本目录是 `docs/几何后端分离与SMLibPy接入方案.md` 的配套测试程序和 Python sidecar
+候选实现。当前它仍不接入 Gradle 构建，mod 运行时也还没有引用；Java 侧
+`SmlibKernel` 客户端在 S3 后续步骤接入。
 
 目标：先用手上现有的全部功能去验证候选后端 `smlibpy 0.6.2`，并把未来中间层
 最容易踩的坑钉住：
@@ -33,15 +34,16 @@ CPython 3.10–3.15 wheel。
 python -m venv .dsh-tmp\smlibpy-venv
 .dsh-tmp\smlibpy-venv\Scripts\python.exe -m pip install -r tools\smlibpy-backend\requirements.txt
 
-# 全部测试（当前 55 项：能力 47 + 桥接 8）
+# 全部测试（当前 63 项：能力 47 + 原型桥接 8 + S3 生产 sidecar 8）
 .dsh-tmp\smlibpy-venv\Scripts\python.exe -m unittest discover -s tools\smlibpy-backend -p "test_*.py" -v
 ```
 
-只跑几何能力或只跑桥接：
+只跑几何能力、原型桥接或 S3 sidecar：
 
 ```powershell
 .dsh-tmp\smlibpy-venv\Scripts\python.exe -m unittest discover -s tools\smlibpy-backend -p "test_capabilities.py" -v
 .dsh-tmp\smlibpy-venv\Scripts\python.exe -m unittest discover -s tools\smlibpy-backend -p "test_bridge_contract.py" -v
+.dsh-tmp\smlibpy-venv\Scripts\python.exe -m unittest discover -s tools\smlibpy-backend -p "test_sidecar.py" -v
 ```
 
 需要网络下载 wheel / numpy 才能首次安装；运行测试不需要网络。
@@ -54,6 +56,8 @@ python -m venv .dsh-tmp\smlibpy-venv
 | `test_capabilities.py` | 逐项验证现有功能对应的 smlibpy 能力、数值正确性和接口数据 |
 | `sidecar_prototype.py` | 仅测试用的 JSON-lines stdio sidecar 原型 |
 | `test_bridge_contract.py` | 启动真实子进程验证握手、坐标换算、句柄、错误与重启语义 |
+| `sidecar.py` | S3 生产候选：JSON-lines 协议、握手、精确保留 Line/Arc/Circle/Bezier 的 Profile2D、局部标准坐标系、extrude/revolve/boolean/transform/fillet/bake/measure/release |
+| `test_sidecar.py` | S3 sidecar 契约测试（8 项）：握手、孔板大坐标、旋转、布尔/空结果、变换、圆角与 bake、精确圆弧/贝塞尔、错误/释放/stdout 隔离 |
 
 ## 已确认的数据（本机、0.6.2、Python 3.14）
 
@@ -68,9 +72,9 @@ python -m venv .dsh-tmp\smlibpy-venv
   删除未使用的 mcp/skill、numpy f2py/testing/include、部分 CPython DLL/工具后，可降到
   解压 78.05 MB / zip 29.97 MB，47 项能力测试仍全部通过。
   只装依赖时 wheels 下载为 smlibpy 9.42 MB + numpy 14.28 MB = 23.70 MB。
-- 许可提醒：smlibpy 0.6.2 是宽松许可（MIT + Apache-2.0 + OFL-1.1），但当前仓库自身的
-  许可声明互相冲突（`LICENSE.md` PolyForm Shield / `gradle.properties` All Rights
-  Reserved / `THIRD-PARTY-NOTICES.md` MIT），发布前必须先统一；详见设计文档 §6.0.A。
+- 许可提醒：smlibpy 0.6.2 是宽松许可（MIT + Apache-2.0 + OFL-1.1）。本项目自身已在
+  2027-01-01 统一为 **MIT**（`LICENSE.md` / `mod_license` / jar 元数据一致）；发布包仍需
+  随附 smlibpy/SMLib/numpy/（若打包）Python/Lato 的许可与 NOTICE，详见设计文档 §6.0.A。
 - 典型耗时（本机，第二次及以后）：
   - 10×8×4 板 - Φ4 通孔：约 20–30 ms；加 0.05 格圆角约再 30 ms；
   - 20×16 圆角板 - 6 个孔 + 建面：约 60–190 ms（随机器负载波动）；
@@ -117,6 +121,9 @@ python -m venv .dsh-tmp\smlibpy-venv
 
 ## 与生产代码的边界
 
-本目录只做“能力/接口验证”。真正的中间层设计、分离点、迁移阶段和风险清单见
-`docs/几何后端分离与SMLibPy接入方案.md`。在生产实现之前，不应把这里的原型
-直接当作可发布的 bridge：它没有并发/取消/优先级、二进制帧、打包与权限策略。
+本目录仍不参与 Gradle 构建；`sidecar.py` 是 S3 的生产候选，但 Java 侧
+`SmlibKernel`/进程监督/打包尚未接入。`sidecar_prototype.py` 只是更早的测试原型。
+S3 后续仍要补：长度前缀或二进制数组帧、并发/取消/优先级、打包与平台运行时、Java
+端版本握手/重启/能力降级；当前 JSON-lines 协议和 8 项测试只钉住几何与错误语义。
+真正的中间层设计、分离点、迁移阶段和风险清单见
+`docs/几何后端分离与SMLibPy接入方案.md`。

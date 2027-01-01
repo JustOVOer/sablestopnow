@@ -11,7 +11,7 @@
 ## 0. 随包 SMLib sidecar 运行时（Windows x64 首发；平台 jar 内）
 
 平台 jar 内的 `sablestopnow/smlib/<platform>/runtime.zip` 含一份自包含 Python 运行时与
-sidecar 脚本；首次使用时解压到 `~/.sablestopnow/smlib-runtime/smlibpy-0.6.2-<platform>-v1/`。
+sidecar 脚本；首次使用时解压到 `~/.sablestopnow/smlib-runtime/smlibpy-0.6.2-<platform>-v2/`。
 以下组件**不是**本项目原创，也不受本项目 MIT 覆盖；它们的完整许可文本随 `runtime.zip`
 一起分发（下表中的路径相对解压后的运行时根目录）：
 

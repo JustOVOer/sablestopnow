@@ -27,7 +27,7 @@ import java.util.zip.ZipInputStream;
 public final class SmlibRuntimeResolver {
 
     /** 修改内嵌运行时内容/版本时递增，避免继续命中旧缓存。 */
-    private static final String CACHE_FORMAT = "v1";
+    private static final String CACHE_FORMAT = "v2";
 
     public record Runtime(Path python, Path sidecar, Path directory) {
     }

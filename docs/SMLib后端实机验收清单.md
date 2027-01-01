@@ -189,5 +189,7 @@ shadow 模式在 `System.err` 输出：
     打印 `skipped stale fillet edge` warning
 - 测试：Python 68 项（能力 47 + 桥接 8 + sidecar 13）全过；`SmlibBackendCheck` 117 项；
   `SmlibParityCheck` 157 项；均使用外部 venv sidecar 与实机存档数据。
-- **待办**：`build/libs/...windows-x86_64.jar` 仍是修复前构建；需用新运行时代码重新
-  打包并在真实客户端确认圆角、切割、CTM 边框/高亮、UV 与预览。
+- **运行时缓存**：内嵌运行时解压目录已从 `...-v1` 升为 `...-v2`（`SmlibRuntimeResolver.CACHE_FORMAT`），
+  避免继续加载修复前的旧 `sidecar.py`；重开游戏首次求值模型时会自动重新解压。
+- **待办**：用 2027-01-01 23:31 之后重建的 `build/libs/...windows-x86_64.jar`（或 runClient）
+  在真实客户端确认圆角、切割、CTM 边框/高亮、UV 与预览；平台 jar 已包含新运行时。

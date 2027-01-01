@@ -1867,6 +1867,11 @@ S5 影子对比工具验证（2027-01-01，SmlibParityCheck）：
   成功路径登记精确拓扑图（`GeometryTopologyCache`），`Features.of` 不再需要为这些模型
   异步重建 4 秒级特征图——预期解释并消除 CTM 边框只在悬停后出现/高亮滞后，仍需要重建
   平台 jar 后在真实客户端确认。
+- **运行时缓存**：实机重开时发现 `~/.sablestopnow/smlib-runtime/smlibpy-0.6.2-<platform>-v1/`
+  仍保存修复前的旧 `sidecar.py`（旧错误文本没有 selector 详情），导致客户端继续触发
+  `EDGE_NOT_FOUND` 回退；因此把 `SmlibRuntimeResolver.CACHE_FORMAT` 升为 `v2`，并同步
+  `THIRD-PARTY-NOTICES.md` 的缓存路径。平台 jar 内的 `runtime.zip` 已含新 sidecar，下次
+  模型求值会重新解压到 v2 目录。
 - **验证**：Python 68 项（能力 47 + 桥接 8 + sidecar 13）全过；
   `SMLIB_BACKEND_CHECK=OK checks=117`；`SMLIB_PARITY_CHECK=OK checks=157`；
   `新的世界2`、`新的世界`、`New World (1)` 离线回放 fallback 均为 0；`New World (1)`

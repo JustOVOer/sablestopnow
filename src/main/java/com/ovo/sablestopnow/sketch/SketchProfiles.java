@@ -1,11 +1,21 @@
 package com.ovo.sablestopnow.sketch;
 
 import com.ovo.sablestopnow.geometry.GeometryRuntime;
+import com.ovo.sablestopnow.geometry.api.Arc2;
+import com.ovo.sablestopnow.geometry.api.Bezier2;
+import com.ovo.sablestopnow.geometry.api.Circle2;
+import com.ovo.sablestopnow.geometry.api.Curve2D;
+import com.ovo.sablestopnow.geometry.api.Line2;
+import com.ovo.sablestopnow.geometry.api.Profile2D;
+import com.ovo.sablestopnow.geometry.api.Region2D;
+import com.ovo.sablestopnow.geometry.api.Vec2;
 import org.jetbrains.annotations.Nullable;
 import org.joml.Vector3d;
 
 import java.util.ArrayList;
+import java.util.IdentityHashMap;
 import java.util.List;
+import java.util.Map;
 
 /**
  * 从草图的图元里求**闭合轮廓** —— 拉伸的地基。
@@ -180,6 +190,156 @@ public final class SketchProfiles {
         }
         out.addAll(lineProfiles(sketch, weldTolerance, sampling));
         return out;
+    }
+
+    /**
+     * 精确闭合轮廓（不采样）：保留 LINE→{@link Line2}、ARC→{@link Arc2}、
+     * CIRCLE→{@link Circle2}、BEZIER→{@link Bezier2}，并按与
+     * {@link #findLoops(Sketch)} 完全相同的环/孔嵌套规则组织成 {@link Region2D}。
+     *
+     * <p>嵌套关系仍用同一份采样轮廓计算（复用 {@link #nest}），所以外环/孔归属与旧
+     * 路径一致；只有发送给新后端的数据不再退化成多边形。
+     */
+    public static Profile2D findExactProfile(final Sketch sketch) {
+        return findExactProfile(sketch, DEFAULT_WELD_TOLERANCE, Sampling.RENDER);
+    }
+
+    public static Profile2D findExactProfile(final Sketch sketch, final double weldTolerance,
+                                             final Sampling sampling) {
+        final List<Profile> sampled = new ArrayList<>();
+        final Map<Profile, List<Curve2D>> exactByProfile = new IdentityHashMap<>();
+        for (final Sketch.Entity entity : sketch.entities()) {
+            if (sketch.isConstruction(entity) || sketch.isReference(entity)) {
+                continue;
+            }
+            if (entity.kind() == Sketch.EntityKind.CIRCLE) {
+                final Profile profile = circleProfile(sketch, entity, sampling);
+                sampled.add(profile);
+                exactByProfile.put(profile, List.of(exactCircle(sketch, entity)));
+            }
+        }
+        exactLineProfiles(sketch, weldTolerance, sampling, sampled, exactByProfile);
+        final List<Region2D> regions = new ArrayList<>();
+        for (final Region region : nest(sampled)) {
+            final List<Curve2D> outer = exactByProfile.get(region.outer());
+            if (outer == null) {
+                continue;
+            }
+            final List<List<Curve2D>> holes = new ArrayList<>();
+            for (final Profile hole : region.holes()) {
+                final List<Curve2D> exactHole = exactByProfile.get(hole);
+                if (exactHole != null) {
+                    holes.add(exactHole);
+                }
+            }
+            regions.add(new Region2D(outer, holes));
+        }
+        return new Profile2D(regions);
+    }
+
+    private static Circle2 exactCircle(final Sketch sketch, final Sketch.Entity circle) {
+        final int[] v = circle.vars();
+        return new Circle2(new Vec2(sketch.variable(v[0]), sketch.variable(v[1])),
+                Math.abs(sketch.variable(v[2])));
+    }
+
+    /**
+     * 与 {@link #lineProfiles} 相同的逐边串环/开链规则，但同时产出精确曲线。
+     * 旧采样路径不经过这里，确保 S1 基线行为不变。
+     */
+    private static void exactLineProfiles(final Sketch sketch, final double tolerance,
+                                          final Sampling sampling, final List<Profile> sampled,
+                                          final Map<Profile, List<Curve2D>> exactByProfile) {
+        final List<Sketch.Entity> edges = new ArrayList<>();
+        for (final Sketch.Entity entity : sketch.entities()) {
+            if (sketch.isConstruction(entity) || sketch.isReference(entity)) {
+                continue;
+            }
+            if (entity.kind() == Sketch.EntityKind.LINE || entity.kind() == Sketch.EntityKind.ARC
+                    || entity.kind() == Sketch.EntityKind.BEZIER) {
+                edges.add(entity);
+            }
+        }
+        final boolean[] used = new boolean[edges.size()];
+        for (int start = 0; start < edges.size(); start++) {
+            if (used[start]) {
+                continue;
+            }
+            final List<double[]> chain = new ArrayList<>();
+            final List<Curve2D> curves = new ArrayList<>();
+            int current = start;
+            boolean forward = true;
+            final double[] startPoint = endOf(sketch, edges.get(start), forward, false);
+            boolean closed = false;
+            while (true) {
+                used[current] = true;
+                appendEdge(sketch, chain, edges.get(current), forward, sampling);
+                curves.add(exactCurve(sketch, edges.get(current), forward));
+                final double[] next = endOf(sketch, edges.get(current), forward, true);
+                if (near(next, startPoint, tolerance) && chain.size() >= 3) {
+                    closed = true;
+                    break;
+                }
+                int found = -1;
+                boolean foundForward = true;
+                for (int i = 0; i < edges.size(); i++) {
+                    if (used[i]) {
+                        continue;
+                    }
+                    if (near(endOf(sketch, edges.get(i), true, false), next, tolerance)) {
+                        found = i;
+                        foundForward = true;
+                        break;
+                    }
+                    if (near(endOf(sketch, edges.get(i), true, true), next, tolerance)) {
+                        found = i;
+                        foundForward = false;
+                        break;
+                    }
+                }
+                if (found < 0) {
+                    break;
+                }
+                current = found;
+                forward = foundForward;
+            }
+            if (closed) {
+                final Profile profile = new Profile(chain, signedArea(chain));
+                sampled.add(profile);
+                exactByProfile.put(profile, List.copyOf(curves));
+            }
+        }
+    }
+
+    private static Curve2D exactCurve(final Sketch sketch, final Sketch.Entity edge,
+                                      final boolean forward) {
+        final int[] v = edge.vars();
+        switch (edge.kind()) {
+            case CIRCLE -> {
+                return exactCircle(sketch, edge);
+            }
+            case LINE -> {
+                final Vec2 a = new Vec2(sketch.variable(v[0]), sketch.variable(v[1]));
+                final Vec2 b = new Vec2(sketch.variable(v[2]), sketch.variable(v[3]));
+                return forward ? new Line2(a, b) : new Line2(b, a);
+            }
+            case ARC -> {
+                final Vec2 center = new Vec2(sketch.variable(v[0]), sketch.variable(v[1]));
+                final double radius = sketch.arcRadius(edge);
+                final double start = sketch.arcStart(edge);
+                final double sweep = sketch.arcSweep(edge);
+                return forward ? new Arc2(center, radius, start, sweep)
+                        : new Arc2(center, radius, start + sweep, -sweep);
+            }
+            case BEZIER -> {
+                final Vec2 p0 = new Vec2(sketch.variable(v[0]), sketch.variable(v[1]));
+                final Vec2 c1 = new Vec2(sketch.variable(v[2]), sketch.variable(v[3]));
+                final Vec2 c2 = new Vec2(sketch.variable(v[4]), sketch.variable(v[5]));
+                final Vec2 p3 = new Vec2(sketch.variable(v[6]), sketch.variable(v[7]));
+                return forward ? new Bezier2(p0, c1, c2, p3) : new Bezier2(p3, c2, c1, p0);
+            }
+            default -> throw new IllegalArgumentException("unsupported edge kind: " + edge.kind());
+        }
     }
 
     /** 圆：用折线近似成闭合轮廓（段数由 {@link Sampling} 决定）。 */

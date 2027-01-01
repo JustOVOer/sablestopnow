@@ -358,6 +358,32 @@ if (-not (Test-Path $solverSrc) -or -not (Test-Path $harnessSrc)) {
             ($geomDir + '\api\BackendInfo.java'),
             ($geomDir + '\api\FilletPreviewSpec.java'),
             ($geomDir + '\api\ModelGeometryBackend.java'),
+            ($geomDir + '\api\Vec2.java'),
+            ($geomDir + '\api\Curve2D.java'),
+            ($geomDir + '\api\Line2.java'),
+            ($geomDir + '\api\Circle2.java'),
+            ($geomDir + '\api\Arc2.java'),
+            ($geomDir + '\api\Bezier2.java'),
+            ($geomDir + '\api\Region2D.java'),
+            ($geomDir + '\api\Profile2D.java'),
+            ($geomDir + '\api\Vec3.java'),
+            ($geomDir + '\api\Frame3.java'),
+            ($geomDir + '\api\BodyHandle.java'),
+            ($geomDir + '\api\BooleanOp.java'),
+            ($geomDir + '\api\ExtrudeSpec.java'),
+            ($geomDir + '\api\RevolveSpec.java'),
+            ($geomDir + '\api\TransformSpec.java'),
+            ($geomDir + '\api\EdgeSelector.java'),
+            ($geomDir + '\api\TessellationSpec.java'),
+            ($geomDir + '\api\WireframeSpec.java'),
+            ($geomDir + '\api\BakeSpec.java'),
+            ($geomDir + '\api\TopologyInfo.java'),
+            ($geomDir + '\api\TessellatedMesh.java'),
+            ($geomDir + '\api\MeasureInfo.java'),
+            ($geomDir + '\api\GeometryError.java'),
+            ($geomDir + '\api\BakeResult.java'),
+            ($geomDir + '\api\GeometryKernel.java'),
+            ($geomDir + '\api\GeometryKernelException.java'),
             ($geomDir + '\legacy\LegacyGeometryBackend.java'),
             ($geomDir + '\legacy\Csg.java'),
             ($geomDir + '\legacy\CsgMesh.java'),
@@ -399,6 +425,25 @@ if (-not (Test-Path $solverSrc) -or -not (Test-Path $harnessSrc)) {
                 if (-not $modelLine -or $modelLine.Line -notmatch 'SKETCH_MODEL_CHECK=OK') {
                     $failed.Add('sketch model check failed')
                 }
+            }
+
+            # --- S2 精确轮廓契约：Profile2D 保留 Line/Arc/Circle/Bezier 类型与环/孔嵌套 ---
+            $contractOut = $env:TEMP + '\geometrycontract-gate'
+            Remove-Item -Recurse -Force $contractOut -ErrorAction SilentlyContinue
+            New-Item -ItemType Directory -Force -Path $contractOut | Out-Null
+            & javac -encoding UTF-8 -nowarn -cp ($modelOut + ';' + $modelCp) -d $contractOut ($root + '\tools\GeometryContractCheck.java') 2>&1 |
+                Select-Object -First 15 | ForEach-Object { Write-Host ('  ' + $_) }
+            if (Test-Path ($contractOut + '\GeometryContractCheck.class')) {
+                $contractRun = & java -cp ($contractOut + ';' + $modelOut + ';' + $modelCp) GeometryContractCheck 2>&1
+                $contractRun | Select-String -Pattern 'FAIL ' | ForEach-Object { Write-Host ('  ' + $_.Line) }
+                $contractLine = $contractRun | Select-String -Pattern 'GEOMETRY_CONTRACT_CHECK=' | Select-Object -Last 1
+                if ($contractLine) { Write-Host ('  ' + $contractLine.Line) }
+                if (-not $contractLine -or $contractLine.Line -notmatch 'GEOMETRY_CONTRACT_CHECK=OK') {
+                    $failed.Add('geometry exact-profile contract check failed')
+                }
+            } else {
+                Write-Host '  GEOMETRY_CONTRACT_CHECK=FAIL (compile)'
+                $failed.Add('geometry contract harness failed to compile')
             }
         }
 

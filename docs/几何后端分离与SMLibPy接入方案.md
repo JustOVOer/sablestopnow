@@ -1,6 +1,6 @@
 # 立体几何后端分离与 SMLibPy 接入方案
 
-> 状态：**2027-01-01：许可已统一为 MIT；S0 完成；S1 已开始，门面/legacy 包/外部调用点已落地（Solid 内部几何仍是过渡例外，见 §7 S1）；下一步 S2。**
+> 状态：**2027-01-01：许可已统一为 MIT；S0 完成；S1 门面/legacy/外部调用点已落地；S2 进行中：精确 Profile2D 与 GeometryKernel 契约 DTO 已完成并通过离线契约测试，剩余 FeatureEvaluator、legacy kernel、GeometryOutputAdapter（见 §7 S2）。**
 > 日期：2027-01-01
 > 关联需求：`NextStage/original_requirements.txt` 后端第 1 条（CSG/Manifold 后端分离）。
 > 本轮结论：**可以引入 `smlibpy 0.6.2`，但不能把它当 Java 库直接塞进进程；必须经过
@@ -104,12 +104,16 @@
 ### 下次开工第一步（压缩上下文后从这里继续）
 
 读本文件顶部 + 本节 + §7，再读 Engramory 项目笔记；确认最新提交与工作树。
-**S1 已完成的部分**：`geometry.api` 门面、`GeometryRuntime`、`LegacyGeometryBackend`、
+**S1 已完成**：`geometry.api` 门面、`GeometryRuntime`、`LegacyGeometryBackend`、
 旧类迁入 `geometry.legacy`、UI/服务端/蓝图/Features/Revolve/SketchProfiles 走门面、
-`GeometryBoundaryCheck.ps1`、`verify-all` PASS。**S1 剩余**：`Solid.java` 内部仍直接
-引用 legacy（边界检查显式过渡例外），随 **S2 抽 FeatureEvaluator/几何内核**一起移除。
-因此下一次直接进入 **S2**：先拆 `Solid.placeAllLocked/evaluateSelectedLocked` 的
-特征编排与几何实现，再定义精确 `Profile2D`/`GeometryKernel`。
+`GeometryBoundaryCheck.ps1`、`verify-all` PASS。**S1 过渡例外**：`Solid.java` 内部仍
+直接引用 legacy（边界检查显式例外），随 S2 抽 FeatureEvaluator 时移除。
+**S2 已完成（本轮）**：`SketchProfiles.findExactProfile`（Line/Arc/Circle/Bezier 精确保留）、
+`geometry.api` 的 `Profile2D/Region2D/Curve2D`、`GeometryKernel` 与全部请求/输出/错误
+DTO、离线 `GeometryContractCheck`（46 项）通过；`verify-all -Only sketch` PASS。
+**S2 剩余**：抽 `FeatureEvaluator`、legacy kernel 实现与 `GeometryOutputAdapter`；
+之后进入 S3。下一步先拆 `Solid.placeAllLocked/evaluateSelectedLocked` 的特征编排与
+几何实现，并移除边界检查里的 `sketch/Solid.java` 例外。
 
 ---
 
@@ -1368,7 +1372,23 @@ ping 延迟。合计 **55 项全部通过**。
 6. 旧 legacy kernel 的 `bake` 用现有 `SolidMesh`/`Csg`/`Features` 拼出相同数据；
 7. 静态检查 legacy 包边界；新增 Java 侧接口契约测试（可选，离线）。
 
-验收：
+**已落地（2027-01-01，S2 第一阶段）**：
+- 精确轮廓：`SketchProfiles.findExactProfile` 保留 `Line2/Arc2/Circle2/Bezier2`，
+  复用旧 `nest` 的环/孔归属；旧 `findLoops` 采样路径完全未改。
+- 几何契约 DTO：`Profile2D`、`Region2D`、`Curve2D` 四类曲线、`Vec2/Vec3/Frame3`、
+  `BodyHandle`、`ExtrudeSpec`、`RevolveSpec`、`BooleanOp`、`TransformSpec`、
+  `EdgeSelector`、`TessellationSpec`、`BakeSpec`、`TessellatedMesh`、`TopologyInfo`、
+  `MeasureInfo`、`GeometryError`、`BakeResult`、`GeometryKernel`、`GeometryKernelException`。
+- 离线契约测试：新增 `tools/GeometryContractCheck.java` 并接入 `verify-all`；
+  当前 46 项通过（含精确曲线/开链丢弃/辅助线忽略/构造 DTO 字段校验/空结果错误）。
+- **未完成**：`FeatureEvaluator` 仍未抽出（`Solid.placeAllLocked/evaluateSelectedLocked`
+  仍是旧实现，`Solid.java` 仍在边界白名单）；`LegacyGeometryKernel` 与
+  `GeometryOutputAdapter` 尚未实现，`GeometryKernel` 目前只有接口/契约 DTO。
+- 本轮验证：`.\gradlew.bat compileJava --offline` 成功；
+  `verify-all.ps1 -NoProgress -Only sketch` → `VERIFY_ALL=PASS`，
+  `GEOMETRY_CONTRACT_CHECK=OK checks=46 failures=0`。
+
+验收（最终）：
 - legacy 门面结果保持与 S1 基线一致；
 - 精确轮廓的采样版本与原 `Profile` 在现有断言内一致，非采样曲线路径通过单元测试；
 - 接口契约（字段完整性、空结果/错误）可离线测试。
@@ -1543,6 +1563,16 @@ S1 验证（2027-01-01，实际改代码后）：
   → `Ran 55 tests ... OK`（2027-01-01）。
 - 未做项：用户实机/截图回归；S5 前补做。
 
+S2 第一阶段验证（2027-01-01，当前工作树）：
+- 精确轮廓与内核契约 DTO 已加入 `geometry.api`；`SketchProfiles.findExactProfile` 保留
+  Line/Arc/Circle/Bezier 类型，旧 `findLoops` 采样路径未改变。
+- `.\gradlew.bat compileJava --offline --console=plain` 成功。
+- `powershell -NoProfile -ExecutionPolicy Bypass -File tools\verify-all.ps1 -NoProgress -Only sketch`
+  → `VERIFY_ALL=PASS`；`GEOMETRY_BOUNDARY=OK`（352 文件）；`GEOMETRY_CONTRACT_CHECK=OK checks=46 failures=0`。
+- 全量 `verify-all` 已重跑：`FULL_TYPECHECK=OK`、`OUTLINE_CHECK=OK 14`、`GEOMETRY_BOUNDARY=OK`、
+  `PART_DATA_CHECK=OK 421`、`PARAM_CHECK=OK 23`、GUI 检查全部通过，`VERIFY_ALL=PASS`。
+- 未做：FeatureEvaluator/legacy kernel/GeometryOutputAdapter 尚未实现。
+
 ### 9.2 新增/修改的文件
 
 - 新增：`docs/几何后端分离与SMLibPy接入方案.md`（本文件）
@@ -1566,6 +1596,8 @@ S1 验证（2027-01-01，实际改代码后）：
   `CloneTool`、`ModelUi`、`Features`、`Revolve`、`SketchProfiles`、`Solid`、
   `tools/verify-all.ps1`、`tools/*`、`THIRD-PARTY-NOTICES.md`、`gradle.properties`、
   `build.gradle`、`LICENSE.md`、`README*.md`、`THIRD_PARTY_NOTICES.md`、`THIRD-PARTY-NOTICES.md`。
+- **S2 第一阶段新增（当前工作树）**：`geometry/api/{Vec2,Vec3,Frame3,Curve2D,Line2,Circle2,Arc2,Bezier2,Region2D,Profile2D,BodyHandle,ExtrudeSpec,RevolveSpec,TransformSpec,BooleanOp,EdgeSelector,TessellationSpec,WireframeSpec,BakeSpec,TessellationSpec,TessellatedMesh,TopologyInfo,MeasureInfo,GeometryError,BakeResult,GeometryKernel,GeometryKernelException}.java`；
+  `tools/GeometryContractCheck.java`；修改 `SketchProfiles`（新增 `findExactProfile`）与 `tools/verify-all.ps1`（契约测试 + 离线编译清单）。
 
 ### 9.3 重要结论摘要（给未来的自己）
 
@@ -1576,8 +1608,9 @@ S1 验证（2027-01-01，实际改代码后）：
 - 网格容差必须传绝对值；物理体积必须用精确积分；UV 不能从 Python 逐顶点取。
 - SMLib 面/棱编号只能视为一次求值内的索引；存档继续使用特征参数和 `EdgeRef`。
 - 测试环境：Python 3.14.7 + smlibpy 0.6.2；所有 55 项测试通过。S1 的分离与门面
-  已落地；**下一步是 S2**（抽 FeatureEvaluator、定义 GeometryKernel/精确 Profile2D，
-  并移除 `Solid.java` 的 legacy 过渡例外），而不是让 Python 直接接管整个特征树。
+  已落地；**S2 已先做完精确 Profile2D 与 GeometryKernel 契约 DTO/离线契约测试**；
+  下一步仍是 S2 剩余（抽 FeatureEvaluator、LegacyGeometryKernel、GeometryOutputAdapter，
+  并移除 `Solid.java` 的 legacy 过渡例外），然后再进 S3。
 
 ---
 

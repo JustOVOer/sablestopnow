@@ -129,6 +129,37 @@ public final class SmlibBackendCheck {
                 check(volume < 6.0 && volume > 5.9,
                         "fillet reduces cut volume (got " + volume + ")");
             }
+
+            // Two materials in one body, with cuts whose index scope only applies
+            // to materials above them in the tree.
+            final UUID bodyTwo = UUID.randomUUID();
+            final Sketch matA = rectangleSketch(bodyTwo, "mat-a", 0, 0, 2, 2);
+            final Sketch matB = rectangleSketch(bodyTwo, "mat-b", 5, 0, 7, 2);
+            final Sketch cutA = rectangleSketch(bodyTwo, "cut-a", 0.5, 0.5, 1.5, 1.5);
+            final Sketch cutB = rectangleSketch(bodyTwo, "cut-b", 5.5, 0.5, 6.5, 1.5);
+            final Solid solidA = Solid.create(bodyTwo, matA.id(), 1,
+                    Extrude.Params.oneSided(2));
+            final Solid cutSolidB = Solid.createCut(bodyTwo, cutB.id(), 2,
+                    Extrude.Params.oneSided(5));
+            final Solid solidB = Solid.create(bodyTwo, matB.id(), 3,
+                    Extrude.Params.oneSided(2));
+            final Solid cutSolidA = Solid.createCut(bodyTwo, cutA.id(), 4,
+                    Extrude.Params.oneSided(5));
+            final List<Solid.Placed> multi = backend.placeAll(
+                    List.of(solidA, cutSolidB, solidB, cutSolidA),
+                    List.of(matA, matB, cutA, cutB));
+            check(multi.size() == 2, "multi-material body maps to two Placed entries");
+            if (multi.size() == 2) {
+                check(multi.get(0).solid().id().equals(solidA.id())
+                                && multi.get(1).solid().id().equals(solidB.id()),
+                        "multi-material Placed order follows input material order");
+                check(zeroUv(multi.get(0).mesh()) && zeroUv(multi.get(1).mesh()),
+                        "multi-material meshes came through Smlib backend");
+                check(near(meshVolume(multi.get(0).mesh()), 6.0, 0.02),
+                        "cut above material A applies to A");
+                check(near(meshVolume(multi.get(1).mesh()), 8.0, 0.02),
+                        "cut below material B does not apply to B");
+            }
         } catch (final Throwable error) {
             failures++;
             System.out.println("FAIL unexpected: " + error);

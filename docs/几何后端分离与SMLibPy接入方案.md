@@ -1,6 +1,6 @@
 # 立体几何后端分离与 SMLibPy 接入方案
 
-> 状态：**2027-01-01：许可已统一为 MIT；S0 完成；S1 门面/legacy/外部调用点已落地；S2 进行中：精确 Profile2D、GeometryKernel 契约 DTO、GeometryOutputAdapter 与 FeatureEvaluator.evaluateSelected 已落地，剩余 FeatureEvaluator 的 placeAll 编排与 legacy kernel；S3 已有 Python sidecar、Java SmlibKernel/客户端与 Windows x64 内嵌运行时 jar（20 项 Java 端到端检查全过），sidecar 进程死亡后下一次调用会自动重启；S4 已有过渡后端 SmlibGeometryBackend（多材料+cut+fillet+Mirror/Pattern/Clone + Java 侧 UV 第一阶段，默认 legacy，`-Dsablestopnow.geometry.backend=smlib` 内部开关，94 项检查全过）并让 `Features.of/ofNow` 直接消费其精确拓扑图；S5 已有 legacy-vs-Smlib 影子对比工具 SmlibParityCheck（157 项，14 个场景）与进程内影子开关 `-Dsablestopnow.geometry.backend=shadow`；实机验收清单见 `docs/SMLib后端实机验收清单.md`——详见 §7。**
+> 状态：**2027-01-01：许可已统一为 MIT；S0 完成；S1 门面/legacy/外部调用点已落地；S2 进行中：精确 Profile2D、GeometryKernel 契约 DTO、GeometryOutputAdapter 与 FeatureEvaluator.evaluateSelected 已落地，剩余 FeatureEvaluator 的 placeAll 编排与 legacy kernel；S3 已有 Python sidecar、Java SmlibKernel/客户端与 Windows x64 内嵌运行时 jar（20 项 Java 端到端检查全过），sidecar 进程死亡后下一次调用会自动重启，请求超时会杀死 sidecar；S4 已有过渡后端 SmlibGeometryBackend（多材料+cut+fillet+Mirror/Pattern/Clone + Java 侧 UV 第一阶段，默认 legacy，`-Dsablestopnow.geometry.backend=smlib` 内部开关，94 项检查全过）并让 `Features.of/ofNow` 直接消费其精确拓扑图；S5 已有 legacy-vs-Smlib 影子对比工具 SmlibParityCheck（157 项，14 个场景）与进程内影子开关 `-Dsablestopnow.geometry.backend=shadow`；实机验收清单见 `docs/SMLib后端实机验收清单.md`——详见 §7。**
 > 日期：2027-01-01
 > 关联需求：`NextStage/original_requirements.txt` 后端第 1 条（CSG/Manifold 后端分离）。
 > 本轮结论：**可以引入 `smlibpy 0.6.2`，但不能把它当 Java 库直接塞进进程；必须经过
@@ -1479,10 +1479,11 @@ ping 延迟。合计 **55 项全部通过**。
   的 `-Psablestopnow.smlibPlatform` 可传 `linux-x86_64` / `linux-aarch64` /
   `macos-x86_64` / `macos-aarch64`。Windows x64 路径已复测（zip 32,288,577 字节）；
   **Linux/macOS 运行时目录尚未制作、未实机验证**。
-- **S3 仍待完成**：Linux/macOS 运行时与全平台打包；取消/超时强杀/优先级强化（sidecar
-  进程死亡后下一次 `placeAll` 已会自动重启）；长度前缀或二进制批量帧；生产环境日志/权限策略
-  与实机挂载；`EdgeSelector` 法线消歧与完整 tangent chain、拓扑圆棱 axis/start/sweep 等
-  细化；S4 接入前不得切换默认后端。
+- **S3 仍待完成**：Linux/macOS 运行时与全平台打包；取消/请求优先级强化（超时强杀已落地：
+  `SmlibKernelClient` 超时后关闭写端并 `destroyForcibly` sidecar，下一次 `placeAll` 自动
+  重启；进程死亡后下一次 `placeAll` 也会自动重启）；长度前缀或二进制批量帧；生产环境日志/
+  权限策略与实机挂载；`EdgeSelector` 法线消歧与完整 tangent chain、拓扑圆棱
+  axis/start/sweep 等细化；S4 接入前不得切换默认后端。
 
 验收：
 - 本目录 63 项 Python 测试在 CI/开发机全过（版本 pin）；
@@ -1727,7 +1728,7 @@ S3 第二阶段验证（2027-01-01，Java SmlibKernel）：
   `GEOMETRY_BOUNDARY=OK` 356 文件、`FULL_TYPECHECK=OK`）。
 - **内嵌运行时实测**：`tools/package-smlib-runtime.ps1` → 32,288,577 字节 runtime.zip；
   `gradlew build -Psablestopnow.smlibRuntimeZip=... -Psablestopnow.smlibPlatform=windows-x86_64`
-  → `build/libs/aeronautics-tweaks-toolkit-1.1.1-windows-x86_64.jar`（36,969,536 字节），
+  → `build/libs/aeronautics-tweaks-toolkit-1.1.1-windows-x86_64.jar`（36,969,690 字节），
   jar 内含 `sablestopnow/smlib/windows-x86_64/runtime.zip`、`LICENSE.md` 与
   `THIRD-PARTY-NOTICES.md`；使用全新 `user.home`、不设置任何 Python 系统属性时，
   `SmlibKernelCheck=OK 20`、`SmlibBackendCheck=OK 89`、`SmlibParityCheck=OK 157` 均由
@@ -1755,10 +1756,12 @@ S4 过渡第一阶段验证（2027-01-01，SmlibGeometryBackend）：
   合成 CONE/SPHERE/TORUS 面各返回 6 个有限角 UV 值且两轴跨度均 >0.05；封盖仍由渲染侧
   平面投影；B 样条/自由曲面暂用三平面；未做实机视觉验证。
 - 全量 `verify-all`：`VERIFY_ALL=PASS`（含 `SMLIB_KERNEL_CHECK=OK checks=20`、
-  `SMLIB_BACKEND_CHECK=OK checks=94`、`FULL_TYPECHECK=OK`）。
+  `SMLIB_BACKEND_CHECK=OK checks=94`、`SMLIB_TIMEOUT_CHECK=OK checks=3`、
+  `FULL_TYPECHECK=OK`）。
 - 进程监督验证：强制杀死 sidecar 后，下一次 `placeAll` 自动重开新 sidecar（kernel 实例
-  更换），返回的网格仍来自 SMLib 路径且体积 8。崩溃/超时/未知句柄会标记下次调用前重启；
-  取消/超时强杀/优先级仍待完成。
+  更换），返回的网格仍来自 SMLib 路径且体积 8；使用 `sidecar_slow.py` 让请求挂起时，
+  `SMLIB_TIMEOUT_CHECK=OK checks=3` 验证客户端超时后杀死进程并使 `alive()` 为 false。
+  崩溃/超时/未知句柄会标记下次调用前重启；取消/请求优先级仍待完成。
 - 支持多材料+cut+fillet+Mirror/Pattern（源可为材料/切割/非几何；body 可有 Fillet，主材料
   应用圆角、镜像/阵列副本取圆角前几何）+Clone（evaluateSelected 子集：材料/Cut/圆角，
   可多材料，输出用旧后端 clonePoint/cloneMesh 变换）+UV 第一阶段（平面侧面/圆柱面/
@@ -1808,6 +1811,7 @@ S5 影子对比工具验证（2027-01-01，SmlibParityCheck）：
 - **S3 第二阶段**：`geometry/smlib/SmlibKernelClient.java`、`geometry/smlib/SmlibKernel.java`、`tools/SmlibKernelCheck.java`；更新 `tools/verify-all.ps1`（可选 `smlib` 端到端块）。
 - **S3 第三阶段**：`geometry/smlib/SmlibRuntimeResolver.java`、`tools/package-smlib-runtime.ps1`；`build.gradle` 支持 `sablestopnow.smlibRuntimeZip`/`smlibPlatform` 和平台 jar classifier；打包脚本已自动识别 python.exe/python3/python 并支持任意平台 OutZip。
 - **S3 进程监督第一阶段**：`SmlibKernel.alive()`；`SmlibGeometryBackend` 在崩溃/超时/未知句柄后下一次 `placeAll` 通过 factory 重新打开 sidecar；`SmlibBackendCheck` 增加强杀重启验证。
+- **S3 超时强杀**：`SmlibKernelClient` 请求超时时关闭写端并 `destroyForcibly` sidecar；新增测试辅助 `tools/smlibpy-backend/sidecar_slow.py` 与 `tools/SmlibTimeoutCheck.java`（3 项检查，接入 `verify-all`）。
 - **S4 过渡第一阶段**：`geometry/smlib/SmlibGeometryBackend.java`、`tools/SmlibBackendCheck.java`；`geometry/GeometryRuntime.java` 新增 `-Dsablestopnow.geometry.backend=smlib` 懒加载开关；`tools/verify-all.ps1` 新增 `SmlibBackendCheck`。
 - **S4 拓扑消费第一阶段**：`geometry/eval/GeometryTopologyCache.java`；`Features.of/ofNow` 优先消费后端注册的精确拓扑图；`SmlibGeometryBackend` 在 bake 后注册该图。
 - **S4 UV 第一阶段**：`geometry/eval/GeometryUvPolicy.java`；`GeometryOutputAdapter.toMesh(mesh, topology, planeOrigin, planeNormal)` 重载；`SmlibGeometryBackend` 的 bake 路径填充顶点 UV。

@@ -183,7 +183,8 @@ cmd /c "gradlew.bat build --offline -Psablestopnow.smlibRuntimeZip=.dsh-tmp\smli
 
 本目录的 Python 源码不参与 Gradle 编译；`sidecar.py` 会被打进 `runtime.zip`。
 `sidecar_prototype.py` 只是更早的测试原型。Java `SmlibKernel` 客户端/内嵌运行时
-解析与 sidecar 进程崩溃后下一次调用自动重启已落地；取消/超时强杀/优先级、长度前缀或
-二进制数组帧、Linux/macOS 运行时、实机挂载与 S4 消费端接入仍未完成。真正的中间层设计、分离点、迁移阶段和
+解析、sidecar 进程崩溃后下一次调用自动重启、请求超时后杀死 sidecar 已落地；
+`sidecar_slow.py` 仅用于 `SMLIB_TIMEOUT_CHECK` 测试（不打包进玩家运行时）。取消/请求
+优先级、长度前缀或二进制数组帧、Linux/macOS 运行时、实机挂载与 S4 消费端接入仍未完成。真正的中间层设计、分离点、迁移阶段和
 风险清单见 `docs/几何后端分离与SMLibPy接入方案.md`；实机验收步骤与反馈格式见
 `docs/SMLib后端实机验收清单.md`。

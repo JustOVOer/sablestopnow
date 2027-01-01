@@ -160,7 +160,7 @@ shadow 模式在 `System.err` 输出：
 ## 7. 本机打包冒烟验证记录（2027-01-01）
 
 - 平台 jar：`build/libs/aeronautics-tweaks-toolkit-1.1.1-windows-x86_64.jar`
-  （36,969,536 字节）
+  （36,969,690 字节）
 - jar 内确认存在：
   - `sablestopnow/smlib/windows-x86_64/runtime.zip`
   - `LICENSE.md`

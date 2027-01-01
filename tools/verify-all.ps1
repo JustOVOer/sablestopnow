@@ -297,6 +297,28 @@ if (Want 'smlib') {
             Write-Host '  SMLIB_KERNEL_CHECK=FAIL (compile)'
             $failed.Add('S3 SmlibKernelCheck failed to compile')
         }
+        $smlibSlow = $root + '\tools\smlibpy-backend\sidecar_slow.py'
+        if (Test-Path $smlibSlow) {
+            $smlibTimeoutOut = $env:TEMP + '\smlibtimeout-gate'
+            Remove-Item -Recurse -Force $smlibTimeoutOut -ErrorAction SilentlyContinue
+            New-Item -ItemType Directory -Force -Path $smlibTimeoutOut | Out-Null
+            & javac -encoding UTF-8 -nowarn -cp $smlibCp -d $smlibTimeoutOut ($root + '\tools\SmlibTimeoutCheck.java') 2>&1 |
+                Select-Object -First 20 | ForEach-Object { Write-Host ('  ' + $_) }
+            if (Test-Path ($smlibTimeoutOut + '\SmlibTimeoutCheck.class')) {
+                $smlibTimeoutRun = & java "-Dsablestopnow.smlib.python=$smlibPy" "-Dsablestopnow.smlib.sidecar=$smlibSlow" -cp ($smlibTimeoutOut + ';' + $smlibCp) SmlibTimeoutCheck 2>&1
+                $smlibTimeoutRun | Select-String -Pattern 'FAIL ' | ForEach-Object { Write-Host ('  ' + $_.Line) }
+                $smlibTimeoutLine = $smlibTimeoutRun | Select-String -Pattern 'SMLIB_TIMEOUT_CHECK=' | Select-Object -Last 1
+                if ($smlibTimeoutLine) { Write-Host ('  ' + $smlibTimeoutLine.Line) }
+                if (-not $smlibTimeoutLine -or $smlibTimeoutLine.Line -notmatch 'SMLIB_TIMEOUT_CHECK=OK') {
+                    $failed.Add('S3 SMLib timeout supervision check failed')
+                }
+            } else {
+                Write-Host '  SMLIB_TIMEOUT_CHECK=FAIL (compile)'
+                $failed.Add('SmlibTimeoutCheck failed to compile')
+            }
+        } else {
+            Write-Host '  SMLIB_TIMEOUT_CHECK=SKIP (sidecar_slow.py unavailable)'
+        }
         $smlibJoml = Get-ChildItem (Join-Path $env:USERPROFILE '.gradle\caches\modules-2\files-2.1\org.joml') -Recurse -Filter 'joml-*.jar' -ErrorAction SilentlyContinue | Where-Object { $_.Name -notmatch 'sources|javadoc' } | Select-Object -First 1
         $smlibMerged = Get-ChildItem ($root + '\build\moddev\artifacts') -Filter 'neoforge-*-merged.jar' -ErrorAction SilentlyContinue | Select-Object -First 1
         if ($smlibJoml -and $smlibMerged) {

@@ -214,10 +214,13 @@ public final class SmlibKernelClient implements AutoCloseable {
             response = future.get(timeoutMs, TimeUnit.MILLISECONDS);
         } catch (final TimeoutException error) {
             pending.remove(id);
+            abort("SMLib sidecar timed out on " + op + " after " + timeoutMs
+                    + " ms; process killed");
             throw new GeometryKernelException(new GeometryError(
                     GeometryError.Code.KERNEL_TIMEOUT, op,
                     "SMLib sidecar did not answer within " + timeoutMs + " ms",
-                    "the request may still be running; check sidecar stderr", true, Map.of()));
+                    "the process was killed; the next geometry call will restart it",
+                    true, Map.of()));
         } catch (final InterruptedException error) {
             pending.remove(id);
             Thread.currentThread().interrupt();
@@ -284,6 +287,19 @@ public final class SmlibKernelClient implements AutoCloseable {
         } catch (final IOException ignored) {
             // Stream closed during shutdown.
         }
+    }
+
+    private void abort(final String reason) {
+        closed = true;
+        try {
+            writer.close();
+        } catch (final IOException ignored) {
+            // Best-effort.
+        }
+        if (process.isAlive()) {
+            process.destroyForcibly();
+        }
+        failPending(reason);
     }
 
     private void failPending(final String message) {

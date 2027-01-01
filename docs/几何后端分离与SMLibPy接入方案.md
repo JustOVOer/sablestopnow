@@ -942,9 +942,9 @@ src/main/java/com/ovo/sablestopnow/
      numpy 或打补丁用纯 NumPy 基础 ufunc 替代，再测试全部 55 项。收益可能 6–10 MB 压缩
      （粗估），工作量中等、需维护分支；若无 BLAS 的 numpy 构建，smlibpy 的 `_core.pyd`
      与 Python 运行时仍在。
-   - **改用 `smlibwasm`（WASM）**：官方 README 标称浏览器加载约 2.9 MB（含 2.2 MB wasm +
-     0.6 MB 库/字体）brotli 压缩，不需要 Python/numpy/OpenBLAS；但需要 Java 侧 Wasm/JS
-     运行时集成，尚未验证，不能直接承诺兼容。可作为研究项。
+   - **改用 `smlibwasm`（WASM）**：官方文档称浏览器加载约 2.9 MB（brotli）；npm 0.6.2
+     包解压 12.47 MB / zip 4.20 MB（wasm 文件 9.43 MB），不需要 Python/numpy/OpenBLAS；
+     但 Java 侧没有现成宿主，Node sidecar 还要带 Node 运行时（详见 §6.0.E）。可作为研究项。
    - **native JNI 直连 SMLib C++ 内核**：去掉 Python/numpy/OpenBLAS，体积和启动都可能更优，
      但需要自己编译/维护多平台原生库并改桥接；远期选项。
    - **UPX 等二进制压缩**：可尝试进一步压缩 DLL，但可能引发杀毒误报、签名/加载问题；
@@ -957,6 +957,57 @@ src/main/java/com/ovo/sablestopnow/
      所有裁剪/编译版本必须重跑 55 项测试并保留许可文件；
    - 发布前把“剪枝清单/补丁”写进构建脚本与 `THIRD-PARTY-NOTICES.md`，避免以后升级
      smlibpy/numpy 时静默丢失功能。
+
+#### E. smlibwasm 与 native JNI：代价、好处、区别
+
+> 2027-01-01 初步实测：在 Node 24.20.0 上拉取
+> `@classcad/smlibwasm 0.6.2`（license `MIT AND Apache-2.0 AND OFL-1.1`）并跑通了
+> `Box`、`Rectangle.extrude`、`cut`、`tessellate` 等基本调用。官方文档只承诺浏览器和
+> Node（Node ≥22.18），没有 Java 绑定；包信息和用法见
+> <https://smlibpy.classcad.ch/docs/javascript/>。
+> 这里只做原型验证，还没有把 55 项测试完整移植到 JS/WASM。
+
+| 维度 | Python sidecar（现状） | smlibwasm | native JNI / JNA |
+|---|---|---|---|
+| 本质 | CPython 加载 smlibpy（C++ 扩展 + numpy） | 同一 SMLib 内核编译成 WebAssembly，JS/TS API 与 smlibpy 同名同形（camelCase） | 把 SMLib C/C++ 内核直接编译成动态库，用 JNI 或 JNA 暴露给 JVM |
+| Java 接入 | mod 启动 Python 子进程；已有测试/协议 | 官方支持浏览器和 Node；**Java 没有现成宿主**。最容易落地的是 Node sidecar；若要在 JVM 内直跑，需要自己嵌 GraalJS+GraalWasm 或其它 JS/WASM 引擎 | 直接在同 JVM 进程内加载；项目已有 JNA + 原生库打包经验 |
+| 运行时依赖 | Python 3.10–3.15 + smlibpy + numpy（OpenBLAS） | Node ≥22.18（若 Node sidecar）或无额外运行时（若自己嵌 JS/WASM 引擎） | 无 Python/Node/numpy；需要各平台原生动态库和 C++ 运行时（JNA 亦同） |
+| 单平台体积（Windows x64 实测/估算） | 解压 95.93 MB / zip 35.44 MB；安全剪枝后 78.05 / 29.97 MB | npm 包解压 12.47 MB / zip 4.20 MB（wasm 9.43 MB）；但 Node 24.20.0 的 `node.exe` 单独 93.38 MB / zip 34.67 MB，因此 **Node sidecar 约 105.85 MB 解压 / 38.87 MB 压缩**，并未比 Python 剪枝版小 | 预计显著小于前两者；参考 smlibpy `_core.pyd` 16.04 MB 压缩后 6.61 MB。实际 JNI 库取决于编译裁剪，**尚未构建，不能报准确数字** |
+| 启动 | Python sidecar 约 1.2–2.0 s（需预热） | Node 24.20.0 + smlibwasm：约 0.7 s（首次几何调用含 wasm 懒加载；Node 侧依赖用户已有/随包安装） | JVM 已启动，库加载快；初始化时间取决于内核，预计最低 |
+| 调用性能 | Python ↔ 子进程 IPC + smlibpy Python 层 | wasm 计算通常接近原生但一般略慢；Node sidecar 仍有 IPC/JSON 或二进制传输 | 直接 JNI/JNA 调用，最低延迟、无跨进程搬运；但 JNI 边界/数组拷贝需设计 |
+| 稳定性/崩溃 | 内核崩溃只影响子进程；sidecar 可重启 | wasm 有沙箱；官方 `KernelWorker` 可在崩溃后重启内核；Node 子进程本身也被隔离 | **内核 bug 会直接崩溃 Minecraft JVM**；需要自己复刻 smlibpy 的部分守卫或额外子进程隔离，这会抵消“无进程边界”的优势 |
+| API/工程成熟度 | 参考实现；55 项测试已全过；有完整 Python 桥接层 | 与 smlibpy 同一 API/版本 0.6.2；核心几何/拓扑/网格已导出，但我们尚未移植全部 55 项测试 | 没有现成 Java 绑定；需要自己实现 profile→BRep、布尔/圆角、拓扑/网格分组、错误处理、内存/句柄生命周期等大量桥接逻辑。smlibpy 的 Python 层与 27 个内核补丁也是重要工作量 |
+| 跨平台 | Windows/Linux/macOS（Python 解释器需打包或用户安装） | 一份 wasm 模块跨平台，但每个平台仍需 JS/WASM 宿主（Node 等） | 每个 OS/arch 各自编译、签名、测试（Windows x64、Linux x64/aarch64、macOS x64/arm64） |
+| 维护/升级 | smlibpy 0.6.2 pin；和上游同步相对容易 | 同 smlibpy 源码构建 WASM；Node 版本/ESM/wasm 加载方式需跟踪 | 需维护 C++ fork、内核补丁、JNI/JNA ABI、各平台构建链；上游 SMLib 已 frozen，长期维护成本最高 |
+
+**直白评价：**
+
+- **smlibwasm 好用在“API”**：它几乎就是 smlibpy 的 JS 版本，已有同样的建模/布尔/
+  圆角/拓扑/网格/测量接口，且没有 Python/numpy/OpenBLAS；Node 24 上跑通基本操作。
+  **不好用在“Java 集成”**：它不是 Java 库，也不是浏览器里唯一运行方式。最容易做的是
+  再开一个 Node sidecar，但这会把 Node 的 93 MB 可执行文件/约 35 MB 压缩包带回来，
+  总包体反而比 Python 方案更大；如果考虑塞进 JVM 的 GraalJS/GraalWasm 或其它 WASM
+  运行时，ESM、top-level await、动态 wasm 加载、KernelWorker、内存/性能都要自己验证，
+  运行时 JAR 本身也可能很大，本轮没有验证。
+- **native JNI/JNA 好用在“运行时”**：没有外部进程、没有 Python/Node/numpy/OpenBLAS，
+  调用和启动最快，体积上限最小，最适合最终“像普通 mod 一样开箱即用”的目标。
+  **不好用在“工程量和稳定性”**：这不是加一个依赖，而是要把 SMLib + 桥接层变成
+  项目自己维护的多平台原生组件；现有 smlibpy 的 27 个内核补丁、Python API 里的
+  校验/兜底/错误处理都要在 C++/Java 侧重做或移植。内核崩溃会带走游戏进程，必须
+  用测试和/或子进程隔离兜住。
+- **对比结论**：
+  1. 只要 Python sidecar 可以接受，**当前继续用它最稳**（55 项测试 + 打包样本）；
+  2. 想摆脱 Python 但能接受 Node/JS/WASM 生态 → 先做 **smlibwasm + Node sidecar
+     原型**；它不会比剪枝后的 Python 方案更小，但可能启动更快、依赖更单纯，
+     且 wasm/Worker 的崩溃隔离更好；若要求“Java 进程内零外部运行时”，还要自己解决
+     JS/WASM 宿主，不建议直接承诺。
+  3. 最终要把 mod 做小、做快、开箱即用且愿意投入原生开发 → **native JNI/JNA 直连**
+     是正确方向，但应先稳定后端接口/测试，再分平台逐步实现（建议先用 JNA + C ABI
+     验证 Windows x64，再评估是否值得做 JNI 和全平台）。
+- **一个容易误判的点**：JNI 直连并不自动等于“更安全”。SMLib 是 C++ 内核，直接放进
+  游戏进程意味着它的一次越界/断言失败会让整个 Minecraft 崩溃；如果为此再加子进程
+  隔离，则仍然有进程边界，只是不用 Python/Node 运行时。是否值得取决于你们对
+  崩溃隔离、体积和开发成本的取舍。
 
 ### 6.1 依据与许可
 
@@ -1085,7 +1136,7 @@ ping 延迟。合计 **55 项全部通过**。
 | **A. 外部 Python sidecar（推荐先做）** | mod 启动 Python 子进程（venv/系统 Python 3.10–3.15 + smlibpy 0.6.2 + numpy），stdio JSON/binary 协议 | 最快验证；崩溃隔离；升级简单；不污染 JVM classpath | 用户需要 Python 环境；进程启动/传输开销；不适合“开箱即用”发布 |
 | B. 按平台打包 sidecar | 每个 OS/架构带 CPython + numpy + smlibpy wheel，解压运行 | 用户体验好、无需装 Python | Windows x64 实测：解压 95.93 MB / 压缩 35.44 MB；多平台矩阵（Windows/Linux x64+arm64/macOS 11+）体积大（粗估全平台 >150 MB 压缩）；许可 NOTICE/升级维护；反病毒/启动延迟；Linux/macOS 无官方 Windows 式 embeddable，需独立 Python 分发或用户 Python |
 | C. JNI 直连 SMLib C++ | 自己写 C++ JNI 层，跳过 smlibpy/numpy/Python | 无 Python 依赖、可能更快/更小 | 需要自行编译/维护多平台 native + Apache-2.0 声明；不是“引入 smlibpy”；工程量大，适合后期 |
-| D. smlibwasm + Java Wasm 运行时 | 用 `smlibwasm` 的 WebAssembly 版本 | 无 Python，浏览器同款 | 仍需 Java Wasm 运行时集成（GraalWasm/Wasmtime 等），生态/打包/性能未在本轮验证，不推荐现在做 |
+| D. smlibwasm + JS/WASM 宿主 | 用 `smlibwasm` 的 WebAssembly 版本（Node sidecar，或自行嵌 JS/WASM 引擎） | 无 Python/numpy/OpenBLAS；API 与 smlibpy 一致；wasm 沙箱/Worker 隔离 | Node sidecar 实测约 105.85 MB 解压 / 38.87 MB 压缩（Node 24.20.0 + 包），不比 Python 剪枝版小；Java 内嵌宿主未验证。详见 §6.0.E |
 
 **建议**：本轮/下一阶段先用 **A** 完成集成与回归（开发/测试环境可控），同时把
 sidecar 协议与打包边界设计为可替换；在准备面向玩家发布前，再根据目标平台决定
@@ -1260,9 +1311,10 @@ MIT；统一之前不应发布。无论选哪一种，smlibpy/SMLib/numpy/Python
 
 1. **正式发布的运行方式**：是否接受“外部 Python 3.10–3.15 环境 + `smlibpy 0.6.2`”
    作为前置条件？还是必须做到玩家无需安装 Python（则按平台打包 sidecar：Windows
-   x64 已实测解压 95.93 MB / 压缩 35.44 MB；全平台粗估 >150 MB 压缩，或以后写 JNI）？
+   x64 已实测解压 95.93 MB / 压缩 35.44 MB，剪枝后 78.05/29.97 MB；全平台粗估
+   >150 MB 压缩；smlibwasm/Node、native JNI 的对比见 §6.0.E）？
    **建议**：开发/测试阶段先用 external Python；发布前按平台选择打包方案，先不阻塞
-   S3 的实现。
+   S3 的实现；如果最终必须无外部运行时，再把 native JNI 作为正式路线。
 2. **替换范围**：确认按本文“整套实体内核（基础体+布尔+圆角+变换+拓扑/网格/测量）”
    替换，而不是只替换布尔/Manifold。**建议**：整套，否则 NURBS 精确性在入口丢失。
 3. **物理代理**：确认“碰撞盒/体素/凸分解继续留在 Java 前端，后端只给网格和精确

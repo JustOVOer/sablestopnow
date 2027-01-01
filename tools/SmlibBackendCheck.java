@@ -2,7 +2,11 @@
 // Requires the development or embedded SMLib runtime configuration used by SmlibKernel.open().
 // Usage: java -cp "<build classes>;<gson>;<joml>;<minecraft>" SmlibBackendCheck
 
+import com.ovo.sablestopnow.geometry.api.TessellatedMesh;
+import com.ovo.sablestopnow.geometry.api.TopologyInfo;
+import com.ovo.sablestopnow.geometry.api.Vec3;
 import com.ovo.sablestopnow.geometry.eval.GeometryTopologyCache;
+import com.ovo.sablestopnow.geometry.eval.GeometryUvPolicy;
 import com.ovo.sablestopnow.geometry.smlib.SmlibGeometryBackend;
 import com.ovo.sablestopnow.sketch.Extrude;
 import com.ovo.sablestopnow.sketch.Features;
@@ -130,6 +134,43 @@ public final class SmlibBackendCheck {
         } catch (final ReflectiveOperationException | InterruptedException error) {
             throw new RuntimeException(error);
         }
+    }
+
+    private static boolean allFinite(final double[] values) {
+        if (values == null) {
+            return false;
+        }
+        for (final double value : values) {
+            if (!Double.isFinite(value)) {
+                return false;
+            }
+        }
+        return true;
+    }
+
+    private static double uvSpanOf(final double[] uv, final int offset) {
+        double min = Double.MAX_VALUE;
+        double max = -Double.MAX_VALUE;
+        for (int k = 0; k < 3; k++) {
+            final double value = uv[k * 2 + offset];
+            min = Math.min(min, value);
+            max = Math.max(max, value);
+        }
+        return max - min;
+    }
+
+    private static double[] syntheticSurfaceUvs(final TopologyInfo.FaceKind kind,
+                                                final double[] positions,
+                                                final TopologyInfo.AxisRef axis,
+                                                final Double radius,
+                                                final Double majorRadius) {
+        final TessellatedMesh mesh = new TessellatedMesh(positions, new int[] {0, 1, 2}, null,
+                new int[] {0}, null);
+        final TopologyInfo.FaceInfo face = new TopologyInfo.FaceInfo(0, kind, 1.0,
+                new Vec3(0, 0, 0), false, null, axis, radius, majorRadius, null,
+                List.of(), List.of());
+        final TopologyInfo topology = new TopologyInfo(List.of(face), List.of(), List.of());
+        return GeometryUvPolicy.cornerUvs(mesh, topology, null, null);
     }
 
     private static Sketch circleSketch(final UUID body, final String name,
@@ -537,6 +578,42 @@ public final class SmlibBackendCheck {
                                 && fromSmlibBackend(pfsResult.get(2).mesh()),
                         "pattern fillet-source meshes came through Smlib backend");
             }
+
+            // Synthetic UV policy checks for cone / sphere / torus faces.
+            final TopologyInfo.AxisRef yAxis = new TopologyInfo.AxisRef(
+                    new Vec3(0, 0, 0), new Vec3(0, 1, 0));
+            final double[] coneUv = syntheticSurfaceUvs(TopologyInfo.FaceKind.CONE,
+                    new double[] {1, 0, 0,
+                            Math.cos(0.2), 0, Math.sin(0.2),
+                            1.2, 0.5, 0}, yAxis, null, null);
+            check(coneUv != null && coneUv.length == 6,
+                    "cone UV produces six corner values");
+            check(allFinite(coneUv) && uvSpanOf(coneUv, 0) > 0.05
+                            && uvSpanOf(coneUv, 1) > 0.05,
+                    "cone UV spans angle and height");
+            final double phi = 0.3;
+            final double[] sphereUv = syntheticSurfaceUvs(TopologyInfo.FaceKind.SPHERE,
+                    new double[] {2, 0, 0,
+                            2 * Math.cos(0.2), 0, 2 * Math.sin(0.2),
+                            2 * Math.cos(phi), 2 * Math.sin(phi), 0},
+                    yAxis, 2.0, null);
+            check(sphereUv != null && sphereUv.length == 6,
+                    "sphere UV produces six corner values");
+            check(allFinite(sphereUv) && uvSpanOf(sphereUv, 0) > 0.05
+                            && uvSpanOf(sphereUv, 1) > 0.05,
+                    "sphere UV spans longitude and latitude");
+            final double[] torusUv = syntheticSurfaceUvs(TopologyInfo.FaceKind.TORUS,
+                    new double[] {2.5, 0, 0,
+                            2.5 * Math.cos(0.2), 0, 2.5 * Math.sin(0.2),
+                            (2 + 0.5 * Math.cos(0.2)) * Math.cos(0.1),
+                            0.5 * Math.sin(0.2),
+                            (2 + 0.5 * Math.cos(0.2)) * Math.sin(0.1)},
+                    yAxis, 0.5, 2.0);
+            check(torusUv != null && torusUv.length == 6,
+                    "torus UV produces six corner values");
+            check(allFinite(torusUv) && uvSpanOf(torusUv, 0) > 0.05
+                            && uvSpanOf(torusUv, 1) > 0.05,
+                    "torus UV spans tube angle and around-axis angle");
 
             // Process supervision: kill the sidecar and verify the backend restarts it
             // on the next geometry call instead of staying permanently dead.

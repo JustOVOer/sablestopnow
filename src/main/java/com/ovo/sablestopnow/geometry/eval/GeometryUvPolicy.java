@@ -82,6 +82,16 @@ public final class GeometryUvPolicy {
                     && face.axis() != null && face.radius() != null
                     && face.radius() > 1.0e-12) {
                 uv = cylindrical(p, face.axis(), face.radius());
+            } else if (face != null && face.kind() == TopologyInfo.FaceKind.TORUS
+                    && face.axis() != null && face.radius() != null
+                    && face.majorRadius() != null) {
+                uv = torus(p, face.axis(), face.radius(), face.majorRadius());
+            } else if (face != null && face.kind() == TopologyInfo.FaceKind.CONE
+                    && face.axis() != null) {
+                uv = cone(p, face.axis());
+            } else if (face != null && face.kind() == TopologyInfo.FaceKind.SPHERE
+                    && face.axis() != null && face.radius() != null) {
+                uv = sphere(p, face.axis(), face.radius());
             } else if (face != null && face.planar() && face.plane() != null) {
                 uv = planar(p, vec(face.plane().normal()), normal, origin);
             } else {
@@ -188,6 +198,119 @@ public final class GeometryUvPolicy {
             uv[k * 2 + 1] = height[k];
         }
         return uv;
+    }
+
+    private static double[] cone(final Vector3d[] p, final TopologyInfo.AxisRef axis) {
+        final AxisFrame f = frame(axis);
+        if (f == null) {
+            return triplanar(p, new Vector3d(0, 1, 0));
+        }
+        final double[] angle = new double[3];
+        final double[] height = new double[3];
+        final double[] radial = new double[3];
+        for (int k = 0; k < 3; k++) {
+            final Vector3d rel = new Vector3d(p[k]).sub(f.origin);
+            final double z = rel.dot(f.d);
+            final Vector3d offAxis = new Vector3d(rel).fma(-z, f.d);
+            radial[k] = offAxis.length();
+            angle[k] = Math.atan2(offAxis.dot(f.e2), offAxis.dot(f.e1));
+            height[k] = z;
+        }
+        unwrap(angle);
+        final double[] uv = new double[6];
+        for (int k = 0; k < 3; k++) {
+            uv[k * 2] = radial[k] * angle[k];
+            uv[k * 2 + 1] = height[k];
+        }
+        return uv;
+    }
+
+    private static double[] sphere(final Vector3d[] p, final TopologyInfo.AxisRef axis,
+                                   final double radius) {
+        final AxisFrame f = frame(axis);
+        if (f == null) {
+            return triplanar(p, new Vector3d(0, 1, 0));
+        }
+        final double[] angle = new double[3];
+        final double[] latitude = new double[3];
+        for (int k = 0; k < 3; k++) {
+            final Vector3d rel = new Vector3d(p[k]).sub(f.origin);
+            final double z = rel.dot(f.d);
+            final Vector3d offAxis = new Vector3d(rel).fma(-z, f.d);
+            angle[k] = Math.atan2(offAxis.dot(f.e2), offAxis.dot(f.e1));
+            latitude[k] = Math.atan2(z, offAxis.length());
+        }
+        unwrap(angle);
+        final double[] uv = new double[6];
+        for (int k = 0; k < 3; k++) {
+            uv[k * 2] = radius * angle[k];
+            uv[k * 2 + 1] = radius * latitude[k];
+        }
+        return uv;
+    }
+
+    private static double[] torus(final Vector3d[] p, final TopologyInfo.AxisRef axis,
+                                  final double minorRadius, final double majorRadius) {
+        final AxisFrame f = frame(axis);
+        if (f == null) {
+            return triplanar(p, new Vector3d(0, 1, 0));
+        }
+        final double[] angle = new double[3];
+        final double[] tube = new double[3];
+        for (int k = 0; k < 3; k++) {
+            final Vector3d rel = new Vector3d(p[k]).sub(f.origin);
+            final double z = rel.dot(f.d);
+            final Vector3d offAxis = new Vector3d(rel).fma(-z, f.d);
+            angle[k] = Math.atan2(offAxis.dot(f.e2), offAxis.dot(f.e1));
+            tube[k] = Math.atan2(z, offAxis.length() - majorRadius);
+        }
+        unwrap(angle);
+        unwrap(tube);
+        final double[] uv = new double[6];
+        for (int k = 0; k < 3; k++) {
+            uv[k * 2] = majorRadius * angle[k];
+            uv[k * 2 + 1] = minorRadius * tube[k];
+        }
+        return uv;
+    }
+
+    private static final class AxisFrame {
+        final Vector3d origin;
+        final Vector3d d;
+        final Vector3d e1;
+        final Vector3d e2;
+
+        AxisFrame(final Vector3d origin, final Vector3d d, final Vector3d e1,
+                  final Vector3d e2) {
+            this.origin = origin;
+            this.d = d;
+            this.e1 = e1;
+            this.e2 = e2;
+        }
+    }
+
+    @Nullable
+    private static AxisFrame frame(final TopologyInfo.AxisRef axis) {
+        final Vector3d d = vec(axis.direction());
+        if (d.lengthSquared() < 1.0e-24) {
+            return null;
+        }
+        d.normalize();
+        final Vector3d ref = Math.abs(d.y) > 0.9 ? new Vector3d(1, 0, 0) : new Vector3d(0, 1, 0);
+        final Vector3d e1 = new Vector3d(d).cross(ref).normalize();
+        final Vector3d e2 = new Vector3d(d).cross(e1).normalize();
+        return new AxisFrame(vec(axis.origin()), d, e1, e2);
+    }
+
+    private static void unwrap(final double[] angle) {
+        for (int k = 1; k < 3; k++) {
+            while (angle[k] - angle[0] > Math.PI) {
+                angle[k] -= 2.0 * Math.PI;
+            }
+            while (angle[k] - angle[0] < -Math.PI) {
+                angle[k] += 2.0 * Math.PI;
+            }
+        }
     }
 
     private static double[] triplanar(final Vector3d[] p, final Vector3d normal) {

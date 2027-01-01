@@ -133,17 +133,18 @@ Java 侧已新增 `geometry/smlib/SmlibKernelClient.java` 与 `SmlibKernel.java`
 本地 venv、`build/classes/java/main`、Gson 与 annotations 可用时自动编译并运行它
 （20 项检查），缺失时打印 SKIP。开发路径使用外部 Python；发布路径使用下面的内嵌运行时。
 
-S4 过渡后端 `SmlibGeometryBackend` 的 harness 是 `tools/SmlibBackendCheck.java`（79 项），
+S4 过渡后端 `SmlibGeometryBackend` 的 harness 是 `tools/SmlibBackendCheck.java`（85 项），
 在同一 `smlib` 块中运行（需要 JOML 与 merged Minecraft artifact）；它把真实 Sketches/
 Solids（多材料+cut+fillet、index 切割作用范围、Mirror/Pattern/Clone 副本、Clone 选中
 材料/Cut/圆角子集、Fillet+Mirror、指向切割 id 的 Fillet 重新归属、镜像/阵列产物上的
-Fillet、镜像/阵列的圆角源、Circle 拉伸圆柱）
+Fillet、镜像/阵列的圆角源、Circle 拉伸圆柱、Cone/Sphere/Torus 合成 UV）
 交给 SMLib 后端并检查
 `Placed` 网格/线框/体素碰撞盒、以及
 `GeometryTopologyCache` 注册后 `Features.ofNow` 是否直接命中精确拓扑图。UV 由
 `GeometryUvPolicy` 生成（平面侧面按草图法线对齐、圆柱面 radius*解缠角度+轴向 v、其他面
-三平面兜底；封盖仍由渲染侧平面投影）；harness 检查 box 侧面 UV 非零与半径 1 圆柱 u 跨度
-约 2π，但尚未做实机视觉验证。内部开关为 `-Dsablestopnow.geometry.backend=smlib`；默认仍是
+圆锥/球/圆环按轴/半径/主半径映射、其余三平面兜底；封盖仍由渲染侧平面投影）；harness 检查
+box 侧面 UV 非零、半径 1 圆柱 u 跨度约 2π，以及合成 Cone/Sphere/Torus 面的 6 个有限 UV
+值且两轴跨度 >0.05；尚未做实机视觉验证。内部开关为 `-Dsablestopnow.geometry.backend=smlib`；默认仍是
 legacy，且不支持的特征整体回退 legacy。
 
 S5 影子对比工具 `tools/SmlibParityCheck.java`（146 项，13 个场景）在同一 `smlib` 块中运行：

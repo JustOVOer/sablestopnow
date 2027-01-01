@@ -1,7 +1,6 @@
-package com.ovo.sablestopnow.client.manifold;
+package com.ovo.sablestopnow.geometry.legacy;
 
 import com.ovo.sablestopnow.sketch.Solid;
-import com.ovo.sablestopnow.sketch.csg.Csg;
 import org.joml.Vector3d;
 
 import java.util.ArrayList;

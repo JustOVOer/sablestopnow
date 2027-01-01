@@ -4,6 +4,7 @@ import com.ovo.sablestopnow.SablestopNow;
 import com.ovo.sablestopnow.anim.AnimGroupRef;
 import com.ovo.sablestopnow.anim.Animation;
 import com.ovo.sablestopnow.anim.AnimationData;
+import com.ovo.sablestopnow.geometry.GeometryRuntime;
 import com.ovo.sablestopnow.part.AssemblyMate;
 import com.ovo.sablestopnow.part.AssemblyMateNetworking;
 import com.ovo.sablestopnow.part.PartDefinition;
@@ -509,7 +510,7 @@ public final class ModelBlueprintCodec {
             return;
         }
         final List<Sketch> sketches = SketchData.get(level).ofPart(partId);
-        final List<Solid.Placed> placed = Solid.placeAll(solids, sketches);
+        final List<Solid.Placed> placed = GeometryRuntime.backend().placeAll(solids, sketches);
         if (placed.isEmpty()) {
             return;
         }

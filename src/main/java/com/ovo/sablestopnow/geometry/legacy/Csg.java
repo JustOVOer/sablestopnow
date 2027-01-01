@@ -35,7 +35,7 @@
  * <p>⚠ 已知边界（与 csg.js 相同）：浮点 BSP 不是精确谓词 ⇒ 输入**不封闭**
  * 或**极端共面/退化三角形**时可能出现漏面。调用方要先保证输入是封闭网格。
  */
-package com.ovo.sablestopnow.sketch.csg;
+package com.ovo.sablestopnow.geometry.legacy;
 
 import java.util.ArrayList;
 import java.util.Collections;

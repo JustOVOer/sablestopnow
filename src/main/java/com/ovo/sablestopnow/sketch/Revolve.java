@@ -1,5 +1,6 @@
 package com.ovo.sablestopnow.sketch;
 
+import com.ovo.sablestopnow.geometry.GeometryRuntime;
 import org.joml.Quaterniond;
 import org.joml.Vector3d;
 
@@ -485,14 +486,6 @@ public final class Revolve {
                                                   final Params params,
                                                   final int steps) {
         try {
-            java.lang.reflect.Method method = MANIFOLD_REVOLVE;
-            if (method == null) {
-                final Class<?> bridge = Class.forName(
-                        "com.ovo.sablestopnow.client.manifold.ManifoldBridge");
-                method = bridge.getMethod("revolve", java.util.List.class, int.class,
-                        double.class);
-                MANIFOLD_REVOLVE = method;
-            }
             final SketchPlane plane = sketch.plane();
             if (plane == null) {
                 diag("manifold-revolve plane null");
@@ -552,8 +545,8 @@ public final class Revolve {
                 diag("manifold-revolve no contours");
                 return null;
             }
-            final SolidMesh.Mesh raw = (SolidMesh.Mesh) method.invoke(
-                    null, contours, Math.max(8, steps), 360.0);
+            final SolidMesh.Mesh raw = GeometryRuntime.backend().revolveContours(
+                    contours, Math.max(8, steps), 360.0);
             if (raw == null || raw.isEmpty()) {
                 diag("manifold-revolve raw null/empty");
                 return null;
@@ -624,8 +617,6 @@ public final class Revolve {
         }
         return a * 0.5;
     }
-
-    private static volatile java.lang.reflect.Method MANIFOLD_REVOLVE;
 
     /** 统一环的走向（外圈 CCW、孔 CW）✓。 */
     private static List<double[]> orientRing(final List<double[]> ring,

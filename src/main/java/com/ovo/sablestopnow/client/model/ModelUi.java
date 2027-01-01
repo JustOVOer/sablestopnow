@@ -1,6 +1,8 @@
 package com.ovo.sablestopnow.client.model;
 
 
+import com.ovo.sablestopnow.geometry.GeometryRuntime;
+import com.ovo.sablestopnow.geometry.api.FilletPreviewSpec;
 import com.ovo.sablestopnow.client.gui.lib.Anim;
 import com.ovo.sablestopnow.client.gui.lib.Button;
 import com.ovo.sablestopnow.client.gui.lib.Checkbox;
@@ -3243,14 +3245,14 @@ public final class ModelUi {
                             new org.joml.Vector3d(seg0[3], seg0[4], seg0[5]);
                     // ★ 网格直接给"两个相邻面 + 凸凹" ⇒ 楔块方向可以解析算出，不靠探针 ✓
                     final double[] info =
-                            com.ovo.sablestopnow.sketch.FilletCutter.edgeInfo(m2, sa0, sb0);
+                            GeometryRuntime.backend().filletEdgeInfo(m2, sa0, sb0);
                     if (info != null) {
                         faceN1 = new org.joml.Vector3d(info[0], info[1], info[2]);
                         faceN2 = new org.joml.Vector3d(info[3], info[4], info[5]);
                         convexKnown = info[6] > 0.5 ? 1 : 0;
                     } else {
                         final org.joml.Vector3d[] fn =
-                                com.ovo.sablestopnow.sketch.FilletCutter.faceNormals(m2, sa0, sb0);
+                                GeometryRuntime.backend().filletFaceNormals(m2, sa0, sb0);
                         if (fn != null) {
                             faceN1 = fn[0];
                             faceN2 = fn[1];
@@ -3467,7 +3469,7 @@ public final class ModelUi {
                 qd[3] = 0.0;
                 gq[i] = cv == 1 ? 1 : 3;
             } else {
-                gq[i] = com.ovo.sablestopnow.sketch.Solid.filletQuadrant(
+                gq[i] = GeometryRuntime.backend().filletQuadrant(
                         pt -> insideAnyBox(pt),
                         new org.joml.Vector3d(mid.seg()[0], mid.seg()[1], mid.seg()[2]),
                         new org.joml.Vector3d(mid.seg()[3], mid.seg()[4], mid.seg()[5]),
@@ -3477,7 +3479,7 @@ public final class ModelUi {
             if (mid.convex() < 0 && (gq[i] == 1 || gq[i] == 3)) {
                 final FilletPick f0 = g.get(0);
                 final double[] qdF = new double[4];
-                final int qF = com.ovo.sablestopnow.sketch.Solid.filletQuadrant(
+                final int qF = GeometryRuntime.backend().filletQuadrant(
                         pt -> insideAnyBox(pt),
                         new org.joml.Vector3d(f0.seg()[0], f0.seg()[1], f0.seg()[2]),
                         new org.joml.Vector3d(f0.seg()[3], f0.seg()[4], f0.seg()[5]),
@@ -3545,34 +3547,14 @@ public final class ModelUi {
                 pts.add(new org.joml.Vector3d(
                         pick.seg()[3], pick.seg()[4], pick.seg()[5]));
             }
-            final java.util.List<org.joml.Vector3d[]> tris;
-            if (g.size() > 1 || cc) {
-                // ★ 与求值侧**同一套** q2 归一：q2 是相对存档里的 n2，而扫掠的第二轴是
-                //   (tan×cap) ⇒ 两者反向时取负，否则预览的楔块会落到另一个象限 ✓
-                final int q1i = (int) Math.round(qd[0]);
-                final int q2i = com.ovo.sablestopnow.sketch.FilletCutter.sweepQ2(
-                        n1, n2, new org.joml.Vector3d(
-                                first.seg()[3] - first.seg()[0],
-                                first.seg()[4] - first.seg()[1],
-                                first.seg()[5] - first.seg()[2]),
-                        (int) Math.round(qd[1]));
-                // ★ runout 与求值侧同一套：cc 端半径收到 ~8%，并且在离顶点 tl 处
-                //   **插分段点**（否则直线棱整条都成锥形 ⇒ "整个圆角都是斜的"）✓
-                final com.ovo.sablestopnow.sketch.FilletCutter.Runout runout =
-                        com.ovo.sablestopnow.sketch.FilletCutter.runoutProfile(
-                                pts, radius, tStart[i], tEnd[i]);
-                tris = com.ovo.sablestopnow.sketch.FilletCutter.sweep(
-                        runout.points, n1, runout.radii, q1i, q2i);
-            } else {
-                final org.joml.Vector3d m1 = new org.joml.Vector3d(n1).mul(-qd[0]);
-                final org.joml.Vector3d m2 = new org.joml.Vector3d(n2).mul(-qd[1]);
-                tris = com.ovo.sablestopnow.sketch.FilletCutter.prism(
-                        new org.joml.Vector3d(
-                                first.seg()[0], first.seg()[1], first.seg()[2]),
-                        new org.joml.Vector3d(
-                                first.seg()[3], first.seg()[4], first.seg()[5]),
-                        m1, m2, radius);
-            }
+            // ★ 与求值侧同一套 q2 归一、runout、扫掠/棱柱逻辑都收在门面后端里；
+            //   UI 只提交"选中的棱 + 象限 + runout"这份请求。
+            final boolean chain = g.size() > 1 || cc;
+            final java.util.List<org.joml.Vector3d[]> tris =
+                    GeometryRuntime.backend().filletPreviewTriangles(new FilletPreviewSpec(
+                            pts, n1, n2, radius,
+                            (int) Math.round(qd[0]), (int) Math.round(qd[1]),
+                            tStart[i], tEnd[i], chain));
             if (tris == null) {
                 continue;
             }

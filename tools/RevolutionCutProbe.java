@@ -3,14 +3,14 @@
 // 输出：每个 RevolutionCut 对应的 target/cutter/result 体积与 OBJ（csg-dump-probe/）。
 
 import com.ovo.sablestopnow.sketch.Revolve;
-import com.ovo.sablestopnow.client.manifold.ManifoldBridge;
+import com.ovo.sablestopnow.geometry.legacy.ManifoldBridge;
 import com.ovo.sablestopnow.sketch.Sketch;
 import com.ovo.sablestopnow.sketch.SketchData;
 import com.ovo.sablestopnow.sketch.Solid;
 import com.ovo.sablestopnow.sketch.SolidData;
 import com.ovo.sablestopnow.sketch.SolidMesh;
-import com.ovo.sablestopnow.sketch.csg.Csg;
-import com.ovo.sablestopnow.sketch.csg.CsgMesh;
+import com.ovo.sablestopnow.geometry.legacy.Csg;
+import com.ovo.sablestopnow.geometry.legacy.CsgMesh;
 import net.minecraft.nbt.CompoundTag;
 import net.minecraft.nbt.NbtAccounter;
 import net.minecraft.nbt.NbtIo;

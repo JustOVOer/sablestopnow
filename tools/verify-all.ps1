@@ -264,6 +264,12 @@ if (Test-Path $hudPath) {
 Write-Host ("  notify* API intact: {0}" -f $apiOk)
 if (-not $apiOk) { $failed.Add('StaffControlHud public notify* API changed') }
 
+Set-Step 'geometry boundary'
+Write-Host '=== geometry backend dependency boundary ==='
+& powershell -NoProfile -ExecutionPolicy Bypass -File ($toolsDir + '\GeometryBoundaryCheck.ps1') 2>&1 |
+    Select-String -Pattern 'scanned java files|transitional exceptions|VIOLATION|GEOMETRY_BOUNDARY' | ForEach-Object { Write-Host ('  ' + $_.Line) }
+if ($LASTEXITCODE -ne 0) { $failed.Add('geometry boundary check failed') }
+
 # --- 6/6 sketch solver contract (real native library, via JNA) ------------------
 # This is the one gate that exercises Rust code. It compiles the solver facade plus the
 # harness with plain javac and runs 30 assertions against the real .dll/.so, so a broken
@@ -344,15 +350,24 @@ if (-not (Test-Path $solverSrc) -or -not (Test-Path $harnessSrc)) {
         # 实锤：model 块报过 找不到符号 SketchMeasure，而它就在上面清单里 ——
         # 空串被 javac 静默忽略，于是 文件没进编译 被读成 类不存在，方向被带偏。
         $pureSketch += @(($sketchDir + '\SketchMeasure.java'))
-        # CSG（csg.js 的 Java 移植）—— 切割用布尔，也要进离线编译 ✓
+        # 几何后端（S1）：legacy 的 CSG/Manifold/Fillet 实现已移入 geometry.legacy；
+        # 门面与运行时也列入离线编译，保证 SketchModelCheck 与真实构建使用同一套入口。
+        $geomDir = $srcRoot + '\com\ovo\sablestopnow\geometry'
         $pureSketch += @(
-            ($sketchDir + '\csg\Csg.java'),
-            ($sketchDir + '\csg\CsgMesh.java'),
+            ($geomDir + '\GeometryRuntime.java'),
+            ($geomDir + '\api\BackendInfo.java'),
+            ($geomDir + '\api\FilletPreviewSpec.java'),
+            ($geomDir + '\api\ModelGeometryBackend.java'),
+            ($geomDir + '\legacy\LegacyGeometryBackend.java'),
+            ($geomDir + '\legacy\Csg.java'),
+            ($geomDir + '\legacy\CsgMesh.java'),
+            ($geomDir + '\legacy\FilletCutter.java'),
+            ($geomDir + '\legacy\FilletGeom.java'),
+            ($geomDir + '\legacy\ManifoldBridge.java'),
+            ($geomDir + '\legacy\PlanarMerge.java'),
             ($sketchDir + '\Features.java'),
             ($sketchDir + '\FaceQuality.java'),
-            ($sketchDir + '\FeatureDeps.java'),
-            ($sketchDir + '\FilletGeom.java'),
-            ($sketchDir + '\FilletCutter.java')
+            ($sketchDir + '\FeatureDeps.java')
         )
         $jomlJar = Get-ChildItem (Join-Path $env:USERPROFILE '.gradle\caches\modules-2\files-2.1\org.joml') -Recurse -Filter 'joml-*.jar' -ErrorAction SilentlyContinue |
             Where-Object { $_.Name -notmatch 'sources|javadoc' } | Select-Object -First 1

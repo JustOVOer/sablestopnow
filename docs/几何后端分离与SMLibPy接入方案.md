@@ -1,6 +1,6 @@
 # 立体几何后端分离与 SMLibPy 接入方案
 
-> 状态：**接口与可行性已调研；本轮只新增文档和测试程序，未改任何生产代码。**
+> 状态：**2027-01-01：许可已统一为 MIT；S0 完成；S1 已开始，门面/legacy 包/外部调用点已落地（Solid 内部几何仍是过渡例外，见 §7 S1）；下一步 S2。**
 > 日期：2027-01-01
 > 关联需求：`NextStage/original_requirements.txt` 后端第 1 条（CSG/Manifold 后端分离）。
 > 本轮结论：**可以引入 `smlibpy 0.6.2`，但不能把它当 Java 库直接塞进进程；必须经过
@@ -31,7 +31,7 @@
 
 > 目标：把“操作/UI 已调好的前端”与“实体内核后端”分开，先零行为变化地分离
 > CSG/Manifold，再用 smlibpy 精确 B-rep 内核替换整个实体几何后端。
-> 本轮只做方案/测试，不改生产代码。
+> S0 只做方案/测试；S1 起开始改生产代码（门面 + legacy 分离，保持行为不变）。
 
 | 归属 | 迁移要点 |
 |---|---|
@@ -48,7 +48,7 @@
 
 | 问题 | 结论 |
 |---|---|
-| **许可是否符合** | **组件本身可兼容，但本项目仓库里的许可声明目前互相冲突，必须先统一。** `LICENSE.md` 是 PolyForm Shield 1.0.0，`gradle.properties` 是 `All Rights Reserved`，`THIRD-PARTY-NOTICES.md` 又写“以 MIT 许可发布”。smlibpy（MIT）+ SMLib（Apache-2.0）+ numpy（BSD-3）+ Python（PSF）+ Lato（OFL-1.1）都是宽松许可、无 copyleft；无论最终选 MIT / PolyForm Shield / All Rights Reserved 作为**本项目自身**的许可，都必须保留第三方许可/NOTICE，且不能把所有内容错误宣称为单一 MIT。详见 §6.0.A。 |
+| **许可是否符合** | **已统一为 MIT（2027-01-01 用户确认）。** 之前仓库里 `LICENSE.md` 是误放的 PolyForm Shield 1.0.0、`gradle.properties` 是 MDK 默认 `All Rights Reserved`、`THIRD-PARTY-NOTICES.md` 写 MIT；现已全部改为 MIT，构建产物的 `mods.toml` 也声明 `license = "MIT"`，jar 内带 `LICENSE.md` 与 `THIRD-PARTY-NOTICES.md`。第三方组件 smlibpy（MIT）+ SMLib（Apache-2.0）+ numpy（BSD-3）+ Python（PSF）+ Lato（OFL-1.1）仍保留各自许可/NOTICE，不把它们错误宣称为单一 MIT。详见 §6.0.A。 |
 | **兼容性** | **可以作为 Minecraft mod 的独立 sidecar 使用，不是 JVM 库。** Python 3.10–3.15；wheel 覆盖 Windows x86_64、Linux x86_64/aarch64、macOS 11+ x86_64/arm64，无 Windows ARM64/32 位。Java 21/NeoForge 1.21.1 无 classpath 冲突；客户端与专用服务器各需一份运行时。本机已用 Windows x64 + CPython 3.14.7 embeddable 跑过 47 项能力测试；Linux/macOS 仅确认有 wheel，未实机。详见 §6.0.B。 |
 | **加入后体积** | 发布硬约束下必须自带运行时：Windows x64 自包含 sidecar **解压 95.93 MB / zip 35.44 MB**；安全剪枝后 **78.05 / 29.97 MB**（47 项能力测试仍通过）。当前 mod jar 4.71 MB；替换旧 Manifold 后带未剪枝 sidecar 约 **38–39 MB**，剪枝后约 **33–34 MB**（按平台拆 jar）。仅装依赖（用户自备 Python）的 23.70 MB wheel / 71.28 MB 解压仅作开发参考，**不符合发布硬约束**。单一通用 jar 若带全部平台 Python 运行时约 >150 MB 压缩，不推荐；若必须单 jar，走 native JNI。详见 §6.0.C / §6.0.D / §6.0.E。 |
 
@@ -68,6 +68,10 @@
   拆包，后续可按剪枝清单控制在约 30 MB 压缩/平台）。
 - **S0 已完成**：接口、分离点、迁移方案与 smlibpy 0.6.2 可行性/55 项测试/Windows
   运行时打包验证；生产代码尚未改。
+- **项目许可证 = MIT（2027-01-01 用户确认）**：`LICENSE.md` 已换成 MIT
+  （Copyright (c) 2026 JustOVOer），`gradle.properties` 的 `mod_license=MIT`；
+  `THIRD-PARTY-NOTICES.md` / `README*` 对齐；jar 内已带 `LICENSE.md` 与
+  `THIRD-PARTY-NOTICES.md`；`TEMPLATE_LICENSE.txt` 只属于 NeoForge MDK 模板。
 
 ### 默认执行（如无异议，开工按此；有异议请在压缩上下文前指出）
 
@@ -91,18 +95,21 @@
 
 ### 发布前必须解决/待确认
 
-- **仓库自身许可声明冲突（发布阻塞项）**：`LICENSE.md`=PolyForm Shield 1.0.0，
-  `gradle.properties`=`All Rights Reserved`，`THIRD-PARTY-NOTICES.md` 写“以 MIT
-  许可发布”。S1/S2 代码分离不被阻塞，但打包发布前必须统一，并补齐 smlibpy/
-  SMLib(Apache-2.0)/numpy(BSD)/Python(PSF)/Lato(OFL) 的许可/NOTICE（§6.0.A）。
+- ~~仓库自身许可声明冲突~~ **已解决（2027-01-01）**：项目自身许可已统一为 MIT；
+  仍需在 S3/S5 随包补齐 smlibpy / SMLib(Apache-2.0) / numpy(BSD) / Python(PSF) /
+  Lato(OFL) 的第三方许可/NOTICE（§6.0.A），但不再是项目自身许可不明。
 - Linux/macOS 运行时包与全平台打包排期（首版先 Windows x64）。
 - 以上默认执行项若有异议，请在开工前提出；否则按默认执行。
 
 ### 下次开工第一步（压缩上下文后从这里继续）
 
-读本文件顶部 + 本节 + §7，再读 Engramory 项目笔记；从 **S1** 开始：
-先建门面/legacy 包，**不改任何游戏行为**，不先接 smlibpy；S1 验收 = 现有
-`verify-all` 全过 + 依赖规则通过 + 基线对照无变化。
+读本文件顶部 + 本节 + §7，再读 Engramory 项目笔记；确认最新提交与工作树。
+**S1 已完成的部分**：`geometry.api` 门面、`GeometryRuntime`、`LegacyGeometryBackend`、
+旧类迁入 `geometry.legacy`、UI/服务端/蓝图/Features/Revolve/SketchProfiles 走门面、
+`GeometryBoundaryCheck.ps1`、`verify-all` PASS。**S1 剩余**：`Solid.java` 内部仍直接
+引用 legacy（边界检查显式过渡例外），随 **S2 抽 FeatureEvaluator/几何内核**一起移除。
+因此下一次直接进入 **S2**：先拆 `Solid.placeAllLocked/evaluateSelectedLocked` 的
+特征编排与几何实现，再定义精确 `Profile2D`/`GeometryKernel`。
 
 ---
 
@@ -740,31 +747,34 @@ Error { code, op, message, hint?, retryable?, details? }
 
 ## 5. 分离点与代码迁移方案
 
-### 5.1 目标包结构（建议，不是本轮要创建）
+### 5.1 目标包结构（S1 已落地部分 + 后续计划）
 
 ```text
 src/main/java/com/ovo/sablestopnow/
   geometry/
-    api/       GeometryBackend（门面）、GeometryKernel、请求/响应 record、
-               BackendError、BackendInfo、GeometryCapabilities
-    eval/      FeatureEvaluator（从 Solid.placeAll 抽出的顺序/依赖/选择语义）、
-               Profile2D 精确轮廓适配、GeometryOutputAdapter（→ Solid.Placed/
-               Features.Graph/UV/collision proxies）、GeometryCache
-    legacy/    LegacyGeometryBackend（临时门面实现）
-               LegacyGeometryKernel（CSG + Manifold + FilletCutter + ...）
-               csg/Csg、csg/CsgMesh、client/manifold/*
-    smlib/     SmlibKernelClient（sidecar 协议）、SmlibGeometryKernel、
+    GeometryRuntime.java   门面进程入口；固定 legacy，S3 可切换后端
+    api/       ModelGeometryBackend（应用层门面）、BackendInfo、FilletPreviewSpec；
+               S2 再补 GeometryKernel/请求响应/错误模型
+    eval/      S2：FeatureEvaluator（从 Solid.placeAll 抽出的顺序/依赖/选择语义）、
+               Profile2D 精确轮廓适配、GeometryOutputAdapter、GeometryCache
+    legacy/    LegacyGeometryBackend（S1 门面实现）
+               Csg、CsgMesh、ManifoldBridge、PlanarMerge、FilletCutter、FilletGeom
+    smlib/     S3：SmlibKernelClient（sidecar 协议）、SmlibGeometryKernel、
                SmlibCodec、进程监督/版本握手
 ```
 
-- 第一阶段（仅分离）：`api` + `legacy` + 包住现有逻辑的 `LegacyGeometryBackend`。
-  `eval` 可以暂不存在；重点是**除 legacy 外没有任何生产代码 import Csg/CsgMesh/
-  ManifoldBridge/PlanarMerge/FilletCutter/FilletGeom**。
-- 第二阶段：引入 `eval`（FeatureEvaluator）与 `smlib`；UI/服务端只认门面。
-- 包边界规则可用 `verify-all` 新增一个静态检查块强制（例如禁止 `import
-  com.ovo.sablestopnow.sketch.csg.` 出现在 `geometry.legacy` 之外）；不必一开始拆
-  Gradle 子模块，先靠包与检查脚本；后面需要再拆模块（否则 `client.manifold` 的
-  JNA 资源加载与 Minecraft 依赖分离成本更高）。
+- S1 实际落地（2027-01-01）：`api` + `GeometryRuntime` + `legacy` 扁平包；
+  旧 CSG/Manifold/Fillet 类已实际移入 `geometry.legacy`，`sketch/csg` 与
+  `client/manifold` 已删除。除 `geometry.legacy` 外的生产代码改为只经
+  `GeometryRuntime.backend()` 调用；当前两个显式过渡例外是
+  `geometry/GeometryRuntime.java` 与 `sketch/Solid.java`（后者内部几何在 S2 抽出，
+  见 §7 S1/S2）。
+- S2：引入 `eval`（FeatureEvaluator）和 `GeometryKernel`；`Solid.java` 的 legacy 例外
+  在此时移除。
+- S3：引入 `smlib`；UI/服务端仍只认门面。
+- 包边界检查已实现为 `tools/GeometryBoundaryCheck.ps1` 并接入 `verify-all`；不拆
+  Gradle 子模块，先靠包与检查脚本强制。后续需要时再拆模块（`ManifoldBridge` 的 JNA
+  资源加载与 Minecraft 依赖分离成本更高）。
 
 ### 5.2 逐文件/方法的搬运清单
 
@@ -872,7 +882,7 @@ src/main/java/com/ovo/sablestopnow/
 
 ### 6.0 发布视角：许可、兼容性、体积（2027-01-01 实测）
 
-#### A. 许可：组件本身可兼容，但本项目自身声明必须统一
+#### A. 许可：项目自身已统一为 MIT，第三方声明仍需随包保留
 
 1. **smlibpy 组件许可**
    - PyPI 元数据 `License-Expression: MIT AND Apache-2.0 AND OFL-1.1`。
@@ -885,33 +895,29 @@ src/main/java/com/ovo/sablestopnow/
      包括商业分发，但需履行署名、保留许可文本/NOTICE、Apache-2.0 的 NOTICE 与专利
      条款等义务。
 
-2. **当前仓库的许可声明互相矛盾（发布阻塞项）**
-   - `LICENSE.md` 当前是 **PolyForm Shield License 1.0.0**（source-available，非 OSI
-     开源，含竞业限制）。
-   - `gradle.properties` 当前是 **`mod_license=All Rights Reserved`**。
-   - `THIRD-PARTY-NOTICES.md` 第 3 行写 **“本项目以 MIT 许可发布，见 `LICENSE.md`”**，
-     但 `LICENSE.md` 并不是 MIT；`TEMPLATE_LICENSE.txt` 只是 NeoForge MDK 模板的 MIT。
-   - `README.md` 又说许可见 `mod_license`。
-   - 这四份文本不是同一种许可。发布前必须统一为一个项目自身许可，并同步
-     `LICENSE.md`、`gradle.properties`、`README*`、`THIRD-PARTY-NOTICES.md`；否则无法
-     判断“我们的协议”到底是什么，且会误导使用者。**这是本项目文档/元数据问题，
-     不是 smlibpy 的问题。**
+2. **仓库许可已统一为 MIT（2027-01-01 用户确认，发布阻塞已解除）**
+   - 用户确认：本项目许可证就是 **MIT**；之前是把 `TEMPLATE_LICENSE.txt`（只适用于
+     NeoForge MDK 模板）误当成了项目许可证，并把 PolyForm Shield 1.0.0 文本误放进了
+     `LICENSE.md`。
+   - 当前已统一：
+     - `LICENSE.md` = MIT，`Copyright (c) 2026 JustOVOer`；
+     - `gradle.properties` 的 `mod_license=MIT`，构建产物 `mods.toml` 实测
+       `license = "MIT"`；
+     - jar 内带 `LICENSE.md` 与 `THIRD-PARTY-NOTICES.md`；
+     - `THIRD-PARTY-NOTICES.md` 声明“本项目原创代码以 MIT 发布、第三方保持各自许可”；
+     - `README.md` / `README_EN.md` 指向 `LICENSE.md` 并说明 `TEMPLATE_LICENSE.txt` 的
+       适用范围；
+     - `TEMPLATE_LICENSE.txt` 保留作为 NeoForge MDK 模板归属，不再被当成本项目许可。
+   - 第三方组件（smlibpy/SMLib/numpy/Python/Lato 以及仍在包内的 Manifold/JNA 等）的
+     许可和 NOTICE 仍必须保留，详见下方第 4 点。
 
 3. **兼容性结论（技术性摘要，不是法律意见）**
-   - **若最终选 MIT**：与 smlibpy/MIT、SMLib/Apache-2.0、numpy/BSD、Python/PSF、
-     Lato/OFL 全部兼容。随发行包保留作者版权、许可文本与 NOTICE 即可。
-   - **若最终选 PolyForm Shield 1.0.0**：PolyForm Shield 不是 copyleft，不要求衍生
-     作品改用同一许可，也不阻止发行包里同时包含宽松许可的第三方组件。你们自己的
-     代码继续按 PolyForm（含其竞业/分发条款），第三方组件继续按各自许可；随包附
-     PolyForm 条款 + 第三方许可/NOTICE。不得删掉第三方许可或宣称整个包只有一种
-     许可；PolyForm 的竞业限制是否涉及你们与上游产品的关系，需你们/法务确认。
-   - **若最终选 All Rights Reserved**：同样可以再分发第三方组件，但第三方组件仍向
-     接收者授予 MIT/Apache-2.0/BSD/PSF/OFL 等权利，必须保留对应声明；不能把整个包
-     写成完全“All Rights Reserved”。
-   - **无论选哪种**，都建议：统一 `LICENSE.md` 为最终选择；修正 `THIRD-PARTY-NOTICES.md`
-     的错误 MIT 陈述；补入 smlibpy/ USD BRep / numpy /（若打包）Python 的完整声明。
-     PolyForm Shield 版如果要在开源/模组平台发布，建议先核对平台对“非 OSI 开源许可”
-     的展示与要求（本轮未验证平台政策）。
+   - 现已确定 **MIT**：与 smlibpy/MIT、SMLib/Apache-2.0、numpy/BSD、Python/PSF、
+     Lato/OFL、JNA(Apache-2.0/LGPL-2.1 双许可)、Manifold(Apache-2.0) 全部兼容。
+   - 随发行包保留作者版权、许可文本与 NOTICE 即可；第三方组件继续按各自许可，不能
+     把整个包宣称为“只有 MIT”。
+   - 历史备选（PolyForm Shield / All Rights Reserved）不再采用，仅作为排障背景保留在
+     git 历史与本节旧提交中，不参与后续决策。
 
 4. **需要随发布包附带的许可文件**
    - smlibpy wheel 内 `licenses/LICENSE`（MIT）、`licenses/NOTICE`（含 SMLib
@@ -1313,27 +1319,41 @@ ping 延迟。合计 **55 项全部通过**。
 - 无生产代码改动；
 - 验收：测试通过、文档确认；无 Java 行为变化。
 
-### S1：只分离旧后端（零行为变化）
+### S1：只分离旧后端（零行为变化）—— 第一阶段完成，过渡例外见下
 
 目标：建立门面 + 把 CSG/Manifold/Fillet 等旧几何搬进 legacy，**不换实现**。
 
-任务：
-1. 建 `geometry.api`（门面接口与兼容 DTO）和 `geometry.legacy`；
-2. `LegacyGeometryBackend` 包住现有 `Solid.placeAll/evaluateSelected` 逻辑；
-   `SolidClientState`、`AssemblyMateService`、`ModelBlueprintCodec` 等改为只调用
-   门面（门面返回兼容的 `Placed`/拓扑适配数据）。
-3. 将 `Csg/CsgMesh/ManifoldBridge/PlanarMerge/FilletCutter/FilletGeom` 的引用
-   从 `Solid/Features/Revolve/SketchProfiles/ModelUi/CloneTool` 收敛到 legacy 适配器；
-   `Features` 保留旧网格重建作为 legacy 的回退实现，不再直接反射 Manifold。
-4. `ModelUi`/`CloneTool` 预览与 bounds 调用改走门面/适配器；
-5. 增加静态规则：legacy 包外禁止 import `Csg/ManifoldBridge/PlanarMerge` 等；
-6. 跑现有 `verify-all`、`tools/SketchModelCheck` 等全部回归，记录几何基线。
+本轮（2027-01-01）已完成：
+1. 新增 `geometry.api`：`ModelGeometryBackend`、`BackendInfo`、`FilletPreviewSpec`；
+   新增进程入口 `geometry.GeometryRuntime`。
+2. 新增 `geometry.legacy.LegacyGeometryBackend`：原样转发现有的
+   `Solid.placeAll/evaluateSelected`、`ModelUi` 圆角预览、`CloneTool` bounds、
+   `Features/Revolve/SketchProfiles` 的 2D 原生兜底。
+3. 旧类已实际迁入 `geometry.legacy`：`Csg`、`CsgMesh`、`ManifoldBridge`、
+   `PlanarMerge`、`FilletCutter`、`FilletGeom`；旧目录 `sketch/csg`、
+   `client/manifold` 删除，tools 引用同步更新。
+4. 外部调用点改为只走门面：
+   - `SolidClientState`、`ModelBlueprintCodec`、`AssemblyMateService` 的 `placeAll`；
+   - `CloneTool` 的 `evaluateSelected` 与 `featureBounds`；
+   - `ModelUi` 的圆角 edgeInfo/faceNormals/quadrant/preview；
+   - `Features.unionContours`、`Revolve.manifoldRevolve`、
+     `SketchProfiles.nativeTriangulate` 不再反射 Manifold，而是走 `GeometryRuntime`。
+5. 新增 `tools/GeometryBoundaryCheck.ps1` 并接入 `verify-all`；当前扫描 326 个 Java
+   文件，legacy 包外仅保留两个显式过渡例外：`geometry/GeometryRuntime.java`（门面
+   引导）和 `sketch/Solid.java`（旧几何实现本体）。
+6. `verify-all` 全量 PASS（2027-01-01）：`FULL_TYPECHECK=OK`、`mixin 26/0/0`、
+   `lang 1267/1267`、`GEOMETRY_BOUNDARY=OK`、`SKETCH_SOLVER_CHECK=OK 51`、
+   `SKETCH_MODEL_CHECK=OK 2483`、`SKETCH_DATA_CHECK=OK 193`、`PART_DATA_CHECK=OK 421`、
+   `PARAM_CHECK=OK 23`、GUI 检查全部通过。
 
-验收：
-- 同一存档的渲染/拾取/碰撞/动画/配合输出与迁移前等价（至少体积、bbox、三角面/
-  线框统计与截图回归）；
-- `grep` 依赖规则通过；
-- 没有任何功能/参数语义变化（包括旧后端的失败回退和 bug 兼容行为）。
+验收状态：
+- 代码级回归：已完成并通过（见上）；未改任何求值参数/算法/回退路径。
+- 依赖规则：`GEOMETRY_BOUNDARY=OK`（Solid 为文档化过渡例外）。
+- 用户实机/截图回归：尚未做；S5 之前仍需按“旧存档/渲染/拾取/碰撞/动画/配合”验证。
+- **剩余过渡项**：`Solid.java` 内部仍直接使用 legacy 类。按计划在 **S2 抽
+  FeatureEvaluator/几何内核**时把这些引用一起移走，并删除
+  `GeometryBoundaryCheck.ps1` 里的 `sketch/Solid.java` 例外；S1 不单独做这一步，
+  以免在同一个提交里混入特征语义重排。
 
 ### S2：抽 FeatureEvaluator + 精确轮廓 + 内核接口
 
@@ -1450,10 +1470,9 @@ ping 延迟。合计 **55 项全部通过**。
 
 ## 8. 待确认的决策（需要你拍板）
 
-**发布阻塞项（先于一切）**：请先确认项目自身的最终许可。目前 `LICENSE.md` 是 PolyForm
-Shield 1.0.0、`gradle.properties` 是 All Rights Reserved、`THIRD-PARTY-NOTICES.md` 写
-MIT；统一之前不应发布。无论选哪一种，smlibpy/SMLib/numpy/Python/Lato 的第三方许可
-与 NOTICE 都要保留（§6.0.A）。
+**已确认（2027-01-01）**：项目自身许可为 **MIT**；许可冲突已修正（`LICENSE.md`、
+`mod_license`、jar 元数据、`README*`、`THIRD-PARTY-NOTICES.md` 全部对齐）。smlibpy/
+SMLib/numpy/Python/Lato 的第三方许可与 NOTICE 仍需按 §6.0.A 随包保留。
 
 1. **正式发布的交付形态（已确认 2027-01-01）**：采用 **A：按 OS/架构分发自带
    Python 运行时的 jar**。首版先 Windows x64，后续补 Linux/macOS；玩家只需下载
@@ -1508,6 +1527,22 @@ OK
   lang 1267/1267；SKETCH_MODEL 2483/0；PART_DATA 421/0 等）。新增的 Python 测试
   不接入 `verify-all` 默认门禁。
 
+S1 验证（2027-01-01，实际改代码后）：
+- 许可统一：`.\gradlew.bat build --offline --console=plain` 成功；jar 内
+  `META-INF/neoforge.mods.toml` 的 `license = "MIT"`，jar 根目录包含
+  `LICENSE.md` 与 `THIRD-PARTY-NOTICES.md`。
+- 编译：`.\gradlew.bat compileJava --offline --console=plain` 成功。
+- 静态边界：`powershell -NoProfile -ExecutionPolicy Bypass -File tools\GeometryBoundaryCheck.ps1`
+  → `GEOMETRY_BOUNDARY=OK`（326 个 Java 文件；显式例外 `GeometryRuntime`、`Solid`）。
+- 全量门禁：`powershell -NoProfile -ExecutionPolicy Bypass -File tools\verify-all.ps1 -NoProgress`
+  → `VERIFY_ALL=PASS`；`SKETCH_MODEL_CHECK=OK checks=2483 failures=0`；
+  `SKETCH_DATA_CHECK=OK checks=193 failures=0`；`GEOMETRY_BOUNDARY=OK`。
+- 构建与打包：`.\gradlew.bat build --offline --console=plain` 成功；jar 内
+  `license = "MIT"`，根目录有 `LICENSE.md` 与 `THIRD-PARTY-NOTICES.md`。
+- Python 回归：`.dsh-tmp\smlibpy-venv\Scripts\python.exe -m unittest discover -s tools\smlibpy-backend -p "test_*.py"`
+  → `Ran 55 tests ... OK`（2027-01-01）。
+- 未做项：用户实机/截图回归；S5 前补做。
+
 ### 9.2 新增/修改的文件
 
 - 新增：`docs/几何后端分离与SMLibPy接入方案.md`（本文件）
@@ -1520,7 +1555,17 @@ OK
   指向本文）
 - 更新：`docs/布尔运算-调研.md`、`docs/零件装配系统-可行性与方案.md`、
   `docs/几何特征重建与基准面草图.md`（指向本文/更新旧状态）
-- 本轮未改任何 `src/` 或构建/运行时代码。
+- **S0 阶段**未改任何 `src/` 或构建/运行时代码（历史记录）。
+- **S1（2027-01-01）新增**：`geometry/GeometryRuntime.java`、
+  `geometry/api/{ModelGeometryBackend,BackendInfo,FilletPreviewSpec}.java`、
+  `geometry/legacy/LegacyGeometryBackend.java`、`tools/GeometryBoundaryCheck.ps1`。
+- **S1 移动**：`sketch/csg/Csg.java`、`CsgMesh.java`、`client/manifold/ManifoldBridge.java`、
+  `PlanarMerge.java`、`sketch/FilletCutter.java`、`FilletGeom.java` →
+  `geometry/legacy/`。
+- **S1 更新**：`SolidClientState`、`ModelBlueprintCodec`、`AssemblyMateService`、
+  `CloneTool`、`ModelUi`、`Features`、`Revolve`、`SketchProfiles`、`Solid`、
+  `tools/verify-all.ps1`、`tools/*`、`THIRD-PARTY-NOTICES.md`、`gradle.properties`、
+  `build.gradle`、`LICENSE.md`、`README*.md`、`THIRD_PARTY_NOTICES.md`、`THIRD-PARTY-NOTICES.md`。
 
 ### 9.3 重要结论摘要（给未来的自己）
 
@@ -1530,8 +1575,9 @@ OK
 - 对 smlibpy 而言，**坐标规范化**不是优化，是必要条件；2e7 下 0.05 圆角直接失败。
 - 网格容差必须传绝对值；物理体积必须用精确积分；UV 不能从 Python 逐顶点取。
 - SMLib 面/棱编号只能视为一次求值内的索引；存档继续使用特征参数和 `EdgeRef`。
-- 测试环境：Python 3.14.7 + smlibpy 0.6.2；所有 55 项测试通过；下一步是 S1/S2
-  的纯分离和接口落地，而不是直接让 Python 接管整个特征树。
+- 测试环境：Python 3.14.7 + smlibpy 0.6.2；所有 55 项测试通过。S1 的分离与门面
+  已落地；**下一步是 S2**（抽 FeatureEvaluator、定义 GeometryKernel/精确 Profile2D，
+  并移除 `Solid.java` 的 legacy 过渡例外），而不是让 Python 直接接管整个特征树。
 
 ---
 
@@ -1544,8 +1590,9 @@ OK
 2. **每个阶段/关键修复结束**：在提交/推送前更新本文件 §7 的进度与“下一步”，
    更新项目记忆笔记的目标/进度/决定/阻碍/下一步；提交后再把最新提交号写进
    记忆笔记（或写“最新提交见 git log”以免过期）。
-3. **上下文压缩前**：检查项目记忆笔记是否涵盖当前目标、已确认 A、S1 起点、
-   未解决许可冲突、55 项测试的状态和文档路径；如有遗漏先更新再压缩。
+3. **上下文压缩前**：检查项目记忆笔记是否涵盖当前目标、已确认 A、项目许可已统一
+   为 MIT、S1 已完成内容与 `Solid.java` 过渡例外、下一步 S2、55 项 Python 测试状态、
+   `verify-all` 最新结果和文档路径；如有遗漏先更新再压缩。
 4. **上下文压缩后第一件事**：读 Engramory 项目笔记 + 本文顶部“迁移要点/发布视角/
    开工前确认清单”+ §7；确认工作树状态与最新提交，然后从“下次开工第一步”继续。
 5. **不要把当前状态写成永远有效**：版本号、测试数、commit 会在未来变化；以仓库

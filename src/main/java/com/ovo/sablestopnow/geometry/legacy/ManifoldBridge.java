@@ -1,4 +1,4 @@
-package com.ovo.sablestopnow.client.manifold;
+package com.ovo.sablestopnow.geometry.legacy;
 
 import com.sun.jna.Library;
 import com.sun.jna.Memory;

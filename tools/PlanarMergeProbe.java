@@ -1,5 +1,5 @@
-import com.ovo.sablestopnow.client.manifold.PlanarMerge;
-import com.ovo.sablestopnow.sketch.csg.Csg;
+import com.ovo.sablestopnow.geometry.legacy.PlanarMerge;
+import com.ovo.sablestopnow.geometry.legacy.Csg;
 
 import java.util.ArrayList;
 import java.util.HashMap;

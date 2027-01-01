@@ -1,6 +1,7 @@
 package com.ovo.sablestopnow.client.model;
 
 import com.ovo.sablestopnow.SablestopNow;
+import com.ovo.sablestopnow.geometry.GeometryRuntime;
 import com.ovo.sablestopnow.network.SolidNetworking;
 import com.ovo.sablestopnow.sketch.Sketch;
 import com.ovo.sablestopnow.sketch.SketchClientState;
@@ -184,7 +185,7 @@ public final class CloneTool {
         }
         previewSig = now;
         final long t0 = System.nanoTime();
-        previewSelected = Solid.evaluateSelected(all, sketches, SOURCES);
+        previewSelected = GeometryRuntime.backend().evaluateSelected(all, sketches, SOURCES);
         final long ms = (System.nanoTime() - t0) / 1_000_000L;
         if (ms >= 100L) {
             SablestopNow.LOGGER.info("[perf] clone preview geometry ms={} sources={}",
@@ -371,45 +372,9 @@ public final class CloneTool {
         if (solid == null) {
             return null;
         }
-        final java.util.List<com.ovo.sablestopnow.sketch.Sketch> sks =
-                com.ovo.sablestopnow.sketch.SketchClientState.current(level);
-        final com.ovo.sablestopnow.sketch.Sketch sk = solid.resolve(sks);
-        if (sk == null) {
-            return null;
-        }
-        com.ovo.sablestopnow.sketch.SolidMesh.Mesh mesh = null;
-        if (solid.shape() instanceof final Solid.Shape.Cut cut) {
-            mesh = com.ovo.sablestopnow.sketch.SolidMesh.build(sk, cut.params());
-        } else if (solid.shape() instanceof final Solid.Shape.RevolutionCut rc) {
-            mesh = com.ovo.sablestopnow.sketch.Revolve.mesh(sk, rc.params());
-        } else if (solid.shape() instanceof Solid.Shape.Fillet) {
-            final java.util.Map<java.util.UUID, Solid> byId = new java.util.HashMap<>();
-            for (final Solid s : SolidClientState.ofBody(level, solid.body())) {
-                byId.put(s.id(), s);
-            }
-            double[] out = null;
-            for (final double[] b : solid.filletBoxes(byId)) {
-                if (out == null) {
-                    out = new double[] {b[0], b[1], b[2], b[3], b[4], b[5]};
-                } else {
-                    out[0] = Math.min(out[0], b[0]);
-                    out[1] = Math.min(out[1], b[1]);
-                    out[2] = Math.min(out[2], b[2]);
-                    out[3] = Math.max(out[3], b[3]);
-                    out[4] = Math.max(out[4], b[4]);
-                    out[5] = Math.max(out[5], b[5]);
-                }
-            }
-            return out;
-        } else {
-            mesh = solid.mesh(sk);
-        }
-        if (mesh == null || mesh.isEmpty()) {
-            return null;
-        }
-        final double[] b = com.ovo.sablestopnow.sketch.csg.CsgMesh.bounds(
-                com.ovo.sablestopnow.sketch.csg.CsgMesh.fromMesh(mesh, null));
-        return b;
+        final List<Sketch> sks = SketchClientState.current(level);
+        return GeometryRuntime.backend().featureBounds(
+                solid, SolidClientState.ofBody(level, solid.body()), sks);
     }
 
     /** 切割/圆角的轮廓线（克隆预览高亮用）。 */

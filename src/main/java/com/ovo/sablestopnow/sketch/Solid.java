@@ -3,8 +3,12 @@ package com.ovo.sablestopnow.sketch;
 import org.jetbrains.annotations.Nullable;
 import org.joml.Vector3d;
 
-import com.ovo.sablestopnow.sketch.csg.Csg;
-import com.ovo.sablestopnow.sketch.csg.CsgMesh;
+import com.ovo.sablestopnow.geometry.legacy.Csg;
+import com.ovo.sablestopnow.geometry.legacy.CsgMesh;
+import com.ovo.sablestopnow.geometry.legacy.FilletCutter;
+import com.ovo.sablestopnow.geometry.legacy.FilletGeom;
+import com.ovo.sablestopnow.geometry.legacy.ManifoldBridge;
+import com.ovo.sablestopnow.geometry.legacy.PlanarMerge;
 
 import java.util.ArrayList;
 import java.util.Collection;
@@ -4387,7 +4391,6 @@ public record Solid(UUID id, UUID body, UUID sketchId, int index, Solid.Shape sh
                 | ((long) z & 0x1FFFFF);
     }
 
-    private static volatile java.lang.reflect.Method MANIFOLD_MERGE;
     private static final java.util.concurrent.atomic.AtomicBoolean MERGE_FALLBACK_LOGGED =
             new java.util.concurrent.atomic.AtomicBoolean();
 
@@ -4414,17 +4417,8 @@ public record Solid(UUID id, UUID body, UUID sketchId, int index, Solid.Shape sh
         }
         final long t0 = System.nanoTime();
         try {
-            java.lang.reflect.Method m = MANIFOLD_MERGE;
-            if (m == null) {
-                final Class<?> c = Class.forName(
-                        "com.ovo.sablestopnow.client.manifold.PlanarMerge");
-                m = c.getMethod("merge", List.class, double.class);
-                MANIFOLD_MERGE = m;
-            }
-            final Object r = m.invoke(null, in, eps);
-            if (r instanceof final List<?> list && !list.isEmpty()) {
-                @SuppressWarnings("unchecked")
-                final List<Csg.Polygon> out = (List<Csg.Polygon>) list;
+            final List<Csg.Polygon> out = PlanarMerge.merge(in, eps);
+            if (out != null && !out.isEmpty()) {
                 trace("[merge] " + tag + " native in=" + in.size() + " out=" + out.size()
                         + " ms=" + ((System.nanoTime() - t0) / 1_000_000L));
                 return out;
@@ -4699,24 +4693,15 @@ public record Solid(UUID id, UUID body, UUID sketchId, int index, Solid.Shape sh
         return new SolidMesh.Mesh(out, cutter.indices());
     }
 
-    /** 反射调用客户端 Manifold 桥；离线轻量门禁没有 JNA/原生库时返回 null。 */
+    /** 调用 legacy Manifold 桥；原生库不可用时返回 null。 */
     private static SolidMesh.Mesh manifoldDifference(final SolidMesh.Mesh a,
                                                      final SolidMesh.Mesh b) {
         try {
-            java.lang.reflect.Method m = MANIFOLD_DIFF;
-            if (m == null) {
-                final Class<?> c = Class.forName(
-                        "com.ovo.sablestopnow.client.manifold.ManifoldBridge");
-                m = c.getMethod("difference", SolidMesh.Mesh.class, SolidMesh.Mesh.class);
-                MANIFOLD_DIFF = m;
-            }
-            return (SolidMesh.Mesh) m.invoke(null, a, b);
+            return ManifoldBridge.difference(a, b);
         } catch (final Throwable t) {
             return null;
         }
     }
-
-    private static volatile java.lang.reflect.Method MANIFOLD_DIFF;
     private static int boundaryEdgeCount(final List<Csg.Polygon> polys) {
         if (polys == null || polys.isEmpty()) {
             return 0;

@@ -85,14 +85,14 @@ public final class SketchModelCheck {
                 com.ovo.sablestopnow.sketch.SolidMesh.fromBoxes(targetBoxes);
         final com.ovo.sablestopnow.sketch.SolidMesh.Mesh b =
                 com.ovo.sablestopnow.sketch.SolidMesh.fromBoxes(cutterBoxes);
-        final java.util.List<com.ovo.sablestopnow.sketch.csg.Csg.Polygon> ra =
-                com.ovo.sablestopnow.sketch.csg.CsgMesh.fromMesh(a, null);
-        final java.util.List<com.ovo.sablestopnow.sketch.csg.Csg.Polygon> rb =
-                com.ovo.sablestopnow.sketch.csg.CsgMesh.fromMesh(b, null);
+        final java.util.List<com.ovo.sablestopnow.geometry.legacy.Csg.Polygon> ra =
+                com.ovo.sablestopnow.geometry.legacy.CsgMesh.fromMesh(a, null);
+        final java.util.List<com.ovo.sablestopnow.geometry.legacy.Csg.Polygon> rb =
+                com.ovo.sablestopnow.geometry.legacy.CsgMesh.fromMesh(b, null);
         check(ra.size() == 12, "csg: 输入立方体 12 个三角形");
         // 诊断：输入必须"法线朝外" ⇒ 中心点在每个面的**内侧**（n·c − w < 0）✓
         int outward = 0;
-        for (final com.ovo.sablestopnow.sketch.csg.Csg.Polygon p : ra) {
+        for (final com.ovo.sablestopnow.geometry.legacy.Csg.Polygon p : ra) {
             final double d = p.plane.normal.x() * 1.0 + p.plane.normal.y() * 1.0
                     + p.plane.normal.z() * 1.0 - p.plane.w;
             if (d < 0) {
@@ -100,21 +100,21 @@ public final class SketchModelCheck {
             }
         }
         check(outward == ra.size(), "csg: 输入立方体法线朝外(" + outward + "/" + ra.size() + ")");
-        System.out.println("  csg diag: union=" + com.ovo.sablestopnow.sketch.csg.Csg.union(ra, rb).size()
-                + " intersect=" + com.ovo.sablestopnow.sketch.csg.Csg.intersect(ra, rb).size()
-                + " subtract=" + com.ovo.sablestopnow.sketch.csg.Csg.subtract(ra, rb).size());
+        System.out.println("  csg diag: union=" + com.ovo.sablestopnow.geometry.legacy.Csg.union(ra, rb).size()
+                + " intersect=" + com.ovo.sablestopnow.geometry.legacy.Csg.intersect(ra, rb).size()
+                + " subtract=" + com.ovo.sablestopnow.geometry.legacy.Csg.subtract(ra, rb).size());
         check(rb.size() == 12, "csg: 切割盒 12 个三角形");
-        final java.util.List<com.ovo.sablestopnow.sketch.csg.Csg.Polygon> r =
-                com.ovo.sablestopnow.sketch.csg.Csg.subtract(ra, rb);
+        final java.util.List<com.ovo.sablestopnow.geometry.legacy.Csg.Polygon> r =
+                com.ovo.sablestopnow.geometry.legacy.Csg.subtract(ra, rb);
         check(!r.isEmpty(), "csg: 差集非空");
-        final double[] bb = com.ovo.sablestopnow.sketch.csg.CsgMesh.bounds(r);
+        final double[] bb = com.ovo.sablestopnow.geometry.legacy.CsgMesh.bounds(r);
         check(Math.abs(bb[0]) < 1.0e-6 && Math.abs(bb[3] - 2) < 1.0e-6,
                 "csg: 结果 x 范围仍是 0..2");
         int inside = 0;
-        for (final com.ovo.sablestopnow.sketch.csg.Csg.Polygon p : r) {
+        for (final com.ovo.sablestopnow.geometry.legacy.Csg.Polygon p : r) {
             double cx = 0;
             double cy = 0;
-            for (final com.ovo.sablestopnow.sketch.csg.Csg.Vertex v : p.vertices) {
+            for (final com.ovo.sablestopnow.geometry.legacy.Csg.Vertex v : p.vertices) {
                 cx += v.pos().x();
                 cy += v.pos().y();
             }
@@ -127,7 +127,7 @@ public final class SketchModelCheck {
         }
         check(inside == 0, "csg: 孔内的面已被移除");
         final com.ovo.sablestopnow.sketch.SolidMesh.Mesh mesh =
-                com.ovo.sablestopnow.sketch.csg.CsgMesh.toMesh(r);
+                com.ovo.sablestopnow.geometry.legacy.CsgMesh.toMesh(r);
         check(mesh.indices().length >= 36, "csg: 结果网格三角形数合理");
     }
 
@@ -147,14 +147,14 @@ public final class SketchModelCheck {
                 com.ovo.sablestopnow.sketch.SolidMesh.fromBoxes(targetBoxes);
         final com.ovo.sablestopnow.sketch.SolidMesh.Mesh cutter =
                 com.ovo.sablestopnow.sketch.SolidMesh.fromBoxes(cutterBoxes);
-        final java.util.List<com.ovo.sablestopnow.sketch.csg.Csg.Polygon> a =
-                com.ovo.sablestopnow.sketch.csg.CsgMesh.fromMesh(target, null);
-        final java.util.List<com.ovo.sablestopnow.sketch.csg.Csg.Polygon> b =
-                com.ovo.sablestopnow.sketch.csg.CsgMesh.fromMesh(cutter, null);
+        final java.util.List<com.ovo.sablestopnow.geometry.legacy.Csg.Polygon> a =
+                com.ovo.sablestopnow.geometry.legacy.CsgMesh.fromMesh(target, null);
+        final java.util.List<com.ovo.sablestopnow.geometry.legacy.Csg.Polygon> b =
+                com.ovo.sablestopnow.geometry.legacy.CsgMesh.fromMesh(cutter, null);
         final double volA = com.ovo.sablestopnow.sketch.Solid.polysVolume(a);
         final double volB = com.ovo.sablestopnow.sketch.Solid.polysVolume(b);
-        final java.util.List<com.ovo.sablestopnow.sketch.csg.Csg.Polygon> r =
-                com.ovo.sablestopnow.sketch.csg.Csg.subtract(a, b);
+        final java.util.List<com.ovo.sablestopnow.geometry.legacy.Csg.Polygon> r =
+                com.ovo.sablestopnow.geometry.legacy.Csg.subtract(a, b);
         final double volR = com.ovo.sablestopnow.sketch.Solid.polysVolume(r);
         System.out.println("  coplanar diag: targetVol=" + volA
                 + " cutterVol=" + volB + " resultVol=" + volR
@@ -192,14 +192,14 @@ public final class SketchModelCheck {
         targetBoxes.add(targetBox);
         final com.ovo.sablestopnow.sketch.SolidMesh.Mesh targetMesh =
                 com.ovo.sablestopnow.sketch.SolidMesh.fromBoxes(targetBoxes);
-        final java.util.List<com.ovo.sablestopnow.sketch.csg.Csg.Polygon> target =
-                com.ovo.sablestopnow.sketch.csg.CsgMesh.fromMesh(targetMesh, null);
-        final java.util.List<com.ovo.sablestopnow.sketch.csg.Csg.Polygon> cutter =
-                com.ovo.sablestopnow.sketch.csg.CsgMesh.fromMesh(cutterMesh, null);
+        final java.util.List<com.ovo.sablestopnow.geometry.legacy.Csg.Polygon> target =
+                com.ovo.sablestopnow.geometry.legacy.CsgMesh.fromMesh(targetMesh, null);
+        final java.util.List<com.ovo.sablestopnow.geometry.legacy.Csg.Polygon> cutter =
+                com.ovo.sablestopnow.geometry.legacy.CsgMesh.fromMesh(cutterMesh, null);
         final double targetVol = com.ovo.sablestopnow.sketch.Solid.polysVolume(target);
         final double cutterVol = com.ovo.sablestopnow.sketch.Solid.polysVolume(cutter);
-        final java.util.List<com.ovo.sablestopnow.sketch.csg.Csg.Polygon> result =
-                com.ovo.sablestopnow.sketch.csg.Csg.subtract(target, cutter);
+        final java.util.List<com.ovo.sablestopnow.geometry.legacy.Csg.Polygon> result =
+                com.ovo.sablestopnow.geometry.legacy.Csg.subtract(target, cutter);
         final double resultVol = com.ovo.sablestopnow.sketch.Solid.polysVolume(result);
         // 体素求 target ∩ cutter 体积（固定网格；解析环面与盒子的交）
         final int n = 180;
@@ -455,7 +455,7 @@ public final class SketchModelCheck {
         final org.joml.Vector3d b = new org.joml.Vector3d(0, 0, 2);
         final org.joml.Vector3d n1 = new org.joml.Vector3d(1, 0, 0);
         final org.joml.Vector3d n2 = new org.joml.Vector3d(0, 1, 0);
-        final java.util.List<double[]> boxes = com.ovo.sablestopnow.sketch.FilletGeom.boxesFor(
+        final java.util.List<double[]> boxes = com.ovo.sablestopnow.geometry.legacy.FilletGeom.boxesFor(
                 a, b, n1, n2, 0.5, true);
         check(!boxes.isEmpty(), "fillet: 轴对齐凸棱能算出阶梯盒（" + boxes.size() + "）");
         double removed = 0;
@@ -473,9 +473,9 @@ public final class SketchModelCheck {
         check(removed > ideal * 0.8 && removed < ideal * 2.2,
                 "fillet: 挖掉体积在合理范围（" + String.format(java.util.Locale.ROOT, "%.4f", removed)
                         + " vs 理论 " + String.format(java.util.Locale.ROOT, "%.4f", ideal) + "）");
-        check(com.ovo.sablestopnow.sketch.FilletGeom.boxesFor(a, b, n1, n2, 0.5, false).isEmpty(),
+        check(com.ovo.sablestopnow.geometry.legacy.FilletGeom.boxesFor(a, b, n1, n2, 0.5, false).isEmpty(),
                 "fillet: 凹棱第一版不处理（返回空）");
-        check(com.ovo.sablestopnow.sketch.FilletGeom.boxesFor(
+        check(com.ovo.sablestopnow.geometry.legacy.FilletGeom.boxesFor(
                 new org.joml.Vector3d(0, 0, 0), new org.joml.Vector3d(1, 1, 0),
                 n1, n2, 0.5, true).isEmpty(), "fillet: 斜棱不支持（返回空）");
     }
@@ -483,9 +483,9 @@ public final class SketchModelCheck {
     // ================= item 8：圆角几何（离线验证，不开客户端）=================
 
     /** 多边形的体积（散度定理）✓ */
-    private static double volOf(final java.util.List<com.ovo.sablestopnow.sketch.csg.Csg.Polygon> polys) {
+    private static double volOf(final java.util.List<com.ovo.sablestopnow.geometry.legacy.Csg.Polygon> polys) {
         double sum = 0.0;
-        for (final com.ovo.sablestopnow.sketch.csg.Csg.Polygon poly : polys) {
+        for (final com.ovo.sablestopnow.geometry.legacy.Csg.Polygon poly : polys) {
             final var vs = poly.vertices;
             for (int i = 1; i + 1 < vs.size(); i++) {
                 final var p0 = vs.get(0).pos();
@@ -504,63 +504,63 @@ public final class SketchModelCheck {
     }
 
     /** 造一个 1×1×1 盒子的多边形组（外法线朝外 ✓） */
-    private static java.util.List<com.ovo.sablestopnow.sketch.csg.Csg.Polygon> unitBox() {
+    private static java.util.List<com.ovo.sablestopnow.geometry.legacy.Csg.Polygon> unitBox() {
         final double[][] c = {
             {0, 0, 0}, {1, 0, 0}, {1, 1, 0}, {0, 1, 0},
             {0, 0, 1}, {1, 0, 1}, {1, 1, 1}, {0, 1, 1}};
         final int[][] f = {
             {0, 3, 2, 1}, {4, 5, 6, 7}, {0, 1, 5, 4},
             {1, 2, 6, 5}, {2, 3, 7, 6}, {3, 0, 4, 7}};
-        final java.util.List<com.ovo.sablestopnow.sketch.csg.Csg.Polygon> out =
+        final java.util.List<com.ovo.sablestopnow.geometry.legacy.Csg.Polygon> out =
                 new java.util.ArrayList<>();
         for (final int[] face : f) {
-            final java.util.List<com.ovo.sablestopnow.sketch.csg.Csg.Vertex> vs =
+            final java.util.List<com.ovo.sablestopnow.geometry.legacy.Csg.Vertex> vs =
                     new java.util.ArrayList<>();
             for (final int i : face) {
-                vs.add(new com.ovo.sablestopnow.sketch.csg.Csg.Vertex(
-                        new com.ovo.sablestopnow.sketch.csg.Csg.V3(
+                vs.add(new com.ovo.sablestopnow.geometry.legacy.Csg.Vertex(
+                        new com.ovo.sablestopnow.geometry.legacy.Csg.V3(
                                 c[i][0], c[i][1], c[i][2]),
-                        new com.ovo.sablestopnow.sketch.csg.Csg.V3(0, 0, 0),
-                        new com.ovo.sablestopnow.sketch.csg.Csg.V3(0, 0, 0)));
+                        new com.ovo.sablestopnow.geometry.legacy.Csg.V3(0, 0, 0),
+                        new com.ovo.sablestopnow.geometry.legacy.Csg.V3(0, 0, 0)));
             }
-            final var pl = com.ovo.sablestopnow.sketch.csg.Csg.Plane.fromPoints(
+            final var pl = com.ovo.sablestopnow.geometry.legacy.Csg.Plane.fromPoints(
                     vs.get(0).pos(), vs.get(1).pos(), vs.get(2).pos());
             if (pl != null) {
-                out.add(new com.ovo.sablestopnow.sketch.csg.Csg.Polygon(vs, pl));
+                out.add(new com.ovo.sablestopnow.geometry.legacy.Csg.Polygon(vs, pl));
             }
         }
         return out;
     }
 
     /** 把三角形顶点列表包成多边形组 ✓ */
-    private static java.util.List<com.ovo.sablestopnow.sketch.csg.Csg.Polygon> polysOf(
+    private static java.util.List<com.ovo.sablestopnow.geometry.legacy.Csg.Polygon> polysOf(
             final java.util.List<org.joml.Vector3d[]> tris) {
-        final java.util.List<com.ovo.sablestopnow.sketch.csg.Csg.Polygon> out =
+        final java.util.List<com.ovo.sablestopnow.geometry.legacy.Csg.Polygon> out =
                 new java.util.ArrayList<>();
         for (final org.joml.Vector3d[] t : tris) {
             final org.joml.Vector3d n = new org.joml.Vector3d(t[1]).sub(t[0])
                     .cross(new org.joml.Vector3d(t[2]).sub(t[0])).normalize();
-            final java.util.List<com.ovo.sablestopnow.sketch.csg.Csg.Vertex> vs =
+            final java.util.List<com.ovo.sablestopnow.geometry.legacy.Csg.Vertex> vs =
                     java.util.List.of(
-                            new com.ovo.sablestopnow.sketch.csg.Csg.Vertex(
-                                    new com.ovo.sablestopnow.sketch.csg.Csg.V3(
+                            new com.ovo.sablestopnow.geometry.legacy.Csg.Vertex(
+                                    new com.ovo.sablestopnow.geometry.legacy.Csg.V3(
                                             t[0].x, t[0].y, t[0].z),
-                                    new com.ovo.sablestopnow.sketch.csg.Csg.V3(n.x, n.y, n.z),
-                                    new com.ovo.sablestopnow.sketch.csg.Csg.V3(0, 0, 0)),
-                            new com.ovo.sablestopnow.sketch.csg.Csg.Vertex(
-                                    new com.ovo.sablestopnow.sketch.csg.Csg.V3(
+                                    new com.ovo.sablestopnow.geometry.legacy.Csg.V3(n.x, n.y, n.z),
+                                    new com.ovo.sablestopnow.geometry.legacy.Csg.V3(0, 0, 0)),
+                            new com.ovo.sablestopnow.geometry.legacy.Csg.Vertex(
+                                    new com.ovo.sablestopnow.geometry.legacy.Csg.V3(
                                             t[1].x, t[1].y, t[1].z),
-                                    new com.ovo.sablestopnow.sketch.csg.Csg.V3(n.x, n.y, n.z),
-                                    new com.ovo.sablestopnow.sketch.csg.Csg.V3(0, 0, 0)),
-                            new com.ovo.sablestopnow.sketch.csg.Csg.Vertex(
-                                    new com.ovo.sablestopnow.sketch.csg.Csg.V3(
+                                    new com.ovo.sablestopnow.geometry.legacy.Csg.V3(n.x, n.y, n.z),
+                                    new com.ovo.sablestopnow.geometry.legacy.Csg.V3(0, 0, 0)),
+                            new com.ovo.sablestopnow.geometry.legacy.Csg.Vertex(
+                                    new com.ovo.sablestopnow.geometry.legacy.Csg.V3(
                                             t[2].x, t[2].y, t[2].z),
-                                    new com.ovo.sablestopnow.sketch.csg.Csg.V3(n.x, n.y, n.z),
-                                    new com.ovo.sablestopnow.sketch.csg.Csg.V3(0, 0, 0)));
-            final var pl = com.ovo.sablestopnow.sketch.csg.Csg.Plane.fromPoints(
+                                    new com.ovo.sablestopnow.geometry.legacy.Csg.V3(n.x, n.y, n.z),
+                                    new com.ovo.sablestopnow.geometry.legacy.Csg.V3(0, 0, 0)));
+            final var pl = com.ovo.sablestopnow.geometry.legacy.Csg.Plane.fromPoints(
                     vs.get(0).pos(), vs.get(1).pos(), vs.get(2).pos());
             if (pl != null) {
-                out.add(new com.ovo.sablestopnow.sketch.csg.Csg.Polygon(vs, pl));
+                out.add(new com.ovo.sablestopnow.geometry.legacy.Csg.Polygon(vs, pl));
             }
         }
         return out;
@@ -579,27 +579,27 @@ public final class SketchModelCheck {
         final org.joml.Vector3d n1 = new org.joml.Vector3d(1, 0, 0);
         final org.joml.Vector3d n2 = new org.joml.Vector3d(0, 1, 0);
         final java.util.List<org.joml.Vector3d[]> tris =
-                com.ovo.sablestopnow.sketch.FilletCutter.prism(a, b, n1, n2, r);
+                com.ovo.sablestopnow.geometry.legacy.FilletCutter.prism(a, b, n1, n2, r);
         check(!tris.isEmpty(), "fillet: 切割体三角面非空（" + tris.size() + "）");
-        final java.util.List<com.ovo.sablestopnow.sketch.csg.Csg.Polygon> box = unitBox();
+        final java.util.List<com.ovo.sablestopnow.geometry.legacy.Csg.Polygon> box = unitBox();
         check(box.size() == 6, "fillet: 盒子 6 个面（" + box.size() + "）");
-        final java.util.List<com.ovo.sablestopnow.sketch.csg.Csg.Polygon> cutter = polysOf(tris);
+        final java.util.List<com.ovo.sablestopnow.geometry.legacy.Csg.Polygon> cutter = polysOf(tris);
         check(!cutter.isEmpty(), "fillet: 切割体多边形非空（" + cutter.size() + "）");
         final double boxSigned = volOf(box);
         final double cutterSigned = volOf(cutter);
         final double cutterVol = Math.abs(cutterSigned);
         final double interVol = Math.abs(volOf(
-                com.ovo.sablestopnow.sketch.csg.Csg.intersect(box, cutter)));
+                com.ovo.sablestopnow.geometry.legacy.Csg.intersect(box, cutter)));
         check(interVol > cutterVol * 0.5,
                 "fillet: 切割体与盒子确实相交（交 " + fmtv(interVol) + " / 体 " + fmtv(cutterVol) + "）");
-        final var result = com.ovo.sablestopnow.sketch.csg.Csg.subtract(box, cutter);
+        final var result = com.ovo.sablestopnow.geometry.legacy.Csg.subtract(box, cutter);
         final double vol = Math.abs(volOf(result));
         final double ideal = r * r * (1.0 - Math.PI / 4.0) * 1.0;
         check(!result.isEmpty(), "fillet: 减法结果非空（" + result.size() + " 面）");
         check(vol < 1.0 - ideal * 0.4, "fillet: 体积确实变小（" + fmtv(vol) + "）");
         check(Math.abs((1.0 - vol) - ideal) < ideal * 0.9 + 0.01,
                 "fillet: 切掉量接近理论（实测 " + fmtv(1.0 - vol) + " / 理论 " + fmtv(ideal) + "）");
-        check(!com.ovo.sablestopnow.sketch.FilletCutter.outline(a, b, n1, n2, r).isEmpty(),
+        check(!com.ovo.sablestopnow.geometry.legacy.FilletCutter.outline(a, b, n1, n2, r).isEmpty(),
                 "fillet: 预览折线非空");
     }
 
@@ -611,12 +611,12 @@ public final class SketchModelCheck {
         final org.joml.Vector3d a = new org.joml.Vector3d(1, 1, 0);
         final org.joml.Vector3d b = new org.joml.Vector3d(1, 1, 1);
         final java.util.List<org.joml.Vector3d[]> tris =
-                com.ovo.sablestopnow.sketch.FilletCutter.prism(a, b,
+                com.ovo.sablestopnow.geometry.legacy.FilletCutter.prism(a, b,
                         new org.joml.Vector3d(1, 0, 0), new org.joml.Vector3d(0, 1, 0), 0.2);
         final var polys = com.ovo.sablestopnow.sketch.Solid.triPolys(tris);
         check(!polys.isEmpty(), "triPolys: 非空（" + polys.size() + "）");
         boolean allPlanes = true;
-        for (final com.ovo.sablestopnow.sketch.csg.Csg.Polygon pp : polys) {
+        for (final com.ovo.sablestopnow.geometry.legacy.Csg.Polygon pp : polys) {
             if (pp.plane == null) {
                 allPlanes = false;
                 break;
@@ -763,27 +763,27 @@ public final class SketchModelCheck {
         final double ox = 20481032.0;
         final double oy = 130.0;
         final double oz = 20530186.0;
-        final java.util.List<com.ovo.sablestopnow.sketch.csg.Csg.Polygon> cube =
+        final java.util.List<com.ovo.sablestopnow.geometry.legacy.Csg.Polygon> cube =
                 com.ovo.sablestopnow.sketch.Solid.ensureOutward(
-                        com.ovo.sablestopnow.sketch.csg.CsgMesh.fromMesh(
+                        com.ovo.sablestopnow.geometry.legacy.CsgMesh.fromMesh(
                                 com.ovo.sablestopnow.sketch.SolidMesh.fromBoxes(
                                         java.util.List.of(new double[] {
                                                 ox, oy, oz, ox + 1, oy + 1, oz + 1})), null));
         final double r = 0.25;
         final org.joml.Vector3d v = new org.joml.Vector3d(ox + 1, oy + 1, oz + 1);
-        final java.util.List<com.ovo.sablestopnow.sketch.csg.Csg.Polygon> blend =
+        final java.util.List<com.ovo.sablestopnow.geometry.legacy.Csg.Polygon> blend =
                 com.ovo.sablestopnow.sketch.Solid.cornerBlend(v,
                         new org.joml.Vector3d(1, 0, 0), new org.joml.Vector3d(0, 1, 0),
                         new org.joml.Vector3d(0, 0, 1), r);
         check(blend != null && !blend.isEmpty(), "corner-blend: 混合切割体非空");
         pathlib_Diag("corner-blend polys=" + (blend == null ? -1 : blend.size()));
         // 局部原点做差集（与生产路径一致）
-        final java.util.List<com.ovo.sablestopnow.sketch.csg.Csg.Polygon> localCube =
+        final java.util.List<com.ovo.sablestopnow.geometry.legacy.Csg.Polygon> localCube =
                 shiftPolys(cube, -ox, -oy, -oz);
-        final java.util.List<com.ovo.sablestopnow.sketch.csg.Csg.Polygon> localBlend =
+        final java.util.List<com.ovo.sablestopnow.geometry.legacy.Csg.Polygon> localBlend =
                 shiftPolys(blend, -ox, -oy, -oz);
-        final java.util.List<com.ovo.sablestopnow.sketch.csg.Csg.Polygon> res =
-                shiftPolys(com.ovo.sablestopnow.sketch.csg.Csg.subtract(localCube, localBlend),
+        final java.util.List<com.ovo.sablestopnow.geometry.legacy.Csg.Polygon> res =
+                shiftPolys(com.ovo.sablestopnow.geometry.legacy.Csg.subtract(localCube, localBlend),
                         ox, oy, oz);
         final double vol = com.ovo.sablestopnow.sketch.Solid.polysVolume(res);
         final double removed = r * r * r * (1.0 - Math.PI / 6.0);
@@ -825,20 +825,20 @@ public final class SketchModelCheck {
         final double oy = 129.545;
         final double oz = 20530184.0;
         final double r = 0.25;
-        final java.util.List<com.ovo.sablestopnow.sketch.csg.Csg.Polygon> block =
+        final java.util.List<com.ovo.sablestopnow.geometry.legacy.Csg.Polygon> block =
                 com.ovo.sablestopnow.sketch.Solid.ensureOutward(
-                        com.ovo.sablestopnow.sketch.csg.CsgMesh.fromMesh(
+                        com.ovo.sablestopnow.geometry.legacy.CsgMesh.fromMesh(
                                 com.ovo.sablestopnow.sketch.SolidMesh.fromBoxes(
                                         java.util.List.of(new double[] {ox, oy, oz,
                                                 ox + 2, oy + 2, oz + 2})), null));
-        final java.util.List<com.ovo.sablestopnow.sketch.csg.Csg.Polygon> groove =
+        final java.util.List<com.ovo.sablestopnow.geometry.legacy.Csg.Polygon> groove =
                 com.ovo.sablestopnow.sketch.Solid.ensureOutward(
-                        com.ovo.sablestopnow.sketch.csg.CsgMesh.fromMesh(
+                        com.ovo.sablestopnow.geometry.legacy.CsgMesh.fromMesh(
                                 com.ovo.sablestopnow.sketch.SolidMesh.fromBoxes(
                                         java.util.List.of(new double[] {ox + 0.5, oy + 1.5, oz,
                                                 ox + 1.5, oy + 2, oz + 1})), null));
-        final java.util.List<com.ovo.sablestopnow.sketch.csg.Csg.Polygon> mat = shiftPolys(
-                com.ovo.sablestopnow.sketch.csg.Csg.subtract(
+        final java.util.List<com.ovo.sablestopnow.geometry.legacy.Csg.Polygon> mat = shiftPolys(
+                com.ovo.sablestopnow.geometry.legacy.Csg.subtract(
                         shiftPolys(block, -ox, -oy, -oz),
                         shiftPolys(groove, -ox, -oy, -oz)), ox, oy, oz);
         final double v0 = Math.abs(com.ovo.sablestopnow.sketch.Solid.polysVolume(mat));
@@ -849,34 +849,34 @@ public final class SketchModelCheck {
         final java.util.List<Vector3d> cutPath = new java.util.ArrayList<>();
         cutPath.add(new Vector3d(ox + 0.5, oy + 1.5, oz)); // 公共顶点
         cutPath.add(new Vector3d(ox + 0.5, oy + 2, oz));
-        final int cutQ2 = com.ovo.sablestopnow.sketch.FilletCutter.sweepQ2(
+        final int cutQ2 = com.ovo.sablestopnow.geometry.legacy.FilletCutter.sweepQ2(
                 capC, new Vector3d(0, 0, -1), new Vector3d(0, 1, 0), -1);
-        final com.ovo.sablestopnow.sketch.FilletCutter.Runout cutRo =
-                com.ovo.sablestopnow.sketch.FilletCutter.runoutProfile(
+        final com.ovo.sablestopnow.geometry.legacy.FilletCutter.Runout cutRo =
+                com.ovo.sablestopnow.geometry.legacy.FilletCutter.runoutProfile(
                         cutPath, r, true, false);
-        final java.util.List<com.ovo.sablestopnow.sketch.csg.Csg.Polygon> cutW =
+        final java.util.List<com.ovo.sablestopnow.geometry.legacy.Csg.Polygon> cutW =
                 com.ovo.sablestopnow.sketch.Solid.ensureOutward(
                         com.ovo.sablestopnow.sketch.Solid.triPolys(
-                                com.ovo.sablestopnow.sketch.FilletCutter.sweep(
+                                com.ovo.sablestopnow.geometry.legacy.FilletCutter.sweep(
                                         cutRo.points, capC, cutRo.radii, -1, cutQ2)));
         // 凹棱（沿 +z，面 +y / +x）：补料进缺口；cc 端同样 runout
         final Vector3d cap = new Vector3d(0, 1, 0);
-        final int q2 = com.ovo.sablestopnow.sketch.FilletCutter.sweepQ2(
+        final int q2 = com.ovo.sablestopnow.geometry.legacy.FilletCutter.sweepQ2(
                 cap, new Vector3d(1, 0, 0), new Vector3d(0, 0, 1), 1);
         pathlib_Diag("cc-runout sweepQ2 -> " + q2);
         check(q2 == -1, "cc-runout: 槽壁 n2=+x 在 tan×cap=−x 基下必须翻成 q2=−1");
         final java.util.List<Vector3d> path = new java.util.ArrayList<>();
         path.add(new Vector3d(ox + 0.5, oy + 1.5, oz));      // 公共顶点
         path.add(new Vector3d(ox + 0.5, oy + 1.5, oz + 1));  // 槽另一端
-        final com.ovo.sablestopnow.sketch.FilletCutter.Runout fillRo =
-                com.ovo.sablestopnow.sketch.FilletCutter.runoutProfile(
+        final com.ovo.sablestopnow.geometry.legacy.FilletCutter.Runout fillRo =
+                com.ovo.sablestopnow.geometry.legacy.FilletCutter.runoutProfile(
                         path, r, true, false);
         final java.util.List<Vector3d> fillPts = fillRo.points;
         final double[] fillRadii = fillRo.radii;
-        final java.util.List<com.ovo.sablestopnow.sketch.csg.Csg.Polygon> fillW =
+        final java.util.List<com.ovo.sablestopnow.geometry.legacy.Csg.Polygon> fillW =
                 com.ovo.sablestopnow.sketch.Solid.ensureOutward(
                         com.ovo.sablestopnow.sketch.Solid.triPolys(
-                                com.ovo.sablestopnow.sketch.FilletCutter.sweep(
+                                com.ovo.sablestopnow.geometry.legacy.FilletCutter.sweep(
                                         fillPts, cap, fillRadii, 1, q2)));
         check(com.ovo.sablestopnow.sketch.Solid.isClosed(fillW),
                 "cc-runout: 补料楔块必须闭合");
@@ -896,17 +896,17 @@ public final class SketchModelCheck {
         check(Math.abs(fillRadii[2] - r) < 1.0e-9,
                 "cc-runout: 远端必须仍是全半径（实际 " + fillRadii[2] + "）");
 
-        final java.util.List<com.ovo.sablestopnow.sketch.csg.Csg.Polygon> cutL =
+        final java.util.List<com.ovo.sablestopnow.geometry.legacy.Csg.Polygon> cutL =
                 shiftPolys(cutW, -ox, -oy, -oz);
-        final java.util.List<com.ovo.sablestopnow.sketch.csg.Csg.Polygon> fillL =
+        final java.util.List<com.ovo.sablestopnow.geometry.legacy.Csg.Polygon> fillL =
                 shiftPolys(fillW, -ox, -oy, -oz);
         final double cutIn = Math.abs(com.ovo.sablestopnow.sketch.Solid.polysVolume(
-                com.ovo.sablestopnow.sketch.csg.Csg.intersect(shiftPolys(mat, -ox, -oy, -oz),
+                com.ovo.sablestopnow.geometry.legacy.Csg.intersect(shiftPolys(mat, -ox, -oy, -oz),
                         cutL)));
         final double fillVol = Math.abs(com.ovo.sablestopnow.sketch.Solid.polysVolume(fillL));
-        final double thCut = com.ovo.sablestopnow.sketch.FilletCutter
+        final double thCut = com.ovo.sablestopnow.geometry.legacy.FilletCutter
                 .sweptVolume(cutRo.points, cutRo.radii);
-        final double thFill = com.ovo.sablestopnow.sketch.FilletCutter
+        final double thFill = com.ovo.sablestopnow.geometry.legacy.FilletCutter
                 .sweptVolume(fillPts, fillRadii);
         final double cutVol = Math.abs(com.ovo.sablestopnow.sketch.Solid.polysVolume(cutL));
         pathlib_Diag("cc-runout cutIn=" + cutIn + " thCut=" + thCut
@@ -921,9 +921,9 @@ public final class SketchModelCheck {
         check(fillVol < 0.0134 * 0.92,
                 "cc-runout: runout 必须让补料体积明显小于全半径（" + fillVol + "）");
         // 真实应用顺序：先切后补
-        final java.util.List<com.ovo.sablestopnow.sketch.csg.Csg.Polygon> res = shiftPolys(
-                com.ovo.sablestopnow.sketch.csg.Csg.union(
-                        com.ovo.sablestopnow.sketch.csg.Csg.subtract(
+        final java.util.List<com.ovo.sablestopnow.geometry.legacy.Csg.Polygon> res = shiftPolys(
+                com.ovo.sablestopnow.geometry.legacy.Csg.union(
+                        com.ovo.sablestopnow.geometry.legacy.Csg.subtract(
                                 shiftPolys(mat, -ox, -oy, -oz), cutL), fillL),
                 ox, oy, oz);
         final double v1 = Math.abs(com.ovo.sablestopnow.sketch.Solid.polysVolume(res));
@@ -957,11 +957,11 @@ public final class SketchModelCheck {
         final double theory = (r * r - Math.PI * r * r / 4.0) * len;
         for (final int[] q : new int[][] {{1, 1}, {-1, -1}}) {
             final java.util.List<org.joml.Vector3d[]> tris =
-                    com.ovo.sablestopnow.sketch.FilletCutter.sweep(
+                    com.ovo.sablestopnow.geometry.legacy.FilletCutter.sweep(
                             pts, new org.joml.Vector3d(0, 1, 0), r, q[0], q[1]);
             check(tris != null && !tris.isEmpty(),
                     "sweep-open: 三角面不能为空 q=(" + q[0] + "," + q[1] + ")");
-            final java.util.List<com.ovo.sablestopnow.sketch.csg.Csg.Polygon> poly =
+            final java.util.List<com.ovo.sablestopnow.geometry.legacy.Csg.Polygon> poly =
                     com.ovo.sablestopnow.sketch.Solid.ensureOutward(
                             com.ovo.sablestopnow.sketch.Solid.triPolys(tris));
             check(com.ovo.sablestopnow.sketch.Solid.isClosed(poly),
@@ -977,7 +977,7 @@ public final class SketchModelCheck {
         }
         // 对照：同一条棱用 prism（直线棱的老做法）⇒ 两条构造路径必须对得上
         final java.util.List<org.joml.Vector3d[]> pr =
-                com.ovo.sablestopnow.sketch.FilletCutter.prism(
+                com.ovo.sablestopnow.geometry.legacy.FilletCutter.prism(
                         pts.get(0), pts.get(1), new org.joml.Vector3d(0, -1, 0),
                         new org.joml.Vector3d(-1, 0, 0), r);
         final double pv = Math.abs(com.ovo.sablestopnow.sketch.Solid.polysVolume(
@@ -1003,7 +1003,7 @@ public final class SketchModelCheck {
             pts.add(new org.joml.Vector3d(radius * Math.cos(th), radius * Math.sin(th), 0.0));
         }
         final java.util.List<org.joml.Vector3d[]> tris =
-                com.ovo.sablestopnow.sketch.FilletCutter.sweep(pts,
+                com.ovo.sablestopnow.geometry.legacy.FilletCutter.sweep(pts,
                         new org.joml.Vector3d(0, 0, 1), r, 1, 1);
         check(tris != null && !tris.isEmpty(), "fillet-sweep: 扫掠体非空");
         pathlib_Diag("fillet-sweep open tris=" + (tris == null ? -1 : tris.size()));
@@ -1024,7 +1024,7 @@ public final class SketchModelCheck {
         }
         ring.set(ring.size() - 1, new org.joml.Vector3d(ring.get(0)));
         final java.util.List<org.joml.Vector3d[]> ringTris =
-                com.ovo.sablestopnow.sketch.FilletCutter.sweep(ring,
+                com.ovo.sablestopnow.geometry.legacy.FilletCutter.sweep(ring,
                         new org.joml.Vector3d(0, 0, 1), r, 1, 1);
         check(ringTris != null && !ringTris.isEmpty(), "fillet-sweep: 闭合圆环非空");
         pathlib_Diag("fillet-sweep ring tris=" + (ringTris == null ? -1 : ringTris.size()));
@@ -1041,7 +1041,7 @@ public final class SketchModelCheck {
                 new org.joml.Vector3d(0, 0, 0), new org.joml.Vector3d(2, 0, 0));
         final double rEnd = 0.025;
         final java.util.List<org.joml.Vector3d[]> taperTris =
-                com.ovo.sablestopnow.sketch.FilletCutter.sweep(line,
+                com.ovo.sablestopnow.geometry.legacy.FilletCutter.sweep(line,
                         new org.joml.Vector3d(0, 0, 1), r, rEnd, 1, 1);
         check(taperTris != null && !taperTris.isEmpty(), "fillet-sweep: 过渡扫掠体非空");
         check(!hasNonManifoldEdge(taperTris), "fillet-sweep: 过渡扫掠体必须是封闭流形");
@@ -1118,17 +1118,17 @@ public final class SketchModelCheck {
                 new org.joml.Vector3d(t[3], t[4], t[5]),
                 new org.joml.Vector3d(t[6], t[7], t[8])});
         }
-        final java.util.List<com.ovo.sablestopnow.sketch.csg.Csg.Polygon> polys =
+        final java.util.List<com.ovo.sablestopnow.geometry.legacy.Csg.Polygon> polys =
                 com.ovo.sablestopnow.sketch.Solid.triPolys(tris);
-        final java.util.List<com.ovo.sablestopnow.sketch.csg.Csg.Polygon> out =
+        final java.util.List<com.ovo.sablestopnow.geometry.legacy.Csg.Polygon> out =
                 com.ovo.sablestopnow.sketch.Solid.ensureOutward(polys);
         check(out.size() == polys.size(), "ensureOutward: 多边形数量不变（" + out.size() + "）");
 
         // ① 正确朝外的立方体：翻转后法线方向**不应该变**
         boolean sameNormal = true;
         for (int i = 0; i < polys.size(); i++) {
-            final com.ovo.sablestopnow.sketch.csg.Csg.V3 n0 = polys.get(i).plane.normal;
-            final com.ovo.sablestopnow.sketch.csg.Csg.V3 n1 = out.get(i).plane.normal;
+            final com.ovo.sablestopnow.geometry.legacy.Csg.V3 n0 = polys.get(i).plane.normal;
+            final com.ovo.sablestopnow.geometry.legacy.Csg.V3 n1 = out.get(i).plane.normal;
             if (n0.x() * n1.x() + n0.y() * n1.y() + n0.z() * n1.z() < 0.5) {
                 sameNormal = false;
             }
@@ -1140,12 +1140,12 @@ public final class SketchModelCheck {
         for (final org.joml.Vector3d[] t : tris) {
             rev.add(new org.joml.Vector3d[] {t[0], t[2], t[1]});
         }
-        final java.util.List<com.ovo.sablestopnow.sketch.csg.Csg.Polygon> revPolys =
+        final java.util.List<com.ovo.sablestopnow.geometry.legacy.Csg.Polygon> revPolys =
                 com.ovo.sablestopnow.sketch.Solid.triPolys(rev);
-        final java.util.List<com.ovo.sablestopnow.sketch.csg.Csg.Polygon> revOut =
+        final java.util.List<com.ovo.sablestopnow.geometry.legacy.Csg.Polygon> revOut =
                 com.ovo.sablestopnow.sketch.Solid.ensureOutward(revPolys);
         double vol = 0.0;
-        for (final com.ovo.sablestopnow.sketch.csg.Csg.Polygon p : revOut) {
+        for (final com.ovo.sablestopnow.geometry.legacy.Csg.Polygon p : revOut) {
             final var vs = p.vertices;
             for (int i = 1; i + 1 < vs.size(); i++) {
                 final var a = vs.get(0).pos();
@@ -1195,9 +1195,9 @@ public final class SketchModelCheck {
     }
 
   private static double signedVolume(
-            final java.util.List<com.ovo.sablestopnow.sketch.csg.Csg.Polygon> polys) {
+            final java.util.List<com.ovo.sablestopnow.geometry.legacy.Csg.Polygon> polys) {
         double sum = 0.0;
-        for (final com.ovo.sablestopnow.sketch.csg.Csg.Polygon p : polys) {
+        for (final com.ovo.sablestopnow.geometry.legacy.Csg.Polygon p : polys) {
             final var vs = p.vertices;
             for (int i = 1; i + 1 < vs.size(); i++) {
                 final var a = vs.get(0).pos();
@@ -1231,7 +1231,7 @@ public final class SketchModelCheck {
         final org.joml.Vector3d b = new org.joml.Vector3d(2.0, len, 0.0);
         // 立方体 +X 面与 -Z 面共享这条竖棱，两个面法线都**朝外**
         final java.util.List<org.joml.Vector3d[]> prism =
-                com.ovo.sablestopnow.sketch.FilletCutter.prism(
+                com.ovo.sablestopnow.geometry.legacy.FilletCutter.prism(
                         a, b,
                         new org.joml.Vector3d(1, 0, 0),
                         new org.joml.Vector3d(0, 0, -1),
@@ -1264,7 +1264,7 @@ public final class SketchModelCheck {
         check(bad == 0, "fillet-prism: **必须是封闭流形**（非流形边 " + bad + " 条）");
 
         // ② 有向体积（原点 = 盒子角）
-        final java.util.List<com.ovo.sablestopnow.sketch.csg.Csg.Polygon> poly =
+        final java.util.List<com.ovo.sablestopnow.geometry.legacy.Csg.Polygon> poly =
                 com.ovo.sablestopnow.sketch.Solid.triPolys(prism);
         final double prismVol = volume(poly);
         final double theory = (r * r - Math.PI * r * r / 4.0) * len;
@@ -1277,11 +1277,11 @@ public final class SketchModelCheck {
         final com.ovo.sablestopnow.sketch.SolidMesh.Mesh boxMesh =
                 com.ovo.sablestopnow.sketch.SolidMesh.fromBoxes(
                         java.util.List.of(new double[] {0, 0, 0, 2, 1, 2}));
-        final java.util.List<com.ovo.sablestopnow.sketch.csg.Csg.Polygon> base =
+        final java.util.List<com.ovo.sablestopnow.geometry.legacy.Csg.Polygon> base =
                 com.ovo.sablestopnow.sketch.Solid.ensureOutward(
-                        com.ovo.sablestopnow.sketch.csg.CsgMesh.fromMesh(boxMesh, null));
-        final java.util.List<com.ovo.sablestopnow.sketch.csg.Csg.Polygon> res =
-                com.ovo.sablestopnow.sketch.csg.Csg.subtract(base,
+                        com.ovo.sablestopnow.geometry.legacy.CsgMesh.fromMesh(boxMesh, null));
+        final java.util.List<com.ovo.sablestopnow.geometry.legacy.Csg.Polygon> res =
+                com.ovo.sablestopnow.geometry.legacy.Csg.subtract(base,
                         com.ovo.sablestopnow.sketch.Solid.ensureOutward(poly));
         final double resVol = volume(res);
         final double expect = 4.0 - Math.abs(prismVol);
@@ -1304,9 +1304,9 @@ public final class SketchModelCheck {
         final com.ovo.sablestopnow.sketch.SolidMesh.Mesh boxMesh =
                 com.ovo.sablestopnow.sketch.SolidMesh.fromBoxes(
                         java.util.List.of(new double[] {ox, oy, oz, ox + 2, oy + 1, oz + 2}));
-        final java.util.List<com.ovo.sablestopnow.sketch.csg.Csg.Polygon> base =
+        final java.util.List<com.ovo.sablestopnow.geometry.legacy.Csg.Polygon> base =
                 com.ovo.sablestopnow.sketch.Solid.ensureOutward(
-                        com.ovo.sablestopnow.sketch.csg.CsgMesh.fromMesh(boxMesh, null));
+                        com.ovo.sablestopnow.geometry.legacy.CsgMesh.fromMesh(boxMesh, null));
         final double baseVol = com.ovo.sablestopnow.sketch.Solid.polysVolume(base);
         pathlib_Diag("world-scale base vol=" + baseVol);
         check(Math.abs(baseVol - 4.0) < 1.0e-3,
@@ -1314,9 +1314,9 @@ public final class SketchModelCheck {
         check(baseVol > 0.0, "world-scale: 盒朝向必须为正（实际 " + baseVol + "）");
 
         // 反向绕序 ⇒ ensureOutward 必须翻成正值（大坐标下符号不能靠运气）
-        final java.util.List<com.ovo.sablestopnow.sketch.csg.Csg.Polygon> rev =
+        final java.util.List<com.ovo.sablestopnow.geometry.legacy.Csg.Polygon> rev =
                 new java.util.ArrayList<>();
-        for (final com.ovo.sablestopnow.sketch.csg.Csg.Polygon p : base) {
+        for (final com.ovo.sablestopnow.geometry.legacy.Csg.Polygon p : base) {
             rev.add(p.flipped());
         }
         final double revVol = com.ovo.sablestopnow.sketch.Solid.polysVolume(
@@ -1328,12 +1328,12 @@ public final class SketchModelCheck {
         // 圆角楔块（竖直棱，两个面法线都朝外）
         final double r = 0.25;
         final java.util.List<org.joml.Vector3d[]> prism =
-                com.ovo.sablestopnow.sketch.FilletCutter.prism(
+                com.ovo.sablestopnow.geometry.legacy.FilletCutter.prism(
                         new org.joml.Vector3d(ox + 2, oy, oz),
                         new org.joml.Vector3d(ox + 2, oy + 1, oz),
                         new org.joml.Vector3d(1, 0, 0),
                         new org.joml.Vector3d(0, 0, -1), r);
-        final java.util.List<com.ovo.sablestopnow.sketch.csg.Csg.Polygon> poly =
+        final java.util.List<com.ovo.sablestopnow.geometry.legacy.Csg.Polygon> poly =
                 com.ovo.sablestopnow.sketch.Solid.ensureOutward(
                         com.ovo.sablestopnow.sketch.Solid.triPolys(prism));
         final double prismVol = com.ovo.sablestopnow.sketch.Solid.polysVolume(poly);
@@ -1343,12 +1343,12 @@ public final class SketchModelCheck {
                 "world-scale: 2e7 处楔块体积必须≈理论（" + prismVol + " vs " + theory + "）");
 
         // 盒子 − 楔块：先在局部原点做 CSG（= subtractLocal 的数值处理），再平移回去量体积
-        final java.util.List<com.ovo.sablestopnow.sketch.csg.Csg.Polygon> localBase =
+        final java.util.List<com.ovo.sablestopnow.geometry.legacy.Csg.Polygon> localBase =
                 shiftPolys(base, -ox, -oy, -oz);
-        final java.util.List<com.ovo.sablestopnow.sketch.csg.Csg.Polygon> localCut =
+        final java.util.List<com.ovo.sablestopnow.geometry.legacy.Csg.Polygon> localCut =
                 shiftPolys(poly, -ox, -oy, -oz);
-        final java.util.List<com.ovo.sablestopnow.sketch.csg.Csg.Polygon> res =
-                com.ovo.sablestopnow.sketch.csg.Csg.subtract(localBase, localCut);
+        final java.util.List<com.ovo.sablestopnow.geometry.legacy.Csg.Polygon> res =
+                com.ovo.sablestopnow.geometry.legacy.Csg.subtract(localBase, localCut);
         final double resVolAbs = com.ovo.sablestopnow.sketch.Solid.polysVolume(
                 shiftPolys(res, ox, oy, oz));
         final double expect = 4.0 - prismVol;
@@ -1370,9 +1370,9 @@ public final class SketchModelCheck {
         final double oy = 130.0;
         final double oz = 20530186.0;
         final double r = 0.25;
-        final java.util.List<com.ovo.sablestopnow.sketch.csg.Csg.Polygon> base =
+        final java.util.List<com.ovo.sablestopnow.geometry.legacy.Csg.Polygon> base =
                 com.ovo.sablestopnow.sketch.Solid.ensureOutward(
-                        com.ovo.sablestopnow.sketch.csg.CsgMesh.fromMesh(
+                        com.ovo.sablestopnow.geometry.legacy.CsgMesh.fromMesh(
                                 com.ovo.sablestopnow.sketch.SolidMesh.fromBoxes(
                                         java.util.List.of(new double[] {ox, oy, oz,
                                                 ox + 2, oy + 1, oz + 2})), null));
@@ -1380,25 +1380,25 @@ public final class SketchModelCheck {
         // 三条凸棱共顶点 (ox+2, oy, oz+2)；法线 = 各自的**朝外**面法线
         final java.util.List<java.util.List<org.joml.Vector3d[]>> tris =
                 new java.util.ArrayList<>();
-        tris.add(com.ovo.sablestopnow.sketch.FilletCutter.prism(
+        tris.add(com.ovo.sablestopnow.geometry.legacy.FilletCutter.prism(
                 new org.joml.Vector3d(ox + 2, oy, oz + 2),
                 new org.joml.Vector3d(ox + 2, oy + 1, oz + 2),
                 new org.joml.Vector3d(1, 0, 0), new org.joml.Vector3d(0, 0, 1), r));
-        tris.add(com.ovo.sablestopnow.sketch.FilletCutter.prism(
+        tris.add(com.ovo.sablestopnow.geometry.legacy.FilletCutter.prism(
                 new org.joml.Vector3d(ox + 2, oy, oz + 2),
                 new org.joml.Vector3d(ox, oy, oz + 2),
                 new org.joml.Vector3d(0, -1, 0), new org.joml.Vector3d(0, 0, 1), r));
-        tris.add(com.ovo.sablestopnow.sketch.FilletCutter.prism(
+        tris.add(com.ovo.sablestopnow.geometry.legacy.FilletCutter.prism(
                 new org.joml.Vector3d(ox + 2, oy, oz + 2),
                 new org.joml.Vector3d(ox + 2, oy, oz),
                 new org.joml.Vector3d(1, 0, 0), new org.joml.Vector3d(0, -1, 0), r));
-        final java.util.List<com.ovo.sablestopnow.sketch.csg.Csg.Polygon> lb =
+        final java.util.List<com.ovo.sablestopnow.geometry.legacy.Csg.Polygon> lb =
                 shiftPolys(base, -ox, -oy, -oz);
-        final java.util.List<java.util.List<com.ovo.sablestopnow.sketch.csg.Csg.Polygon>> ws =
+        final java.util.List<java.util.List<com.ovo.sablestopnow.geometry.legacy.Csg.Polygon>> ws =
                 new java.util.ArrayList<>();
         double wedgeSum = 0.0;
         for (final java.util.List<org.joml.Vector3d[]> t : tris) {
-            final java.util.List<com.ovo.sablestopnow.sketch.csg.Csg.Polygon> w =
+            final java.util.List<com.ovo.sablestopnow.geometry.legacy.Csg.Polygon> w =
                     shiftPolys(com.ovo.sablestopnow.sketch.Solid.ensureOutward(
                             com.ovo.sablestopnow.sketch.Solid.triPolys(t)), -ox, -oy, -oz);
             check(!w.isEmpty(), "多棱圆角: 楔块三角面不能为空");
@@ -1406,22 +1406,22 @@ public final class SketchModelCheck {
             ws.add(w);
         }
         // ① 逐个减（现在 >4 块时的做法，也是我们想统一采用的做法）
-        java.util.List<com.ovo.sablestopnow.sketch.csg.Csg.Polygon> seq = lb;
-        for (final java.util.List<com.ovo.sablestopnow.sketch.csg.Csg.Polygon> w : ws) {
-            seq = com.ovo.sablestopnow.sketch.csg.Csg.subtract(seq, w);
+        java.util.List<com.ovo.sablestopnow.geometry.legacy.Csg.Polygon> seq = lb;
+        for (final java.util.List<com.ovo.sablestopnow.geometry.legacy.Csg.Polygon> w : ws) {
+            seq = com.ovo.sablestopnow.geometry.legacy.Csg.subtract(seq, w);
         }
         final double seqRemoved = boxVol - Math.abs(
                 com.ovo.sablestopnow.sketch.Solid.polysVolume(shiftPolys(seq, ox, oy, oz)));
         // ② 先并集再减（旧 mergeWedges 路径）
-        java.util.List<com.ovo.sablestopnow.sketch.csg.Csg.Polygon> merged = ws.get(0);
+        java.util.List<com.ovo.sablestopnow.geometry.legacy.Csg.Polygon> merged = ws.get(0);
         for (int i = 1; i < ws.size(); i++) {
-            merged = com.ovo.sablestopnow.sketch.csg.Csg.union(merged, ws.get(i));
+            merged = com.ovo.sablestopnow.geometry.legacy.Csg.union(merged, ws.get(i));
         }
         final double mergedWedgeVol = Math.abs(
                 com.ovo.sablestopnow.sketch.Solid.polysVolume(merged));
         final double mergedRemoved = boxVol - Math.abs(
                 com.ovo.sablestopnow.sketch.Solid.polysVolume(
-                        shiftPolys(com.ovo.sablestopnow.sketch.csg.Csg.subtract(lb, merged),
+                        shiftPolys(com.ovo.sablestopnow.geometry.legacy.Csg.subtract(lb, merged),
                                 ox, oy, oz)));
         pathlib_Diag("multi-edge union: box=" + boxVol + " wedgeSum=" + wedgeSum
                 + " seqRemoved=" + seqRemoved + " mergedWedgeVol=" + mergedWedgeVol
@@ -1444,15 +1444,15 @@ public final class SketchModelCheck {
         final double ox = 20481032.0;
         final double oy = 130.0;
         final double oz = 20530186.0;
-        final java.util.List<com.ovo.sablestopnow.sketch.csg.Csg.Polygon> boxA =
+        final java.util.List<com.ovo.sablestopnow.geometry.legacy.Csg.Polygon> boxA =
                 com.ovo.sablestopnow.sketch.Solid.ensureOutward(
-                        com.ovo.sablestopnow.sketch.csg.CsgMesh.fromMesh(
+                        com.ovo.sablestopnow.geometry.legacy.CsgMesh.fromMesh(
                                 com.ovo.sablestopnow.sketch.SolidMesh.fromBoxes(
                                         java.util.List.of(new double[] {
                                                 ox, oy, oz, ox + 2, oy + 1, oz + 1})), null));
-        final java.util.List<com.ovo.sablestopnow.sketch.csg.Csg.Polygon> boxB =
+        final java.util.List<com.ovo.sablestopnow.geometry.legacy.Csg.Polygon> boxB =
                 com.ovo.sablestopnow.sketch.Solid.ensureOutward(
-                        com.ovo.sablestopnow.sketch.csg.CsgMesh.fromMesh(
+                        com.ovo.sablestopnow.geometry.legacy.CsgMesh.fromMesh(
                                 com.ovo.sablestopnow.sketch.SolidMesh.fromBoxes(
                                         java.util.List.of(new double[] {
                                                 ox, oy, oz, ox + 1, oy + 1, oz + 2})), null));
@@ -1467,12 +1467,12 @@ public final class SketchModelCheck {
                 "point-inside: 面外 0.05 必须判外");
 
         // L 形（union，局部原点下做，与生产代码一致）
-        final java.util.List<com.ovo.sablestopnow.sketch.csg.Csg.Polygon> localA =
+        final java.util.List<com.ovo.sablestopnow.geometry.legacy.Csg.Polygon> localA =
                 shiftPolys(boxA, -ox, -oy, -oz);
-        final java.util.List<com.ovo.sablestopnow.sketch.csg.Csg.Polygon> localB =
+        final java.util.List<com.ovo.sablestopnow.geometry.legacy.Csg.Polygon> localB =
                 shiftPolys(boxB, -ox, -oy, -oz);
-        final java.util.List<com.ovo.sablestopnow.sketch.csg.Csg.Polygon> lShape =
-                shiftPolys(com.ovo.sablestopnow.sketch.csg.Csg.union(localA, localB),
+        final java.util.List<com.ovo.sablestopnow.geometry.legacy.Csg.Polygon> lShape =
+                shiftPolys(com.ovo.sablestopnow.geometry.legacy.Csg.union(localA, localB),
                         ox, oy, oz);
         check(com.ovo.sablestopnow.sketch.Solid.containsPoint(lShape,
                         new org.joml.Vector3d(ox + 1.5, oy + 0.5, oz + 0.5)),
@@ -1546,26 +1546,26 @@ public final class SketchModelCheck {
                         + qd2[0] + "," + qd2[1] + "）");
     }
 
-    private static java.util.List<com.ovo.sablestopnow.sketch.csg.Csg.Polygon> shiftPolys(
-            final java.util.List<com.ovo.sablestopnow.sketch.csg.Csg.Polygon> in,
+    private static java.util.List<com.ovo.sablestopnow.geometry.legacy.Csg.Polygon> shiftPolys(
+            final java.util.List<com.ovo.sablestopnow.geometry.legacy.Csg.Polygon> in,
             final double dx, final double dy, final double dz) {
-        final java.util.List<com.ovo.sablestopnow.sketch.csg.Csg.Polygon> out =
+        final java.util.List<com.ovo.sablestopnow.geometry.legacy.Csg.Polygon> out =
                 new java.util.ArrayList<>(in.size());
-        for (final com.ovo.sablestopnow.sketch.csg.Csg.Polygon p : in) {
-            final java.util.List<com.ovo.sablestopnow.sketch.csg.Csg.Vertex> vs =
+        for (final com.ovo.sablestopnow.geometry.legacy.Csg.Polygon p : in) {
+            final java.util.List<com.ovo.sablestopnow.geometry.legacy.Csg.Vertex> vs =
                     new java.util.ArrayList<>(p.vertices.size());
-            for (final com.ovo.sablestopnow.sketch.csg.Csg.Vertex v : p.vertices) {
-                final com.ovo.sablestopnow.sketch.csg.Csg.V3 q = v.pos();
-                vs.add(new com.ovo.sablestopnow.sketch.csg.Csg.Vertex(
-                        new com.ovo.sablestopnow.sketch.csg.Csg.V3(
+            for (final com.ovo.sablestopnow.geometry.legacy.Csg.Vertex v : p.vertices) {
+                final com.ovo.sablestopnow.geometry.legacy.Csg.V3 q = v.pos();
+                vs.add(new com.ovo.sablestopnow.geometry.legacy.Csg.Vertex(
+                        new com.ovo.sablestopnow.geometry.legacy.Csg.V3(
                                 q.x() + dx, q.y() + dy, q.z() + dz),
                         v.normal(), v.uv()));
             }
-            final com.ovo.sablestopnow.sketch.csg.Csg.Plane pl = p.plane;
+            final com.ovo.sablestopnow.geometry.legacy.Csg.Plane pl = p.plane;
             final double w = pl.w + pl.normal.x() * dx + pl.normal.y() * dy
                     + pl.normal.z() * dz;
-            out.add(new com.ovo.sablestopnow.sketch.csg.Csg.Polygon(vs,
-                    new com.ovo.sablestopnow.sketch.csg.Csg.Plane(pl.normal, w)));
+            out.add(new com.ovo.sablestopnow.geometry.legacy.Csg.Polygon(vs,
+                    new com.ovo.sablestopnow.geometry.legacy.Csg.Plane(pl.normal, w)));
         }
         return out;
     }
@@ -1576,9 +1576,9 @@ public final class SketchModelCheck {
     }
 
     private static double volume(
-            final java.util.List<com.ovo.sablestopnow.sketch.csg.Csg.Polygon> polys) {
+            final java.util.List<com.ovo.sablestopnow.geometry.legacy.Csg.Polygon> polys) {
         double sum = 0.0;
-        for (final com.ovo.sablestopnow.sketch.csg.Csg.Polygon p : polys) {
+        for (final com.ovo.sablestopnow.geometry.legacy.Csg.Polygon p : polys) {
             final var vs = p.vertices;
             for (int i = 1; i + 1 < vs.size(); i++) {
                 final var p0 = vs.get(0).pos();
@@ -1662,7 +1662,7 @@ public final class SketchModelCheck {
         final java.util.List<org.joml.Vector3d> line = java.util.List.of(
                 new org.joml.Vector3d(0, 0, 0), new org.joml.Vector3d(2, 0, 0));
         final java.util.List<org.joml.Vector3d> t1 =
-                com.ovo.sablestopnow.sketch.FilletCutter.trimPolyline(line, 0.3, 0.5);
+                com.ovo.sablestopnow.geometry.legacy.FilletCutter.trimPolyline(line, 0.3, 0.5);
         check(t1.size() == 2, "setback: 直线缩进后仍是 2 点（实际 " + t1.size() + "）");
         if (t1.size() == 2) {
             near(t1.get(0).x, 0.3, "setback: 起点缩进 0.3");
@@ -1677,7 +1677,7 @@ public final class SketchModelCheck {
         }
         final double arcLen = Math.PI * 0.5 * radius;
         final java.util.List<org.joml.Vector3d> t2 =
-                com.ovo.sablestopnow.sketch.FilletCutter.trimPolyline(arc, 0.2, 0.2);
+                com.ovo.sablestopnow.geometry.legacy.FilletCutter.trimPolyline(arc, 0.2, 0.2);
         check(t2.size() >= 2, "setback: 弧缩进后仍有点（实际 " + t2.size() + "）");
         double len2 = 0.0;
         for (int i = 1; i < t2.size(); i++) {
@@ -1686,11 +1686,11 @@ public final class SketchModelCheck {
         near(len2, arcLen - 0.4, "setback: 弧缩进后长度 = 原长 − 两端缩进", 0.02);
         // 缩太多 ⇒ 空表（调用方跳过）
         final java.util.List<org.joml.Vector3d> t3 =
-                com.ovo.sablestopnow.sketch.FilletCutter.trimPolyline(line, 0.9, 0.9);
+                com.ovo.sablestopnow.geometry.legacy.FilletCutter.trimPolyline(line, 0.9, 0.9);
         check(t3.isEmpty(), "setback: 两端缩进超过 80% 必须返回空（实际 " + t3.size() + "）");
         // 缩进后的扫掠体仍是封闭流形
         final java.util.List<org.joml.Vector3d[]> tris =
-                com.ovo.sablestopnow.sketch.FilletCutter.sweep(t2,
+                com.ovo.sablestopnow.geometry.legacy.FilletCutter.sweep(t2,
                         new org.joml.Vector3d(0, 0, 1), 0.15, 1, 1);
         check(tris != null && !tris.isEmpty(), "setback: 缩进后的扫掠体非空");
         check(!hasNonManifoldEdge(tris), "setback: 缩进后的扫掠体必须封闭");
@@ -1741,7 +1741,7 @@ public final class SketchModelCheck {
         final com.ovo.sablestopnow.sketch.SolidMesh.Mesh mesh =
                 com.ovo.sablestopnow.sketch.SolidMesh.fromBoxes(
                         java.util.List.of(new double[] {0, 0, 0, 2, 1, 2}));
-        final double[] info = com.ovo.sablestopnow.sketch.FilletCutter.edgeInfo(mesh,
+        final double[] info = com.ovo.sablestopnow.geometry.legacy.FilletCutter.edgeInfo(mesh,
                 new org.joml.Vector3d(2, 0, 0), new org.joml.Vector3d(2, 1, 0));
         check(info != null, "edge-info: 盒棱必须能判定");
         if (info != null) {
@@ -1765,7 +1765,7 @@ public final class SketchModelCheck {
                     "edge-info: 盒棱两面法线应垂直（实际 dot=" + f1.dot(f2) + "）");
         }
         // 不在棱上的点对：找不到两个面 ⇒ null（不能瞎给）
-        check(com.ovo.sablestopnow.sketch.FilletCutter.edgeInfo(mesh,
+        check(com.ovo.sablestopnow.geometry.legacy.FilletCutter.edgeInfo(mesh,
                         new org.joml.Vector3d(0.4, 0, 0.4), new org.joml.Vector3d(0.6, 0, 0.6))
                         == null,
                 "edge-info: 不在棱上的线段必须返回 null");

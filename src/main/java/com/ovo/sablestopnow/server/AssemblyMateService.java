@@ -1,6 +1,7 @@
 package com.ovo.sablestopnow.server;
 
 import com.ovo.sablestopnow.SablestopNow;
+import com.ovo.sablestopnow.geometry.GeometryRuntime;
 import com.ovo.sablestopnow.part.AssemblyMate;
 import com.ovo.sablestopnow.part.AssemblyMateKind;
 import com.ovo.sablestopnow.part.AssemblyMateNetworking;
@@ -499,7 +500,7 @@ public final class AssemblyMateService {
             return List.of();
         }
         final List<Sketch> sketches = SketchData.get(level).ofPart(partId);
-        final List<Solid.Placed> placed = Solid.placeAll(solids, sketches);
+        final List<Solid.Placed> placed = GeometryRuntime.backend().placeAll(solids, sketches);
         return MateGeometryMath.allCandidates(placed);
     }
 

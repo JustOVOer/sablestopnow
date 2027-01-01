@@ -1,5 +1,6 @@
-package com.ovo.sablestopnow.sketch;
+package com.ovo.sablestopnow.geometry.legacy;
 
+import com.ovo.sablestopnow.sketch.SolidMesh;
 import org.joml.Vector3d;
 import org.joml.Vector3dc;
 

@@ -1,5 +1,6 @@
 package com.ovo.sablestopnow.sketch;
 
+import com.ovo.sablestopnow.geometry.GeometryRuntime;
 import org.jetbrains.annotations.Nullable;
 import org.joml.Vector3d;
 
@@ -63,31 +64,22 @@ public final class SketchProfiles {
     }
 
     /** Skinny/微小盖面三角化的原生兜底（Manifold 2D）；不可用时完全退回纯 Java。 */
-    private static volatile java.lang.reflect.Method NATIVE_TRI;
-    private static volatile boolean NATIVE_MISSING;
-
     @Nullable
     private static List<double[][]> nativeTriangulate(final List<double[]> contours,
                                                        final double expectedArea) {
-        if (NATIVE_MISSING || contours == null || contours.isEmpty()) {
+        if (contours == null || contours.isEmpty()) {
             return null;
         }
         try {
-            java.lang.reflect.Method m = NATIVE_TRI;
-            if (m == null) {
-                final Class<?> c = Class.forName(
-                        "com.ovo.sablestopnow.client.manifold.ManifoldBridge");
-                m = c.getMethod("triangulateContours", List.class);
-                NATIVE_TRI = m;
-            }
-            final Object result = m.invoke(null, (Object) contours);
-            if (!(result instanceof List<?> raw) || raw.isEmpty()) {
+            final List<double[][]> raw =
+                    GeometryRuntime.backend().triangulateContours(contours);
+            if (raw == null || raw.isEmpty()) {
                 return null;
             }
             final List<double[][]> out = new ArrayList<>(raw.size());
             double area = 0.0;
-            for (final Object o : raw) {
-                if (!(o instanceof double[][] tri) || tri.length != 3) {
+            for (final double[][] tri : raw) {
+                if (tri == null || tri.length != 3) {
                     return null;
                 }
                 out.add(tri);
@@ -99,7 +91,6 @@ public final class SketchProfiles {
             }
             return out;
         } catch (final Throwable t) {
-            NATIVE_MISSING = true;
             return null;
         }
     }

@@ -1,4 +1,4 @@
-package com.ovo.sablestopnow.sketch;
+package com.ovo.sablestopnow.geometry.legacy;
 
 import org.joml.Vector3d;
 import org.joml.Vector3dc;

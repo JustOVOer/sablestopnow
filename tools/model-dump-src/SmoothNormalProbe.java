@@ -1,5 +1,5 @@
 import com.ovo.sablestopnow.sketch.SolidMesh;
-import com.ovo.sablestopnow.sketch.csg.CsgMesh;
+import com.ovo.sablestopnow.geometry.legacy.CsgMesh;
 import org.joml.Vector3d;
 
 import java.util.ArrayList;

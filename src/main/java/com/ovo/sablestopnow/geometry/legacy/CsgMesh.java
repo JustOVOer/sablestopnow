@@ -4,7 +4,7 @@
  * 本文件里"CSG 部分的结构"来自 csg.js 的 Java 移植（见 {@link Csg} 的版权声明）；
  * 本文件自身的代码（网格互转、坐标变换、锐边提取）是**我们自己写的**，同样以 MIT 发布。
  */
-package com.ovo.sablestopnow.sketch.csg;
+package com.ovo.sablestopnow.geometry.legacy;
 
 import com.ovo.sablestopnow.sketch.SketchPlane;
 import com.ovo.sablestopnow.sketch.SolidMesh;

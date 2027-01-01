@@ -1,4 +1,4 @@
-import com.ovo.sablestopnow.client.manifold.ManifoldBridge;
+import com.ovo.sablestopnow.geometry.legacy.ManifoldBridge;
 import com.ovo.sablestopnow.sketch.Revolve;
 import com.ovo.sablestopnow.sketch.Sketch;
 import com.ovo.sablestopnow.sketch.SketchPlane;

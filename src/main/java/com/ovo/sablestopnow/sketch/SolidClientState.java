@@ -1,5 +1,6 @@
 package com.ovo.sablestopnow.sketch;
 
+import com.ovo.sablestopnow.geometry.GeometryRuntime;
 import net.minecraft.nbt.CompoundTag;
 import net.minecraft.resources.ResourceLocation;
 import net.minecraft.world.level.Level;
@@ -361,7 +362,8 @@ public final class SolidClientState {
             final Map<UUID, List<Solid.Placed>> byBody = new HashMap<>();
             if (plan.crossBody()) {
                 // 跨 body 引用必须整体求值，否则镜像/圆角会看不到另一个 body 的几何。
-                final List<Solid.Placed> all = Solid.placeAll(plan.allSolids(), plan.sketches());
+                final List<Solid.Placed> all = GeometryRuntime.backend().placeAll(
+                        plan.allSolids(), plan.sketches());
                 for (final Solid.Placed p : all) {
                     byBody.computeIfAbsent(p.solid().body(), k -> new ArrayList<>()).add(p);
                 }
@@ -369,7 +371,7 @@ public final class SolidClientState {
                 for (final BodyInput bi : plan.bodies()) {
                     if (dirty.contains(bi.body())) {
                         byBody.put(bi.body(), List.copyOf(
-                                Solid.placeAll(bi.solids(), plan.sketches())));
+                                GeometryRuntime.backend().placeAll(bi.solids(), plan.sketches())));
                     }
                 }
             }

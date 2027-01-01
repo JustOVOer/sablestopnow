@@ -1,5 +1,6 @@
 package com.ovo.sablestopnow.sketch;
 
+import com.ovo.sablestopnow.geometry.GeometryRuntime;
 import org.jetbrains.annotations.Nullable;
 import org.joml.Vector3d;
 import org.joml.Vector3dc;
@@ -845,9 +846,6 @@ public final class Features {
     // 平面面边界：用三角形 2D 并集恢复真实外环/孔环
     // ------------------------------------------------------------------
 
-    private static volatile java.lang.reflect.Method FACE_UNION;
-    private static volatile boolean FACE_UNION_MISSING;
-
     /**
      * 用面内三角形的 2D 并集重算边界。
      *
@@ -937,29 +935,22 @@ public final class Features {
                 face.triangles(), List.copyOf(segs), face.area());
     }
 
-    private static List<List<double[]>> unionContours(final List<double[]> contours) {        if (FACE_UNION_MISSING) {
-            return null;
-        }
+    private static List<List<double[]>> unionContours(final List<double[]> contours) {
+        // Manifold 原生兜底封装在 legacy 后端里；这里只走应用层门面。
         try {
-            java.lang.reflect.Method m = FACE_UNION;
-            if (m == null) {
-                final Class<?> c = Class.forName(
-                        "com.ovo.sablestopnow.client.manifold.ManifoldBridge");
-                m = c.getMethod("unionContours", List.class);
-                FACE_UNION = m;
-            }
-            final Object r = m.invoke(null, (Object) contours);
-            if (!(r instanceof List<?> raw) || raw.isEmpty()) {
+            final List<List<double[]>> raw =
+                    GeometryRuntime.backend().unionContours(contours);
+            if (raw == null || raw.isEmpty()) {
                 return null;
             }
             final List<List<double[]>> out = new ArrayList<>(raw.size());
-            for (final Object lone : raw) {
-                if (!(lone instanceof List<?> lraw) || lraw.size() < 2) {
+            for (final List<double[]> lone : raw) {
+                if (lone == null || lone.size() < 2) {
                     continue;
                 }
-                final List<double[]> loop = new ArrayList<>(lraw.size());
-                for (final Object p : lraw) {
-                    if (p instanceof double[] xy && xy.length >= 2) {
+                final List<double[]> loop = new ArrayList<>(lone.size());
+                for (final double[] xy : lone) {
+                    if (xy != null && xy.length >= 2) {
                         loop.add(xy);
                     }
                 }
@@ -969,7 +960,6 @@ public final class Features {
             }
             return out.isEmpty() ? null : out;
         } catch (final Throwable t) {
-            FACE_UNION_MISSING = true;
             return null;
         }
     }

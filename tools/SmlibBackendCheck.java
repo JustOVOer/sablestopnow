@@ -229,6 +229,29 @@ public final class SmlibBackendCheck {
                                 && near(meshVolume(patterned.get(2).mesh()), 8.0, 1e-6),
                         "pattern copies keep volume 8");
             }
+
+            // Clone of one material: scale 2 about bbox center, rotate Z 90, translate x+10.
+            final UUID bodyClone = UUID.randomUUID();
+            final Sketch cloneSketch = rectangleSketch(bodyClone, "clone-src", 0, 0, 4, 2);
+            final Solid cloneSource = Solid.create(bodyClone, cloneSketch.id(), 1,
+                    Extrude.Params.oneSided(1));
+            final Solid clone = Solid.createClone(bodyClone, cloneSketch.id(), 2,
+                    10, 0, 0, 0, 0, 90, 2, List.of(cloneSource.id()));
+            final List<Solid.Placed> cloned = backend.placeAll(
+                    List.of(cloneSource, clone), List.of(cloneSketch));
+            check(cloned.size() == 2, "clone of material maps to two Placed entries");
+            if (cloned.size() == 2) {
+                check(cloned.get(1).solid().id().equals(clone.id()),
+                        "clone uses the clone feature view id");
+                check(zeroUv(cloned.get(1).mesh()), "clone mesh came through Smlib backend");
+                check(near(meshVolume(cloned.get(1).mesh()), 64.0, 1e-4),
+                        "clone volume reflects scale 2 (expected 64)");
+                final double[] cb = meshBounds(cloned.get(1).mesh());
+                check(near(cb[0], 10.0, 1e-6) && near(cb[3], 14.0, 1e-6)
+                                && near(cb[1], -3.0, 1e-6) && near(cb[4], 5.0, 1e-6)
+                                && near(cb[2], -0.5, 1e-6) && near(cb[5], 1.5, 1e-6),
+                        "clone rotates/scales/translates around the raw bbox center");
+            }
         } catch (final Throwable error) {
             failures++;
             System.out.println("FAIL unexpected: " + error);

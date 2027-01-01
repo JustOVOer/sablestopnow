@@ -284,8 +284,13 @@ public final class SmlibGeometryBackend implements ModelGeometryBackend, AutoClo
                         || source.shape() instanceof Solid.Shape.Revolution)) {
                     continue; // 非几何源已在 copySourcesSupported 中验证
                 }
+                final List<FilletJob> copyJobs = new ArrayList<>(
+                        featureFilletJobs.getOrDefault(mirror.id(), List.of()));
+                copyJobs.addAll(sourceFilletJobs(m.sources(), source, byId,
+                        new Vec3(point[0], point[1], point[2]),
+                        new Vec3(normal[0], normal[1], normal[2])));
                 final List<Solid.Placed> copies = evaluateCopies(source, cuts, sketches, mirror,
-                        steps, featureFilletJobs.getOrDefault(mirror.id(), List.of()));
+                        steps, copyJobs);
                 if (copies == null) {
                     return null;
                 }
@@ -311,8 +316,11 @@ public final class SmlibGeometryBackend implements ModelGeometryBackend, AutoClo
                         || source.shape() instanceof Solid.Shape.Revolution)) {
                     continue;
                 }
+                final List<FilletJob> copyJobs = new ArrayList<>(
+                        featureFilletJobs.getOrDefault(pattern.id(), List.of()));
+                copyJobs.addAll(sourceFilletJobs(pt.sources(), source, byId, null, null));
                 final List<Solid.Placed> copies = evaluateCopies(source, cuts, sketches, pattern,
-                        steps, featureFilletJobs.getOrDefault(pattern.id(), List.of()));
+                        steps, copyJobs);
                 if (copies == null) {
                     return null;
                 }
@@ -450,6 +458,7 @@ public final class SmlibGeometryBackend implements ModelGeometryBackend, AutoClo
                     || source.shape() instanceof Solid.Shape.Revolution
                     || source.shape() instanceof Solid.Shape.Cut
                     || source.shape() instanceof Solid.Shape.RevolutionCut
+                    || source.shape() instanceof Solid.Shape.Fillet
                     || source.shape() instanceof Solid.Shape.Mirror
                     || source.shape() instanceof Solid.Shape.Pattern
                     || source.shape() instanceof Solid.Shape.Clone
@@ -458,7 +467,6 @@ public final class SmlibGeometryBackend implements ModelGeometryBackend, AutoClo
                     || source.shape() instanceof Solid.Shape.Text) {
                 continue;
             }
-            // Fillet 源会把圆角棱一起镜像/平移，过渡后端暂不支持。
             return false;
         }
         return true;
@@ -664,6 +672,81 @@ public final class SmlibGeometryBackend implements ModelGeometryBackend, AutoClo
                 ref.bx() + offset.x(), ref.by() + offset.y(), ref.bz() + offset.z(),
                 ref.n1x(), ref.n1y(), ref.n1z(), ref.n2x(), ref.n2y(), ref.n2z(),
                 shifted);
+    }
+
+    /**
+     * Mirror/Pattern 源列表里的 Fillet 特征：只收集归属该源材料的棱；镜像时把棱反射到
+     * 镜像空间，阵列时保持基坐标（由 evaluateCopies 按副本偏移平移）。
+     */
+    private static List<FilletJob> sourceFilletJobs(final List<UUID> sourceIds,
+                                                    final Solid material,
+                                                    final Map<UUID, Solid> byId,
+                                                    @Nullable final Vec3 mirrorPoint,
+                                                    @Nullable final Vec3 mirrorNormal) {
+        final List<FilletJob> out = new ArrayList<>();
+        for (final UUID sourceId : sourceIds) {
+            final Solid source = byId.get(sourceId);
+            if (!(source.shape() instanceof final Solid.Shape.Fillet fillet)) {
+                continue;
+            }
+            final List<Solid.Shape.EdgeRef> refs = new ArrayList<>();
+            for (final Solid.Shape.EdgeRef ref : fillet.edges()) {
+                if (!material.id().equals(ref.solidId())) {
+                    continue;
+                }
+                refs.add(mirrorPoint != null && mirrorNormal != null
+                        ? reflectRef(ref, mirrorPoint, mirrorNormal) : ref);
+            }
+            if (!refs.isEmpty()) {
+                out.add(new FilletJob(fillet.radius(), List.copyOf(refs)));
+            }
+        }
+        return out;
+    }
+
+    private static Solid.Shape.EdgeRef reflectRef(final Solid.Shape.EdgeRef ref,
+                                                  final Vec3 point, final Vec3 normal) {
+        double nx = normal.x();
+        double ny = normal.y();
+        double nz = normal.z();
+        final double len = Math.sqrt(nx * nx + ny * ny + nz * nz);
+        if (len > 1.0e-12) {
+            nx /= len;
+            ny /= len;
+            nz /= len;
+        }
+        final double[] a = reflectPoint(ref.ax(), ref.ay(), ref.az(), point, nx, ny, nz);
+        final double[] b = reflectPoint(ref.bx(), ref.by(), ref.bz(), point, nx, ny, nz);
+        final double[] n1 = reflectDirection(ref.n1x(), ref.n1y(), ref.n1z(), nx, ny, nz);
+        final double[] n2 = reflectDirection(ref.n2x(), ref.n2y(), ref.n2z(), nx, ny, nz);
+        final double[] curve = ref.curve();
+        final double[] reflected = new double[curve.length];
+        for (int i = 0; i + 2 < curve.length; i += 3) {
+            final double[] p = reflectPoint(curve[i], curve[i + 1], curve[i + 2],
+                    point, nx, ny, nz);
+            reflected[i] = p[0];
+            reflected[i + 1] = p[1];
+            reflected[i + 2] = p[2];
+        }
+        return new Solid.Shape.EdgeRef(ref.solidId(),
+                a[0], a[1], a[2], b[0], b[1], b[2],
+                n1[0], n1[1], n1[2], n2[0], n2[1], n2[2], reflected);
+    }
+
+    private static double[] reflectPoint(final double x, final double y, final double z,
+                                         final Vec3 point, final double nx, final double ny,
+                                         final double nz) {
+        final double dx = x - point.x();
+        final double dy = y - point.y();
+        final double dz = z - point.z();
+        final double d = dx * nx + dy * ny + dz * nz;
+        return new double[] {x - 2.0 * d * nx, y - 2.0 * d * ny, z - 2.0 * d * nz};
+    }
+
+    private static double[] reflectDirection(final double x, final double y, final double z,
+                                             final double nx, final double ny, final double nz) {
+        final double d = x * nx + y * ny + z * nz;
+        return new double[] {x - 2.0 * d * nx, y - 2.0 * d * ny, z - 2.0 * d * nz};
     }
 
     private boolean remapFilletJobs(final List<Solid> fillets, final List<Solid> materials,

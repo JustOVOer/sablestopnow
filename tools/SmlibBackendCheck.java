@@ -480,6 +480,64 @@ public final class SmlibBackendCheck {
                                 + pfVol2 + ")");
             }
 
+            // Mirror whose sources include the material and its fillet feature: both the
+            // main material and the mirrored copy must receive the fillet.
+            final UUID bodyMirrorFilletSource = UUID.randomUUID();
+            final Sketch mfsSketch = rectangleSketch(bodyMirrorFilletSource,
+                    "mirror-fillet-source-mat", 0, 0, 2, 2);
+            final Solid mfsMaterial = Solid.create(bodyMirrorFilletSource, mfsSketch.id(), 1,
+                    Extrude.Params.oneSided(2));
+            final Solid.Shape.EdgeRef mfsEdge = new Solid.Shape.EdgeRef(
+                    mfsMaterial.id(), 2, 0, 2, 2, 2, 2, 1, 0, 0, 0, 0, 1);
+            final Solid mfsFillet = Solid.createFillet(bodyMirrorFilletSource, mfsSketch.id(), 2,
+                    0.2, List.of(mfsEdge));
+            final Solid mfsMirror = Solid.createMirror(bodyMirrorFilletSource, mfsSketch.id(), 3,
+                    5, 0, 0, 1, 0, 0, List.of(mfsMaterial.id(), mfsFillet.id()));
+            final List<Solid.Placed> mfsResult = backend.placeAll(
+                    List.of(mfsMaterial, mfsFillet, mfsMirror), List.of(mfsSketch));
+            check(mfsResult.size() == 2, "mirror with fillet source maps to two Placed");
+            if (mfsResult.size() == 2) {
+                final double mfsMain = meshVolume(mfsResult.get(0).mesh());
+                final double mfsMirrorVol = meshVolume(mfsResult.get(1).mesh());
+                check(mfsMain < 8.0 && mfsMain > 7.9,
+                        "fillet source keeps main material filleted (got " + mfsMain + ")");
+                check(mfsMirrorVol < 8.0 && mfsMirrorVol > 7.9,
+                        "fillet source is mirrored onto the copy (got " + mfsMirrorVol + ")");
+                check(fromSmlibBackend(mfsResult.get(1).mesh()),
+                        "mirrored fillet-source mesh came through Smlib backend");
+            }
+
+            // Pattern whose sources include the material and its fillet feature: every
+            // pattern copy gets the translated fillet.
+            final UUID bodyPatternFilletSource = UUID.randomUUID();
+            final Sketch pfsSketch = rectangleSketch(bodyPatternFilletSource,
+                    "pattern-fillet-source-mat", 0, 0, 2, 2);
+            final Solid pfsMaterial = Solid.create(bodyPatternFilletSource, pfsSketch.id(), 1,
+                    Extrude.Params.oneSided(2));
+            final Solid.Shape.EdgeRef pfsEdge = new Solid.Shape.EdgeRef(
+                    pfsMaterial.id(), 2, 0, 2, 2, 2, 2, 1, 0, 0, 0, 0, 1);
+            final Solid pfsFillet = Solid.createFillet(bodyPatternFilletSource, pfsSketch.id(), 2,
+                    0.2, List.of(pfsEdge));
+            final Solid pfsPattern = Solid.createPattern(bodyPatternFilletSource, pfsSketch.id(), 3,
+                    List.of(new Solid.Shape.Dir(1, 0, 0, 3, 3)),
+                    List.of(pfsMaterial.id(), pfsFillet.id()));
+            final List<Solid.Placed> pfsResult = backend.placeAll(
+                    List.of(pfsMaterial, pfsFillet, pfsPattern), List.of(pfsSketch));
+            check(pfsResult.size() == 3, "pattern with fillet source maps to three Placed");
+            if (pfsResult.size() == 3) {
+                final double pfsMain = meshVolume(pfsResult.get(0).mesh());
+                final double pfsCopy1 = meshVolume(pfsResult.get(1).mesh());
+                final double pfsCopy2 = meshVolume(pfsResult.get(2).mesh());
+                check(pfsMain < 8.0 && pfsMain > 7.9
+                                && pfsCopy1 < 8.0 && pfsCopy1 > 7.9
+                                && pfsCopy2 < 8.0 && pfsCopy2 > 7.9,
+                        "pattern copies inherit source fillet (got " + pfsMain + ", "
+                                + pfsCopy1 + ", " + pfsCopy2 + ")");
+                check(fromSmlibBackend(pfsResult.get(1).mesh())
+                                && fromSmlibBackend(pfsResult.get(2).mesh()),
+                        "pattern fillet-source meshes came through Smlib backend");
+            }
+
             // Process supervision: kill the sidecar and verify the backend restarts it
             // on the next geometry call instead of staying permanently dead.
             final Object oldKernel = kernelOf(backend);

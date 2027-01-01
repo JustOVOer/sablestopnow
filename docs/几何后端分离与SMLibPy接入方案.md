@@ -9,6 +9,18 @@
 > **基础体生成 + 布尔 + 圆角 + 拓扑/网格/精确测量** 这一整块内核。
 >
 > 配套测试：`tools/smlibpy-backend/`（55 项全部通过，详见 §9）。
+>
+> **发布硬约束（2027-01-01 用户确认）**：最终发布的 mod 必须是玩家下载正确版本后
+> 放进 `mods` 文件夹即可使用；**不能要求玩家自行安装 Python/Node，也不应依赖首次
+> 启动联网下载运行时**。因此：
+> - **按 OS/架构分发不同 jar**：每个平台 jar 自带运行时。Python sidecar 方案最快
+>   落地（Windows x64 实测：未剪枝 35.44 MB / 剪枝后 29.97 MB 压缩；Linux/macOS
+>   需另做各自运行时包）。
+> - **单一通用 jar**：jar 内自带各目标平台原生库。这是 native JNI/JNA 路线，开发
+>   工作量最大，但体积、启动和“拖入即用”体验最优；需要先做 Windows x64 原型。
+> - **`smlibwasm` 目前不能作为发布方案**：必须把 JS/WASM 宿主一起稳定打进 jar 并
+>   实测；目前没有 Java 宿主支持，Node sidecar 的运行时包比 Python 方案还大。
+> - 外部 Python/Node 只用于开发与测试，不再是发布候选方案。
 
 ---
 
@@ -35,7 +47,7 @@
 |---|---|
 | **许可是否符合** | **组件本身可兼容，但本项目仓库里的许可声明目前互相冲突，必须先统一。** `LICENSE.md` 是 PolyForm Shield 1.0.0，`gradle.properties` 是 `All Rights Reserved`，`THIRD-PARTY-NOTICES.md` 又写“以 MIT 许可发布”。smlibpy（MIT）+ SMLib（Apache-2.0）+ numpy（BSD-3）+ Python（PSF）+ Lato（OFL-1.1）都是宽松许可、无 copyleft；无论最终选 MIT / PolyForm Shield / All Rights Reserved 作为**本项目自身**的许可，都必须保留第三方许可/NOTICE，且不能把所有内容错误宣称为单一 MIT。详见 §6.0.A。 |
 | **兼容性** | **可以作为 Minecraft mod 的独立 sidecar 使用，不是 JVM 库。** Python 3.10–3.15；wheel 覆盖 Windows x86_64、Linux x86_64/aarch64、macOS 11+ x86_64/arm64，无 Windows ARM64/32 位。Java 21/NeoForge 1.21.1 无 classpath 冲突；客户端与专用服务器各需一份运行时。本机已用 Windows x64 + CPython 3.14.7 embeddable 跑过 47 项能力测试；Linux/macOS 仅确认有 wheel，未实机。详见 §6.0.B。 |
-| **加入后体积** | 仅装依赖（用户自备 Python）：wheel 下载 23.70 MB，清理后解压 71.28 MB，不含解释器。Windows x64 自包含 sidecar：**解压 95.93 MB，单个 deflate zip 35.44 MB**；做安全剪枝（见 §6.0.D）后可降到 **解压 78.05 MB / zip 29.97 MB**，47 项能力测试仍通过。当前 mod jar 4.71 MB，替换旧 Manifold 后把未剪枝 sidecar 带进 jar 约 **38–39 MB**（剪枝后约 33–34 MB）；若 sidecar 单独分发，jar 约 3.2–4.7 MB + sidecar zip。全平台不要塞一个 jar（每平台需独立 Python/wheel，粗略 30–45 MB 压缩/平台，合计 >150 MB）。详见 §6.0.C / §6.0.D。 |
+| **加入后体积** | 发布硬约束下必须自带运行时：Windows x64 自包含 sidecar **解压 95.93 MB / zip 35.44 MB**；安全剪枝后 **78.05 / 29.97 MB**（47 项能力测试仍通过）。当前 mod jar 4.71 MB；替换旧 Manifold 后带未剪枝 sidecar 约 **38–39 MB**，剪枝后约 **33–34 MB**（按平台拆 jar）。仅装依赖（用户自备 Python）的 23.70 MB wheel / 71.28 MB 解压仅作开发参考，**不符合发布硬约束**。单一通用 jar 若带全部平台 Python 运行时约 >150 MB 压缩，不推荐；若必须单 jar，走 native JNI。详见 §6.0.C / §6.0.D / §6.0.E。 |
 
 ---
 
@@ -59,9 +71,10 @@ NURBS 数据与 sidecar 协议。组件许可为 **MIT（smlibpy 包装）+ Apac
    或者以后另做 SMLib 的 JNI 包装。直接把 `smlibpy` 放进 Minecraft JVM 不可行。
 2. **运行体积与外部依赖。** 清理 `__pycache__` 后 `smlibpy + numpy` 约 71.3 MB；
    自包含 Windows x64 sidecar（另带 CPython 3.14.7 embeddable）解压 95.93 MB、
-   压缩 zip 35.44 MB；冷导入约 1.1–1.2 秒。正式发布需要决定“要求用户装 Python”
-   还是“按平台打包 sidecar”（或走 JNI）。这一项不影响开发/测试阶段，但影响发布。
-   发布视角的完整数字见 §6.0。
+   压缩 zip 35.44 MB；安全剪枝后解压 78.05 MB / 压缩 29.97 MB；冷导入约 1.1–1.2 秒。
+   按顶部发布硬约束，**发布版必须自带运行时**；Python sidecar 只能以“按 OS/架构
+   自带运行时的 jar”形态发布，是否接受平台分包、还是必须单一通用 jar（走 native
+   JNI）需拍板。完整数字见 §6.0，路线对比见 §6.0.E。
 
 ### 0.2 应该分离到什么程度？
 
@@ -895,10 +908,10 @@ src/main/java/com/ovo/sablestopnow/
   `__pycache__` 会增加额外体积（运行时/安装后可忽略或预编译）。
 - 以上只对 Windows x64 做了完整的“下载 Python + 运行时 + 依赖 + 压缩”实测；其他
   平台仅有 wheel 尺寸，Python 运行时大小和打包方式需逐平台确认。
-- 结论：**只发布 Windows 版**时 35.4 MB 的 sidecar 增量可以接受；**全平台**若要开箱
-  即用，成本明显（百 MB 级），推荐先采用“按平台 sidecar 包/可选下载”，或在架构允许
-  时评估 native JNI 方案。仅要求用户自备 Python 则 mod 体积极小，但用户体验和
-  支持成本差。
+- 结论：发布版必须自带运行时。**按 OS/架构分发不同 jar** 时，Windows x64 约
+  30–35 MB 压缩增量可以接受（先发 Windows，再补 Linux/macOS 各自运行时包）；
+  **单一通用 jar** 内带全部平台 Python 运行时约 >150 MB 压缩，不可取，若坚持单 jar
+  应评估 native JNI。要求用户自备 Python 只可用于开发/测试，不符合发布硬约束。
 
 #### D. 能不能“编译 Python”来减小体积？
 
@@ -949,8 +962,9 @@ src/main/java/com/ovo/sablestopnow/
      但需要自己编译/维护多平台原生库并改桥接；远期选项。
    - **UPX 等二进制压缩**：可尝试进一步压缩 DLL，但可能引发杀毒误报、签名/加载问题；
      不建议作为首选，需逐平台验证。
-   - **交付方式优化（零改动）**：按平台单独下载 sidecar，或要求用户自备 Python；这是
-     当前对“mod jar 体积”最有效的办法（jar 不必带 35 MB 运行时）。
+   - **交付方式优化（零改动）**：按 OS/架构发布**自带运行时的 jar**（sidecar 随 jar
+     内嵌，玩家只下载并拖入一个 jar）；每个平台承担约 30–35 MB 增量。不要要求玩家
+     自备 Python（仅开发/测试可用）。
 6. **建议**：
    - 不把“编译 Python”当作主要瘦身手段；先采用安全剪枝（约 −5.5 MB 压缩）或单独分发；
    - 若必须把体积做小，优先评估**无 OpenBLAS 的 numpy 需求**与 `smlibwasm`/JNI 两条路线；
@@ -995,15 +1009,19 @@ src/main/java/com/ovo/sablestopnow/
   项目自己维护的多平台原生组件；现有 smlibpy 的 27 个内核补丁、Python API 里的
   校验/兜底/错误处理都要在 C++/Java 侧重做或移植。内核崩溃会带走游戏进程，必须
   用测试和/或子进程隔离兜住。
-- **对比结论**：
-  1. 只要 Python sidecar 可以接受，**当前继续用它最稳**（55 项测试 + 打包样本）；
-  2. 想摆脱 Python 但能接受 Node/JS/WASM 生态 → 先做 **smlibwasm + Node sidecar
-     原型**；它不会比剪枝后的 Python 方案更小，但可能启动更快、依赖更单纯，
-     且 wasm/Worker 的崩溃隔离更好；若要求“Java 进程内零外部运行时”，还要自己解决
-     JS/WASM 宿主，不建议直接承诺。
-  3. 最终要把 mod 做小、做快、开箱即用且愿意投入原生开发 → **native JNI/JNA 直连**
-     是正确方向，但应先稳定后端接口/测试，再分平台逐步实现（建议先用 JNA + C ABI
-     验证 Windows x64，再评估是否值得做 JNI 和全平台）。
+- **对比结论（按“拖入 mods 即用”的发布约束）**：
+  1. **按平台分发 jar**（每个 jar 自带运行时）→ **Python sidecar 最容易按时发布**：
+     55 项测试和 Windows x64 运行时打包已跑通；先发 Windows x64，再补 Linux/macOS
+     运行时包。代价是玩家要下载对应 OS/架构的 jar、每个平台都带约 30–35 MB 压缩增量。
+  2. **必须单一通用 jar 且要求小体积/快速启动** → **native JNI/JNA 直连**是正确
+     方向。开发工作量大、需要多平台 C++ 构建和崩溃防护；建议先稳定后端接口/测试，
+     再用 JNA + C ABI 验证 Windows x64，然后决定是否扩到全平台。单一 jar 内塞全部
+     平台的 Python 运行时（>150 MB 压缩）不可取。
+  3. **smlibwasm**：只有能证明一个可随 jar 打包、体积/启动可接受的 Java JS/WASM
+     宿主时才进入发布候选；当前不满足“拖入即用”的现成方案。Node sidecar 的运行时
+     包约 38.87 MB 压缩（比 Python 剪枝版还大），且要求玩家有/随包带 Node，故不选。
+  4. **外部 Python/Node** 仅限开发/测试；`smlibpy` 的参考测试价值仍然保留，但发布
+     形态必须自带运行时。
 - **一个容易误判的点**：JNI 直连并不自动等于“更安全”。SMLib 是 C++ 内核，直接放进
   游戏进程意味着它的一次越界/断言失败会让整个 Minecraft 崩溃；如果为此再加子进程
   隔离，则仍然有进程边界，只是不用 Python/Node 运行时。是否值得取决于你们对
@@ -1133,15 +1151,15 @@ ping 延迟。合计 **55 项全部通过**。
 
 | 方式 | 做法 | 优点 | 代价/风险 |
 |---|---|---|---|
-| **A. 外部 Python sidecar（推荐先做）** | mod 启动 Python 子进程（venv/系统 Python 3.10–3.15 + smlibpy 0.6.2 + numpy），stdio JSON/binary 协议 | 最快验证；崩溃隔离；升级简单；不污染 JVM classpath | 用户需要 Python 环境；进程启动/传输开销；不适合“开箱即用”发布 |
+| **A. Python sidecar（开发/测试用；发布时内嵌运行时）** | mod 启动 Python 子进程（venv/系统 Python 3.10–3.15 + smlibpy 0.6.2 + numpy），stdio JSON/binary 协议 | 最快验证；崩溃隔离；升级简单；不污染 JVM classpath | 外部 Python 环境只适合开发/测试；发布时必须把运行时随 jar 内嵌（按 OS/架构分包），进程启动/传输开销存在 |
 | B. 按平台打包 sidecar | 每个 OS/架构带 CPython + numpy + smlibpy wheel，解压运行 | 用户体验好、无需装 Python | Windows x64 实测：解压 95.93 MB / 压缩 35.44 MB；多平台矩阵（Windows/Linux x64+arm64/macOS 11+）体积大（粗估全平台 >150 MB 压缩）；许可 NOTICE/升级维护；反病毒/启动延迟；Linux/macOS 无官方 Windows 式 embeddable，需独立 Python 分发或用户 Python |
 | C. JNI 直连 SMLib C++ | 自己写 C++ JNI 层，跳过 smlibpy/numpy/Python | 无 Python 依赖、可能更快/更小 | 需要自行编译/维护多平台 native + Apache-2.0 声明；不是“引入 smlibpy”；工程量大，适合后期 |
 | D. smlibwasm + JS/WASM 宿主 | 用 `smlibwasm` 的 WebAssembly 版本（Node sidecar，或自行嵌 JS/WASM 引擎） | 无 Python/numpy/OpenBLAS；API 与 smlibpy 一致；wasm 沙箱/Worker 隔离 | Node sidecar 实测约 105.85 MB 解压 / 38.87 MB 压缩（Node 24.20.0 + 包），不比 Python 剪枝版小；Java 内嵌宿主未验证。详见 §6.0.E |
 
-**建议**：本轮/下一阶段先用 **A** 完成集成与回归（开发/测试环境可控），同时把
-sidecar 协议与打包边界设计为可替换；在准备面向玩家发布前，再根据目标平台决定
-B（按平台发布 sidecar 资源/可选下载）或 C（native JNI）。不要把“先验证”和
-“最终分发体积方案”绑死。
+**建议**：开发/测试阶段先用 **A 的外部 Python** 完成集成与回归，同时把 sidecar
+协议与打包边界设计为可替换；**发布版**按顶部硬约束二选一：B（按 OS/架构发布自带
+运行时的 jar，最快）或 C（native JNI，单 jar 体积/体验最优但工作量大）。D 目前不满足
+“拖入即用”。不要把“先验证”和“最终分发体积方案”混在一起。
 
 ### 6.7 结论
 
@@ -1309,12 +1327,17 @@ Shield 1.0.0、`gradle.properties` 是 All Rights Reserved、`THIRD-PARTY-NOTICE
 MIT；统一之前不应发布。无论选哪一种，smlibpy/SMLib/numpy/Python/Lato 的第三方许可
 与 NOTICE 都要保留（§6.0.A）。
 
-1. **正式发布的运行方式**：是否接受“外部 Python 3.10–3.15 环境 + `smlibpy 0.6.2`”
-   作为前置条件？还是必须做到玩家无需安装 Python（则按平台打包 sidecar：Windows
-   x64 已实测解压 95.93 MB / 压缩 35.44 MB，剪枝后 78.05/29.97 MB；全平台粗估
-   >150 MB 压缩；smlibwasm/Node、native JNI 的对比见 §6.0.E）？
-   **建议**：开发/测试阶段先用 external Python；发布前按平台选择打包方案，先不阻塞
-   S3 的实现；如果最终必须无外部运行时，再把 native JNI 作为正式路线。
+1. **正式发布的交付形态**：发布硬约束已确定为“下载正确版本、拖入 mods 即用”，
+   不再让玩家自装 Python/Node。请选择：
+   - **A. 允许按 OS/架构分发不同 jar**：每个平台 jar 自带运行时；**Python sidecar
+     最快落地**（Windows x64 实测未剪枝 95.93/35.44 MB、剪枝后 78.05/29.97 MB；
+     先发 Windows x64，再补 Linux/macOS 运行时包）。
+   - **B. 必须单一通用 jar**：走 **native JNI/JNA**，jar 内自带各平台原生库；开发
+     工作量大、需要多平台 C++ 构建与崩溃防护，但体积/启动/体验最优；建议先做 Windows
+     x64 原型再定全平台（smlibwasm/Node 不满足当前发布形态，详见 §6.0.E）。
+   **建议**：近期要发就先走 A（平台分包 + 自带 Python 运行时）；如果 MC 平台/玩家
+   要求“一个 jar 通用”，再立项走 B。单一 jar 内塞全部平台 Python 运行时（约
+   >150 MB 压缩）不可取。
 2. **替换范围**：确认按本文“整套实体内核（基础体+布尔+圆角+变换+拓扑/网格/测量）”
    替换，而不是只替换布尔/Manifold。**建议**：整套，否则 NURBS 精确性在入口丢失。
 3. **物理代理**：确认“碰撞盒/体素/凸分解继续留在 Java 前端，后端只给网格和精确

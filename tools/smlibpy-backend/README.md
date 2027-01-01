@@ -133,10 +133,11 @@ Java 侧已新增 `geometry/smlib/SmlibKernelClient.java` 与 `SmlibKernel.java`
 本地 venv、`build/classes/java/main`、Gson 与 annotations 可用时自动编译并运行它
 （20 项检查），缺失时打印 SKIP。开发路径使用外部 Python；发布路径使用下面的内嵌运行时。
 
-S4 过渡后端 `SmlibGeometryBackend` 的 harness 是 `tools/SmlibBackendCheck.java`（63 项），
+S4 过渡后端 `SmlibGeometryBackend` 的 harness 是 `tools/SmlibBackendCheck.java`（72 项），
 在同一 `smlib` 块中运行（需要 JOML 与 merged Minecraft artifact）；它把真实 Sketches/
 Solids（多材料+cut+fillet、index 切割作用范围、Mirror/Pattern/Clone 副本、Clone 选中
-材料/Cut/圆角子集、Fillet+Mirror、指向切割 id 的 Fillet 重新归属、Circle 拉伸圆柱）
+材料/Cut/圆角子集、Fillet+Mirror、指向切割 id 的 Fillet 重新归属、镜像/阵列产物上的
+Fillet、Circle 拉伸圆柱）
 交给 SMLib 后端并检查
 `Placed` 网格/线框/体素碰撞盒、以及
 `GeometryTopologyCache` 注册后 `Features.ofNow` 是否直接命中精确拓扑图。UV 由
@@ -145,10 +146,10 @@ Solids（多材料+cut+fillet、index 切割作用范围、Mirror/Pattern/Clone 
 约 2π，但尚未做实机视觉验证。内部开关为 `-Dsablestopnow.geometry.backend=smlib`；默认仍是
 legacy，且不支持的特征整体回退 legacy。
 
-S5 影子对比工具 `tools/SmlibParityCheck.java`（92 项，9 个场景）在同一 `smlib` 块中运行：
+S5 影子对比工具 `tools/SmlibParityCheck.java`（119 项，11 个场景）在同一 `smlib` 块中运行：
 对同一套真实 Solid/Sketch 分别调用 `GeometryRuntime.legacy()` 与 `SmlibGeometryBackend`，
 比较 `Placed` 数量/顺序/view id/index/shape 类、网格体积（相对差 ≤1e-5）和网格包围盒
-（各轴 ≤1e-4）；当前结果 `SMLIB_PARITY_CHECK=OK checks=92`。进程内影子开关
+（各轴 ≤1e-4）；当前结果 `SMLIB_PARITY_CHECK=OK checks=119`。进程内影子开关
 `-Dsablestopnow.geometry.backend=shadow` 已可用（legacy 渲染 + Smlib 候选比较日志）；
 但尚未实机/旧存档对比验证。
 

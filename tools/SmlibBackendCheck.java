@@ -424,6 +424,62 @@ public final class SmlibBackendCheck {
                         "cylinder side u spans the circumference (span=" + span + ")");
             }
 
+            // Fillet whose EdgeRef targets the mirror product itself.
+            final UUID bodyMirrorFillet = UUID.randomUUID();
+            final Sketch mfSketch = rectangleSketch(bodyMirrorFillet, "mirror-fillet-mat",
+                    0, 0, 2, 2);
+            final Solid mfMaterial = Solid.create(bodyMirrorFillet, mfSketch.id(), 1,
+                    Extrude.Params.oneSided(2));
+            final Solid mfMirror = Solid.createMirror(bodyMirrorFillet, mfSketch.id(), 2,
+                    5, 0, 0, 1, 0, 0, List.of(mfMaterial.id()));
+            final Solid.Shape.EdgeRef mfEdge = new Solid.Shape.EdgeRef(
+                    mfMirror.id(), 10, 0, 2, 10, 2, 2, 1, 0, 0, 0, 0, 1);
+            final Solid mfFillet = Solid.createFillet(bodyMirrorFillet, mfSketch.id(), 3, 0.2,
+                    List.of(mfEdge));
+            final List<Solid.Placed> mfResult = backend.placeAll(
+                    List.of(mfMaterial, mfMirror, mfFillet), List.of(mfSketch));
+            check(mfResult.size() == 2, "mirror-product fillet maps to two Placed");
+            if (mfResult.size() == 2) {
+                check(near(meshVolume(mfResult.get(0).mesh()), 8.0, 1e-6),
+                        "mirror-product fillet leaves the source material un-filleted");
+                check(mfResult.get(1).solid().id().equals(mfMirror.id()),
+                        "mirror-product fillet keeps mirror view id");
+                check(fromSmlibBackend(mfResult.get(1).mesh()),
+                        "mirror-product fillet mesh came through Smlib backend");
+                final double mfVol = meshVolume(mfResult.get(1).mesh());
+                check(mfVol < 8.0 && mfVol > 7.9,
+                        "mirror-product fillet reduces mirror volume (got " + mfVol + ")");
+            }
+
+            // Fillet whose EdgeRef targets a pattern product; refs are translated per
+            // copy offset (base ref x=2 maps to x=5 and x=8 on the copies).
+            final UUID bodyPatternFillet = UUID.randomUUID();
+            final Sketch pfSketch = rectangleSketch(bodyPatternFillet, "pattern-fillet-mat",
+                    0, 0, 2, 2);
+            final Solid pfMaterial = Solid.create(bodyPatternFillet, pfSketch.id(), 1,
+                    Extrude.Params.oneSided(2));
+            final Solid pfPattern = Solid.createPattern(bodyPatternFillet, pfSketch.id(), 2,
+                    List.of(new Solid.Shape.Dir(1, 0, 0, 3, 3)), List.of(pfMaterial.id()));
+            final Solid.Shape.EdgeRef pfEdge = new Solid.Shape.EdgeRef(
+                    pfPattern.id(), 2, 0, 2, 2, 2, 2, 1, 0, 0, 0, 0, 1);
+            final Solid pfFillet = Solid.createFillet(bodyPatternFillet, pfSketch.id(), 3, 0.2,
+                    List.of(pfEdge));
+            final List<Solid.Placed> pfResult = backend.placeAll(
+                    List.of(pfMaterial, pfPattern, pfFillet), List.of(pfSketch));
+            check(pfResult.size() == 3, "pattern-product fillet maps to three Placed");
+            if (pfResult.size() == 3) {
+                check(near(meshVolume(pfResult.get(0).mesh()), 8.0, 1e-6),
+                        "pattern-product fillet leaves the source material un-filleted");
+                check(fromSmlibBackend(pfResult.get(1).mesh())
+                                && fromSmlibBackend(pfResult.get(2).mesh()),
+                        "pattern-product fillet meshes came through Smlib backend");
+                final double pfVol1 = meshVolume(pfResult.get(1).mesh());
+                final double pfVol2 = meshVolume(pfResult.get(2).mesh());
+                check(pfVol1 < 8.0 && pfVol1 > 7.9 && pfVol2 < 8.0 && pfVol2 > 7.9,
+                        "pattern-product fillet reduces both copies (got " + pfVol1 + ", "
+                                + pfVol2 + ")");
+            }
+
             // Process supervision: kill the sidecar and verify the backend restarts it
             // on the next geometry call instead of staying permanently dead.
             final Object oldKernel = kernelOf(backend);

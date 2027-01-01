@@ -200,6 +200,32 @@ public final class SmlibParityCheck {
             out.add(new Scenario("clone-selected-csg",
                     List.of(mat, cut, fillet, clone), List.of(sk, cutSk)));
         }
+        // 10. Fillet whose EdgeRef targets the mirror product.
+        {
+            final UUID body = UUID.randomUUID();
+            final Sketch sk = rectangleSketch(body, "mirror-fillet-mat", 0, 0, 2, 2);
+            final Solid mat = Solid.create(body, sk.id(), 1, Extrude.Params.oneSided(2));
+            final Solid mirror = Solid.createMirror(body, sk.id(), 2,
+                    5, 0, 0, 1, 0, 0, List.of(mat.id()));
+            final Solid.Shape.EdgeRef edge = new Solid.Shape.EdgeRef(
+                    mirror.id(), 10, 0, 2, 10, 2, 2, 1, 0, 0, 0, 0, 1);
+            final Solid fillet = Solid.createFillet(body, sk.id(), 3, 0.2, List.of(edge));
+            out.add(new Scenario("mirror-product-fillet",
+                    List.of(mat, mirror, fillet), List.of(sk)));
+        }
+        // 11. Fillet whose EdgeRef targets a pattern product (base ref coordinates).
+        {
+            final UUID body = UUID.randomUUID();
+            final Sketch sk = rectangleSketch(body, "pattern-fillet-mat", 0, 0, 2, 2);
+            final Solid mat = Solid.create(body, sk.id(), 1, Extrude.Params.oneSided(2));
+            final Solid pattern = Solid.createPattern(body, sk.id(), 2,
+                    List.of(new Solid.Shape.Dir(1, 0, 0, 3, 3)), List.of(mat.id()));
+            final Solid.Shape.EdgeRef edge = new Solid.Shape.EdgeRef(
+                    pattern.id(), 2, 0, 2, 2, 2, 2, 1, 0, 0, 0, 0, 1);
+            final Solid fillet = Solid.createFillet(body, sk.id(), 3, 0.2, List.of(edge));
+            out.add(new Scenario("pattern-product-fillet",
+                    List.of(mat, pattern, fillet), List.of(sk)));
+        }
         return out;
     }
 

@@ -225,7 +225,9 @@ public final class SmlibGeometryBackend implements ModelGeometryBackend, AutoClo
         // （或失效 id）时，按旧后端语义用端点落在哪个材料的原始包围盒里重新归属。
         // 指向镜像/阵列/克隆的 EdgeRef 暂不支持，整体回退。
         final Map<UUID, List<FilletJob>> filletJobs = new LinkedHashMap<>();
-        if (!remapFilletJobs(fillets, materials, byId, sketches, filletJobs)) {
+        final Map<UUID, List<FilletJob>> featureFilletJobs = new LinkedHashMap<>();
+        if (!remapFilletJobs(fillets, materials, byId, sketches, filletJobs,
+                featureFilletJobs)) {
             return null;
         }
         // 镜像/阵列的源验证：圆角源需要把圆角棱一起镜像/平移（暂不支持，回退 legacy）；
@@ -272,6 +274,7 @@ public final class SmlibGeometryBackend implements ModelGeometryBackend, AutoClo
             final TransformSpec spec = new TransformSpec.Mirror(
                     new Vec3(point[0], point[1], point[2]),
                     new Vec3(normal[0], normal[1], normal[2]));
+            final List<CopyStep> steps = List.of(new CopyStep(spec, null));
             for (final UUID sourceId : m.sources()) {
                 final Solid source = byId.get(sourceId);
                 if (source == null) {
@@ -282,7 +285,7 @@ public final class SmlibGeometryBackend implements ModelGeometryBackend, AutoClo
                     continue; // 非几何源已在 copySourcesSupported 中验证
                 }
                 final List<Solid.Placed> copies = evaluateCopies(source, cuts, sketches, mirror,
-                        List.of(spec));
+                        steps, featureFilletJobs.getOrDefault(mirror.id(), List.of()));
                 if (copies == null) {
                     return null;
                 }
@@ -292,11 +295,11 @@ public final class SmlibGeometryBackend implements ModelGeometryBackend, AutoClo
         // 阵列：每个非零偏移输出一份；偏移是方向的笛卡尔积。
         for (final Solid pattern : patterns) {
             final Solid.Shape.Pattern pt = (Solid.Shape.Pattern) pattern.shape();
-            final List<TransformSpec> transforms = new ArrayList<>();
+            final List<CopyStep> steps = new ArrayList<>();
             for (final Vec3 offset : patternOffsets(pt.dirs())) {
-                transforms.add(new TransformSpec.Translate(offset));
+                steps.add(new CopyStep(new TransformSpec.Translate(offset), offset));
             }
-            if (transforms.isEmpty()) {
+            if (steps.isEmpty()) {
                 continue;
             }
             for (final UUID sourceId : pt.sources()) {
@@ -309,7 +312,7 @@ public final class SmlibGeometryBackend implements ModelGeometryBackend, AutoClo
                     continue;
                 }
                 final List<Solid.Placed> copies = evaluateCopies(source, cuts, sketches, pattern,
-                        transforms);
+                        steps, featureFilletJobs.getOrDefault(pattern.id(), List.of()));
                 if (copies == null) {
                     return null;
                 }
@@ -494,7 +497,8 @@ public final class SmlibGeometryBackend implements ModelGeometryBackend, AutoClo
     private List<Solid.Placed> evaluateCopies(final Solid material, final List<Solid> cuts,
                                               final Collection<Sketch> sketches,
                                               final Solid feature,
-                                              final List<TransformSpec> transforms) {
+                                              final List<CopyStep> steps,
+                                              final List<FilletJob> featureFillets) {
         final List<BodyHandle> owned = new ArrayList<>();
         try {
             final Sketch materialSketch = material.resolve(sketches);
@@ -542,9 +546,25 @@ public final class SmlibGeometryBackend implements ModelGeometryBackend, AutoClo
             final Vector3d planeOrigin = materialSketch.plane() == null
                     ? null : materialSketch.plane().origin();
             final List<Solid.Placed> out = new ArrayList<>();
-            for (final TransformSpec transform : transforms) {
-                final BodyHandle copy = kernel.transform(base, transform);
+            for (final CopyStep step : steps) {
+                BodyHandle copy = kernel.transform(base, step.transform());
                 owned.add(copy);
+                for (final FilletJob job : featureFillets) {
+                    if (job.edges().isEmpty()) {
+                        continue;
+                    }
+                    final List<EdgeSelector> selectors = new ArrayList<>(job.edges().size());
+                    for (final Solid.Shape.EdgeRef ref : job.edges()) {
+                        // 阵列副本的 EdgeRef 与旧后端一样按本副本偏移平移；
+                        // 镜像副本保持点击时已反射的坐标。
+                        final Solid.Shape.EdgeRef effective = step.offset() == null
+                                ? ref : translateRef(ref, step.offset());
+                        selectors.add(selectorOf(effective));
+                    }
+                    final BodyHandle next = kernel.fillet(copy, selectors, job.radius());
+                    owned.add(next);
+                    copy = next;
+                }
                 final Solid view = new Solid(feature.id(), feature.body(), material.sketchId(),
                         feature.index(), material.shape(), material.appearance());
                 final Solid.Placed placed = bakePlaced(view, copy, planeOrigin, planeNormal);
@@ -612,10 +632,45 @@ public final class SmlibGeometryBackend implements ModelGeometryBackend, AutoClo
     private record FilletJob(double radius, List<Solid.Shape.EdgeRef> edges) {
     }
 
+    private record CopyStep(TransformSpec transform, @Nullable Vec3 offset) {
+    }
+
+    private static EdgeSelector selectorOf(final Solid.Shape.EdgeRef ref) {
+        final List<Vec3> polyline = new ArrayList<>();
+        for (final double[] p : ref.curvePoints()) {
+            polyline.add(new Vec3(p[0], p[1], p[2]));
+        }
+        return new EdgeSelector(
+                new Vec3(ref.ax(), ref.ay(), ref.az()),
+                new Vec3(ref.bx(), ref.by(), ref.bz()),
+                polyline,
+                new Vec3(ref.n1x(), ref.n1y(), ref.n1z()),
+                new Vec3(ref.n2x(), ref.n2y(), ref.n2z()),
+                ref.isCurve() ? EdgeSelector.Role.TANGENT_CHAIN
+                        : EdgeSelector.Role.ONE_EDGE);
+    }
+
+    private static Solid.Shape.EdgeRef translateRef(final Solid.Shape.EdgeRef ref,
+                                                    final Vec3 offset) {
+        final double[] curve = ref.curve();
+        final double[] shifted = new double[curve.length];
+        for (int i = 0; i + 2 < curve.length; i += 3) {
+            shifted[i] = curve[i] + offset.x();
+            shifted[i + 1] = curve[i + 1] + offset.y();
+            shifted[i + 2] = curve[i + 2] + offset.z();
+        }
+        return new Solid.Shape.EdgeRef(ref.solidId(),
+                ref.ax() + offset.x(), ref.ay() + offset.y(), ref.az() + offset.z(),
+                ref.bx() + offset.x(), ref.by() + offset.y(), ref.bz() + offset.z(),
+                ref.n1x(), ref.n1y(), ref.n1z(), ref.n2x(), ref.n2y(), ref.n2z(),
+                shifted);
+    }
+
     private boolean remapFilletJobs(final List<Solid> fillets, final List<Solid> materials,
                                     final Map<UUID, Solid> byId,
                                     final Collection<Sketch> sketches,
-                                    final Map<UUID, List<FilletJob>> jobs) {
+                                    final Map<UUID, List<FilletJob>> jobs,
+                                    final Map<UUID, List<FilletJob>> featureJobs) {
         final Map<UUID, double[]> bounds = new LinkedHashMap<>();
         for (final Solid fillet : fillets) {
             final Solid.Shape.Fillet f = (Solid.Shape.Fillet) fillet.shape();
@@ -623,12 +678,17 @@ public final class SmlibGeometryBackend implements ModelGeometryBackend, AutoClo
                 continue;
             }
             final Map<UUID, List<Solid.Shape.EdgeRef>> byMaterial = new LinkedHashMap<>();
+            final Map<UUID, List<Solid.Shape.EdgeRef>> byFeature = new LinkedHashMap<>();
             for (final Solid.Shape.EdgeRef ref : f.edges()) {
                 final Solid src = byId.get(ref.solidId());
                 if (src != null && (src.shape() instanceof Solid.Shape.Mirror
-                        || src.shape() instanceof Solid.Shape.Pattern
-                        || src.shape() instanceof Solid.Shape.Clone)) {
-                    return false; // 镜像/阵列/克隆产物上的圆角需复制棱，暂不支持
+                        || src.shape() instanceof Solid.Shape.Pattern)) {
+                    // 旧后端把指向镜像/阵列特征的棱在产物生成时应用
+                    byFeature.computeIfAbsent(src.id(), ignored -> new ArrayList<>()).add(ref);
+                    continue;
+                }
+                if (src != null && src.shape() instanceof Solid.Shape.Clone) {
+                    return false; // 克隆产物上的圆角需复制/变换棱，暂不支持
                 }
                 Solid target = null;
                 if (src != null && (src.shape() instanceof Solid.Shape.Extrusion
@@ -645,6 +705,10 @@ public final class SmlibGeometryBackend implements ModelGeometryBackend, AutoClo
             }
             for (final Map.Entry<UUID, List<Solid.Shape.EdgeRef>> entry : byMaterial.entrySet()) {
                 jobs.computeIfAbsent(entry.getKey(), ignored -> new ArrayList<>())
+                        .add(new FilletJob(f.radius(), List.copyOf(entry.getValue())));
+            }
+            for (final Map.Entry<UUID, List<Solid.Shape.EdgeRef>> entry : byFeature.entrySet()) {
+                featureJobs.computeIfAbsent(entry.getKey(), ignored -> new ArrayList<>())
                         .add(new FilletJob(f.radius(), List.copyOf(entry.getValue())));
             }
         }

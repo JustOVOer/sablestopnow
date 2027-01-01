@@ -63,6 +63,11 @@ public final class SmlibKernel implements GeometryKernel {
         return info;
     }
 
+    /** sidecar 进程是否仍存活（S3 进程监督用）。 */
+    public boolean alive() {
+        return client.alive();
+    }
+
     @Override
     public BodyHandle extrude(final Profile2D profile, final Frame3 frame, final ExtrudeSpec spec) {
         final JsonObject result = client.request("extrude", req -> {

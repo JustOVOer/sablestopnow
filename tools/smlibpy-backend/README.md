@@ -133,7 +133,7 @@ Java 侧已新增 `geometry/smlib/SmlibKernelClient.java` 与 `SmlibKernel.java`
 本地 venv、`build/classes/java/main`、Gson 与 annotations 可用时自动编译并运行它
 （20 项检查），缺失时打印 SKIP。开发路径使用外部 Python；发布路径使用下面的内嵌运行时。
 
-S4 过渡后端 `SmlibGeometryBackend` 的 harness 是 `tools/SmlibBackendCheck.java`（59 项），
+S4 过渡后端 `SmlibGeometryBackend` 的 harness 是 `tools/SmlibBackendCheck.java`（63 项），
 在同一 `smlib` 块中运行（需要 JOML 与 merged Minecraft artifact）；它把真实 Sketches/
 Solids（多材料+cut+fillet、index 切割作用范围、Mirror/Pattern/Clone 副本、Clone 选中
 材料/Cut/圆角子集、Fillet+Mirror、指向切割 id 的 Fillet 重新归属、Circle 拉伸圆柱）
@@ -173,6 +173,6 @@ Linux/macOS 的嵌入式运行时/zip 仍未制作；当前脚本针对 Windows 
 
 本目录的 Python 源码不参与 Gradle 编译；`sidecar.py` 会被打进 `runtime.zip`。
 `sidecar_prototype.py` 只是更早的测试原型。Java `SmlibKernel` 客户端/内嵌运行时
-解析已落地，但进程监督/自动重启/取消/优先级、长度前缀或二进制数组帧、Linux/macOS
-运行时、实机挂载与 S4 消费端接入仍未完成。真正的中间层设计、分离点、迁移阶段和
+解析与 sidecar 进程崩溃后下一次调用自动重启已落地；取消/超时强杀/优先级、长度前缀或
+二进制数组帧、Linux/macOS 运行时、实机挂载与 S4 消费端接入仍未完成。真正的中间层设计、分离点、迁移阶段和
 风险清单见 `docs/几何后端分离与SMLibPy接入方案.md`。

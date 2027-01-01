@@ -12,8 +12,10 @@ import com.ovo.sablestopnow.sketch.Solid;
 import com.ovo.sablestopnow.sketch.SolidMesh;
 import org.joml.Vector3d;
 
+import java.lang.reflect.Field;
 import java.util.List;
 import java.util.UUID;
+import java.util.concurrent.TimeUnit;
 
 public final class SmlibBackendCheck {
 
@@ -102,6 +104,32 @@ public final class SmlibBackendCheck {
             max = Math.max(max, value);
         }
         return max - min;
+    }
+
+    private static Object kernelOf(final SmlibGeometryBackend backend) {
+        try {
+            final Field field = SmlibGeometryBackend.class.getDeclaredField("kernel");
+            field.setAccessible(true);
+            return field.get(backend);
+        } catch (final ReflectiveOperationException error) {
+            throw new RuntimeException(error);
+        }
+    }
+
+    private static void killSidecar(final SmlibGeometryBackend backend) {
+        try {
+            final Object kernel = kernelOf(backend);
+            final Field clientField = kernel.getClass().getDeclaredField("client");
+            clientField.setAccessible(true);
+            final Object client = clientField.get(kernel);
+            final Field processField = client.getClass().getDeclaredField("process");
+            processField.setAccessible(true);
+            final Process process = (Process) processField.get(client);
+            process.destroyForcibly();
+            process.waitFor(2, TimeUnit.SECONDS);
+        } catch (final ReflectiveOperationException | InterruptedException error) {
+            throw new RuntimeException(error);
+        }
     }
 
     private static Sketch circleSketch(final UUID body, final String name,
@@ -394,6 +422,21 @@ public final class SmlibBackendCheck {
                 final double span = uvSpan(cylMesh, true);
                 check(span > 4.0 && span < 8.0,
                         "cylinder side u spans the circumference (span=" + span + ")");
+            }
+
+            // Process supervision: kill the sidecar and verify the backend restarts it
+            // on the next geometry call instead of staying permanently dead.
+            final Object oldKernel = kernelOf(backend);
+            killSidecar(backend);
+            final List<Solid.Placed> restarted = backend.placeAll(
+                    List.of(material), List.of(materialSketch));
+            check(kernelOf(backend) != oldKernel, "backend restarted the dead sidecar");
+            check(restarted.size() == 1, "placeAll succeeds after sidecar restart");
+            if (restarted.size() == 1) {
+                check(fromSmlibBackend(restarted.get(0).mesh()),
+                        "mesh after restart still comes through Smlib backend");
+                check(near(meshVolume(restarted.get(0).mesh()), 8.0, 1e-6),
+                        "volume after restart is 8");
             }
         } catch (final Throwable error) {
             failures++;

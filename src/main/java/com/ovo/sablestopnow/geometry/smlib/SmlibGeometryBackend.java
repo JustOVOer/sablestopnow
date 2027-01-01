@@ -10,6 +10,7 @@ import com.ovo.sablestopnow.geometry.api.EdgeSelector;
 import com.ovo.sablestopnow.geometry.api.ExtrudeSpec;
 import com.ovo.sablestopnow.geometry.api.FilletPreviewSpec;
 import com.ovo.sablestopnow.geometry.api.Frame3;
+import com.ovo.sablestopnow.geometry.api.GeometryError;
 import com.ovo.sablestopnow.geometry.api.GeometryKernel;
 import com.ovo.sablestopnow.geometry.api.GeometryKernelException;
 import com.ovo.sablestopnow.geometry.api.MeasureInfo;
@@ -46,6 +47,7 @@ import java.util.List;
 import java.util.Map;
 import java.util.UUID;
 import java.util.function.Predicate;
+import java.util.function.Supplier;
 
 /**
  * S4 过渡实现：把**单材料体**（一个 Extrusion/Revolution + 可选 Cut/RevolutionCut/Fillet）
@@ -63,15 +65,27 @@ import java.util.function.Predicate;
  */
 public final class SmlibGeometryBackend implements ModelGeometryBackend, AutoCloseable {
 
-    private final GeometryKernel kernel;
+    private volatile GeometryKernel kernel;
+    /** null = 外部注入的内核（测试/嵌入），不可自动重启。 */
+    @Nullable
+    private final Supplier<GeometryKernel> factory;
+    private final Object restartLock = new Object();
+    private volatile boolean restartNeeded;
 
     public SmlibGeometryBackend(final GeometryKernel kernel) {
         this.kernel = kernel;
+        this.factory = null;
+    }
+
+    private SmlibGeometryBackend(final GeometryKernel kernel,
+                                 final Supplier<GeometryKernel> factory) {
+        this.kernel = kernel;
+        this.factory = factory;
     }
 
     /** 启动外部/内嵌 sidecar 并返回过渡后端（调用方负责 close）。 */
     public static SmlibGeometryBackend open() {
-        return new SmlibGeometryBackend(SmlibKernel.open());
+        return new SmlibGeometryBackend(SmlibKernel.open(), SmlibKernel::open);
     }
 
     @Override
@@ -85,15 +99,57 @@ public final class SmlibGeometryBackend implements ModelGeometryBackend, AutoClo
         if (solids == null || solids.isEmpty()) {
             return List.of();
         }
+        if (!ensureKernelAvailable()) {
+            return GeometryRuntime.legacy().placeAll(solids, sketches);
+        }
         try {
             final List<Solid.Placed> result = evaluateWithKernel(solids, sketches);
             if (result != null) {
                 return result;
             }
-        } catch (final GeometryKernelException ignored) {
-            // 整个调用回退 legacy；不能让一个不支持的 body 混进半套来源。
+        } catch (final GeometryKernelException error) {
+            // 整个调用回退 legacy；崩溃/超时/句柄失效时下次调用前重启 sidecar。
+            final GeometryError.Code code = error.error().code();
+            if (code == GeometryError.Code.KERNEL_CRASH
+                    || code == GeometryError.Code.KERNEL_TIMEOUT
+                    || code == GeometryError.Code.UNKNOWN_HANDLE) {
+                restartNeeded = true;
+            }
         }
         return GeometryRuntime.legacy().placeAll(solids, sketches);
+    }
+
+    private boolean ensureKernelAvailable() {
+        if (factory == null) {
+            return true;
+        }
+        final GeometryKernel current = kernel;
+        if (!restartNeeded && kernelAlive(current)) {
+            return true;
+        }
+        synchronized (restartLock) {
+            final GeometryKernel now = kernel;
+            if (!restartNeeded && kernelAlive(now)) {
+                return true;
+            }
+            try {
+                now.close();
+            } catch (final RuntimeException ignored) {
+                // Best-effort cleanup of the dead/old sidecar.
+            }
+            try {
+                kernel = factory.get();
+                restartNeeded = false;
+                return true;
+            } catch (final RuntimeException error) {
+                restartNeeded = true;
+                return false;
+            }
+        }
+    }
+
+    private static boolean kernelAlive(final GeometryKernel kernel) {
+        return !(kernel instanceof SmlibKernel smlib) || smlib.alive();
     }
 
     /**
@@ -897,6 +953,10 @@ public final class SmlibGeometryBackend implements ModelGeometryBackend, AutoClo
 
     @Override
     public void close() {
-        kernel.close();
+        try {
+            kernel.close();
+        } finally {
+            restartNeeded = false;
+        }
     }
 }

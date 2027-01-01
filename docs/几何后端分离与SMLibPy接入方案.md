@@ -35,7 +35,7 @@
 |---|---|
 | **许可是否符合** | **组件本身可兼容，但本项目仓库里的许可声明目前互相冲突，必须先统一。** `LICENSE.md` 是 PolyForm Shield 1.0.0，`gradle.properties` 是 `All Rights Reserved`，`THIRD-PARTY-NOTICES.md` 又写“以 MIT 许可发布”。smlibpy（MIT）+ SMLib（Apache-2.0）+ numpy（BSD-3）+ Python（PSF）+ Lato（OFL-1.1）都是宽松许可、无 copyleft；无论最终选 MIT / PolyForm Shield / All Rights Reserved 作为**本项目自身**的许可，都必须保留第三方许可/NOTICE，且不能把所有内容错误宣称为单一 MIT。详见 §6.0.A。 |
 | **兼容性** | **可以作为 Minecraft mod 的独立 sidecar 使用，不是 JVM 库。** Python 3.10–3.15；wheel 覆盖 Windows x86_64、Linux x86_64/aarch64、macOS 11+ x86_64/arm64，无 Windows ARM64/32 位。Java 21/NeoForge 1.21.1 无 classpath 冲突；客户端与专用服务器各需一份运行时。本机已用 Windows x64 + CPython 3.14.7 embeddable 跑过 47 项能力测试；Linux/macOS 仅确认有 wheel，未实机。详见 §6.0.B。 |
-| **加入后体积** | 仅装依赖（用户自备 Python）：wheel 下载 23.70 MB，清理后解压 71.28 MB，不含解释器。Windows x64 自包含 sidecar：**解压 95.93 MB，单个 deflate zip 35.44 MB**；当前 mod jar 4.71 MB，替换旧 Manifold 后把此 sidecar 带进 jar 约 **38–39 MB**；若 sidecar 单独分发，jar 约 3.2–4.7 MB + 35.44 MB 下载/约 96 MB 写入磁盘。全平台不要塞一个 jar（每平台需独立 Python/wheel，粗略 30–45 MB 压缩/平台，合计 >150 MB）。详见 §6.0.C。 |
+| **加入后体积** | 仅装依赖（用户自备 Python）：wheel 下载 23.70 MB，清理后解压 71.28 MB，不含解释器。Windows x64 自包含 sidecar：**解压 95.93 MB，单个 deflate zip 35.44 MB**；做安全剪枝（见 §6.0.D）后可降到 **解压 78.05 MB / zip 29.97 MB**，47 项能力测试仍通过。当前 mod jar 4.71 MB，替换旧 Manifold 后把未剪枝 sidecar 带进 jar 约 **38–39 MB**（剪枝后约 33–34 MB）；若 sidecar 单独分发，jar 约 3.2–4.7 MB + sidecar zip。全平台不要塞一个 jar（每平台需独立 Python/wheel，粗略 30–45 MB 压缩/平台，合计 >150 MB）。详见 §6.0.C / §6.0.D。 |
 
 ---
 
@@ -899,6 +899,64 @@ src/main/java/com/ovo/sablestopnow/
   即用，成本明显（百 MB 级），推荐先采用“按平台 sidecar 包/可选下载”，或在架构允许
   时评估 native JNI 方案。仅要求用户自备 Python 则 mod 体积极小，但用户体验和
   支持成本差。
+
+#### D. 能不能“编译 Python”来减小体积？
+
+**结论：普通意义的 Python 编译（`.pyc`/`compileall`）不会明显减小体积；Nuitka/PyInstaller
+这类“打包/编译成可执行程序”也不解决主要占用。真正的大头是原生库，不是 Python 源码。**
+
+1. **字节码编译（`compileall`、`__pycache__`、`-OO`）**：
+   - Python 运行时本来就会把 `.py` 编译成字节码；分发预编译 `.pyc` 只省去首次编译，
+     并不减少下载体积（`.pyc` 还可能比 `.py` 更大，`__pycache__` 不计则更小但源码本身
+     在压缩包里占比很小）。
+   - 去掉 docstring（`-OO`）等只影响少量纯 Python 文本，对 35 MB 的 bundle 是边际量。
+2. **把 Python 变成可执行程序（Nuitka / PyInstaller / py2exe）**：
+   - Nuitka 将 Python 层翻译成 C 并链接解释器，PyInstaller 是冻结打包（不真正编译
+     Python 到机器码），py2exe 仅 Windows。
+   - 它们能让玩家无需另装 Python、隐藏源码/减少部分标准库，但**仍然要带 CPython 运行时、
+     smlibpy `_core.pyd` 和 numpy/OpenBLAS**；压缩后的体积通常仍在 30–40 MB 量级，
+     能否更小需要针对 Python 3.14 + numpy 2.6 + smlibpy 原生扩展实测。
+   - 需要额外验证：Python 3.14/NumPy 2.6 与所选打包工具/插件兼容性、原生扩展加载、
+     子进程/IPC、启动时间、杀毒误报；许可声明仍必须随包分发（不能因为变成 exe 就丢）。
+3. **本机实测的安全剪枝（不改 Python/不重编译）**：
+   - 从 95.93 MB 解压 / 35.44 MB zip 的 Windows x64 bundle 中删除**未使用、不影响当前
+     几何功能**的文件：`smlibpy/mcp`（3.91 MB，其中 3.78 MB 是网页资产）、`smlibpy/skill`
+     （0.88 MB 文档）、`numpy/f2py`、`numpy/testing`、`numpy/_core/include`、numpy 的
+     `tests` 目录；CPython 中不参与当前路径的 `pythonw.exe`、`python.cat`、`_wmi.pyd`、
+     `winsound.pyd`、`_remote_debugging.pyd`、`sqlite3.dll`、`_sqlite3.pyd`、`_ssl.pyd`、
+     `libssl-3.dll`。
+   - 结果：**解压 78.05 MB / zip 29.97 MB**（相对 95.93/35.44 减少 17.88 MB 解压、
+     5.47 MB 压缩，约 15%）；用该剪枝 bundle 跑 `test_capabilities.py` 47 项全部通过。
+   - 注意：被剪掉的 `mcp`/`skill`/`f2py`/`ssl` 等当前无需；未来若要用 `smlibpy.mcp`、
+     字体/文字功能、某些格式导入或 HTTPS，需要按需保留。**许可文件（LICENSE/NOTICE/
+     OFL）绝不能剪掉。**
+4. **剩余超过 30 MB 的主要原因（剪枝后仍存在）**：
+   - `numpy.libs/scipy_openblas_64-*.dll`：**22.91 MB**（numpy.libs 23.49 MB 的绝大部分）；
+   - `smlibpy/_core.cp314-win_amd64.pyd`：**16.04 MB**；
+   - `python314.dll` 6.79 MB、`libcrypto-3.dll` 6.24 MB、`python314.zip` 4.14 MB。
+   - 因此仅靠“编译 Python 包装层”不可能显著改变压缩后体积；纯 Python 的 smlibpy
+     包装（除去 `_core`、mcp、skill）只有约 2.1 MB。
+5. **真正能大幅瘦身的路线（按收益/成本排序）**：
+   - **去掉/替换 OpenBLAS**（最大单一文件 22.91 MB）：需要确认 smlibpy 在几何路径是否
+     真正需要 `numpy.linalg.solve/lstsq` 等 BLAS/LAPACK 功能；若不需要，可定制裁剪版
+     numpy 或打补丁用纯 NumPy 基础 ufunc 替代，再测试全部 55 项。收益可能 6–10 MB 压缩
+     （粗估），工作量中等、需维护分支；若无 BLAS 的 numpy 构建，smlibpy 的 `_core.pyd`
+     与 Python 运行时仍在。
+   - **改用 `smlibwasm`（WASM）**：官方 README 标称浏览器加载约 2.9 MB（含 2.2 MB wasm +
+     0.6 MB 库/字体）brotli 压缩，不需要 Python/numpy/OpenBLAS；但需要 Java 侧 Wasm/JS
+     运行时集成，尚未验证，不能直接承诺兼容。可作为研究项。
+   - **native JNI 直连 SMLib C++ 内核**：去掉 Python/numpy/OpenBLAS，体积和启动都可能更优，
+     但需要自己编译/维护多平台原生库并改桥接；远期选项。
+   - **UPX 等二进制压缩**：可尝试进一步压缩 DLL，但可能引发杀毒误报、签名/加载问题；
+     不建议作为首选，需逐平台验证。
+   - **交付方式优化（零改动）**：按平台单独下载 sidecar，或要求用户自备 Python；这是
+     当前对“mod jar 体积”最有效的办法（jar 不必带 35 MB 运行时）。
+6. **建议**：
+   - 不把“编译 Python”当作主要瘦身手段；先采用安全剪枝（约 −5.5 MB 压缩）或单独分发；
+   - 若必须把体积做小，优先评估**无 OpenBLAS 的 numpy 需求**与 `smlibwasm`/JNI 两条路线；
+     所有裁剪/编译版本必须重跑 55 项测试并保留许可文件；
+   - 发布前把“剪枝清单/补丁”写进构建脚本与 `THIRD-PARTY-NOTICES.md`，避免以后升级
+     smlibpy/numpy 时静默丢失功能。
 
 ### 6.1 依据与许可
 

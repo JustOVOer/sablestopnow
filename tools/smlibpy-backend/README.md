@@ -65,6 +65,8 @@ python -m venv .dsh-tmp\smlibpy-venv
   1.1–1.2 s（本机）。
 - 发布打包实测（Windows x64，CPython 3.14.7 embeddable + 上述依赖）：整个目录解压
   95.93 MB，deflate zip 35.44 MB；embeddable Python 实际跑过全部 47 项能力测试。
+  删除未使用的 mcp/skill、numpy f2py/testing/include、部分 CPython DLL/工具后，可降到
+  解压 78.05 MB / zip 29.97 MB，47 项能力测试仍全部通过。
   只装依赖时 wheels 下载为 smlibpy 9.42 MB + numpy 14.28 MB = 23.70 MB。
 - 许可提醒：smlibpy 0.6.2 是宽松许可（MIT + Apache-2.0 + OFL-1.1），但当前仓库自身的
   许可声明互相冲突（`LICENSE.md` PolyForm Shield / `gradle.properties` All Rights

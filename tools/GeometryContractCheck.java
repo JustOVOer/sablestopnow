@@ -20,11 +20,14 @@ import com.ovo.sablestopnow.geometry.api.TopologyInfo;
 import com.ovo.sablestopnow.geometry.api.TransformSpec;
 import com.ovo.sablestopnow.geometry.api.Vec2;
 import com.ovo.sablestopnow.geometry.api.Vec3;
+import com.ovo.sablestopnow.geometry.eval.FeatureEvaluator;
 import com.ovo.sablestopnow.geometry.eval.GeometryOutputAdapter;
+import com.ovo.sablestopnow.sketch.Extrude;
 import com.ovo.sablestopnow.sketch.Features;
 import com.ovo.sablestopnow.sketch.Sketch;
 import com.ovo.sablestopnow.sketch.SketchPlane;
 import com.ovo.sablestopnow.sketch.SketchProfiles;
+import com.ovo.sablestopnow.sketch.Solid;
 import com.ovo.sablestopnow.sketch.SolidMesh;
 import org.joml.Vector3d;
 
@@ -303,6 +306,29 @@ public final class GeometryContractCheck {
                 "adapter returns empty mesh for null");
     }
 
+    /** FeatureEvaluator.evaluateSelected: selected material feature only, no unselected CSG. */
+    private static void featureEvaluatorContract() {
+        final Sketch s = sketch();
+        s.addLine(0.0, 0.0, 2.0, 0.0);
+        s.addLine(2.0, 0.0, 2.0, 1.0);
+        s.addLine(2.0, 1.0, 0.0, 1.0);
+        s.addLine(0.0, 1.0, 0.0, 0.0);
+        final Solid solid = Solid.create(s.body(), s.id(), 1, Extrude.Params.oneSided(1.0));
+        final List<Solid.SelectedEval> evals = FeatureEvaluator.evaluateSelected(
+                List.of(solid), List.of(s), List.of(solid.id()));
+        check(evals.size() == 1 && evals.get(0).source().id().equals(solid.id()),
+                "evaluateSelected returns the selected material solid");
+        check(!evals.get(0).boxes().isEmpty() && evals.get(0).bounds() != null,
+                "evaluateSelected keeps boxes and computed bounds");
+        // The cache is keyed by selected feature/sketch hashes: same query returns the same list.
+        final List<Solid.SelectedEval> again = FeatureEvaluator.evaluateSelected(
+                List.of(solid), List.of(s), List.of(solid.id()));
+        check(again == evals, "evaluateSelected cache hit for identical selection");
+        check(FeatureEvaluator.evaluateSelected(List.of(solid), List.of(s),
+                List.of(UUID.randomUUID())).isEmpty(),
+                "evaluateSelected returns empty when no selected id matches");
+    }
+
     public static void main(final String[] args) {
         circleWithHole();
         mixedCurveLoop();
@@ -311,6 +337,7 @@ public final class GeometryContractCheck {
         constructionIgnored();
         kernelContract();
         outputAdapterContract();
+        featureEvaluatorContract();
         System.out.println("GEOMETRY_CONTRACT_CHECK=" + (failures == 0 ? "OK" : "FAIL")
                 + " checks=" + checks + " failures=" + failures);
         if (failures > 0) {

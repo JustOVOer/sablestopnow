@@ -3,6 +3,7 @@ package com.ovo.sablestopnow.geometry.legacy;
 import com.ovo.sablestopnow.geometry.api.BackendInfo;
 import com.ovo.sablestopnow.geometry.api.FilletPreviewSpec;
 import com.ovo.sablestopnow.geometry.api.ModelGeometryBackend;
+import com.ovo.sablestopnow.geometry.eval.FeatureEvaluator;
 import com.ovo.sablestopnow.sketch.Extrude;
 import com.ovo.sablestopnow.sketch.Revolve;
 import com.ovo.sablestopnow.sketch.Sketch;
@@ -46,7 +47,7 @@ public final class LegacyGeometryBackend implements ModelGeometryBackend {
     public List<Solid.SelectedEval> evaluateSelected(final Collection<Solid> solids,
                                                      final Collection<Sketch> sketches,
                                                      final Collection<UUID> selectedIds) {
-        return Solid.evaluateSelected(solids, sketches, selectedIds);
+        return FeatureEvaluator.evaluateSelected(solids, sketches, selectedIds);
     }
 
     @Override

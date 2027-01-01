@@ -3,6 +3,7 @@ package com.ovo.sablestopnow.sketch;
 import org.jetbrains.annotations.Nullable;
 import org.joml.Vector3d;
 
+import com.ovo.sablestopnow.geometry.eval.FeatureEvaluator;
 import com.ovo.sablestopnow.geometry.legacy.Csg;
 import com.ovo.sablestopnow.geometry.legacy.CsgMesh;
 import com.ovo.sablestopnow.geometry.legacy.FilletCutter;
@@ -1377,50 +1378,6 @@ public record Solid(UUID id, UUID body, UUID sketchId, int index, Solid.Shape sh
                                @org.jetbrains.annotations.Nullable double[] bounds) {
     }
 
-    /** 实际包围盒：盒子分解优先；旋转体没有盒子分解 ⇒ 退回网格/线框顶点。 */
-    @org.jetbrains.annotations.Nullable
-    private static double[] selectedBounds(final List<double[]> boxes,
-                                           final List<Vector3d[]> edges,
-                                           final SolidMesh.Mesh mesh) {
-        final double[] byBoxes = Extrude.bounds(boxes);
-        if (byBoxes != null) {
-            return byBoxes;
-        }
-        double minX = Double.MAX_VALUE;
-        double minY = Double.MAX_VALUE;
-        double minZ = Double.MAX_VALUE;
-        double maxX = -Double.MAX_VALUE;
-        double maxY = -Double.MAX_VALUE;
-        double maxZ = -Double.MAX_VALUE;
-        boolean any = false;
-        if (mesh != null && !mesh.isEmpty()) {
-            for (final SolidMesh.Vertex v : mesh.vertices()) {
-                final Vector3d p = v.position();
-                minX = Math.min(minX, p.x);
-                minY = Math.min(minY, p.y);
-                minZ = Math.min(minZ, p.z);
-                maxX = Math.max(maxX, p.x);
-                maxY = Math.max(maxY, p.y);
-                maxZ = Math.max(maxZ, p.z);
-                any = true;
-            }
-        }
-        if (!any) {
-            for (final Vector3d[] e : edges) {
-                for (final Vector3d p : e) {
-                    minX = Math.min(minX, p.x);
-                    minY = Math.min(minY, p.y);
-                    minZ = Math.min(minZ, p.z);
-                    maxX = Math.max(maxX, p.x);
-                    maxY = Math.max(maxY, p.y);
-                    maxZ = Math.max(maxZ, p.z);
-                    any = true;
-                }
-            }
-        }
-        return any ? new double[] {minX, minY, minZ, maxX, maxY, maxZ} : null;
-    }
-
     /**
      * 只对**选中的特征**求值（克隆专用）✓。
      *
@@ -1435,95 +1392,12 @@ public record Solid(UUID id, UUID body, UUID sketchId, int index, Solid.Shape sh
      *       特征之间做布尔/倒圆，语义正确，也不会把没选的切割带进来）✓</li>
      * </ul>
      */
-    /**
-     * 上一次 {@link #evaluateSelected} 的签名/结果（**一次 CSG 很贵**：左栏预览先算一遍，
-     * 点"创建"后 placeAll 又要同一份几何 ⇒ 用同一个签名复用，避免创建时再卡一次）。
-     */
-    private static String selectedCacheSig = "";
-    private static List<SelectedEval> selectedCache = List.of();
-
+    /** 只对选中特征求值；特征选择/缓存语义已迁入 {@link FeatureEvaluator}。 */
     public static List<SelectedEval> evaluateSelected(
             final Collection<Solid> solids,
             final Collection<Sketch> sketches,
             final Collection<UUID> selectedIds) {
-        synchronized (EVAL_LOCK) {
-            return evaluateSelectedLocked(solids, sketches, selectedIds);
-        }
-    }
-
-    private static List<SelectedEval> evaluateSelectedLocked(
-            final Collection<Solid> solids,
-            final Collection<Sketch> sketches,
-            final Collection<UUID> selectedIds) {
-        if (solids == null || selectedIds == null || selectedIds.isEmpty()) {
-            return List.of();
-        }
-        // 签名：选中特征的 hash + 全部草图（与预览缓存同一口径）
-        final StringBuilder sig = new StringBuilder();
-        for (final Solid s : solids) {
-            if (selectedIds.contains(s.id())) {
-                sig.append(s.id()).append(':').append(s.hashCode()).append(';');
-            }
-        }
-        for (final Sketch k : sketches) {
-            sig.append(k.id()).append(':')
-                    .append(java.util.Arrays.hashCode(k.variables())).append(':')
-                    .append(k.constraints().size()).append(':')
-                    .append(k.entities().size()).append(';');
-        }
-        final String sigNow = sig.toString();
-        if (sigNow.equals(selectedCacheSig)) {
-            return selectedCache;
-        }
-        final List<Solid> subset = new ArrayList<>();
-        boolean needCsg = false;
-        for (final Solid s : solids) {
-            if (!selectedIds.contains(s.id())) {
-                continue;
-            }
-            if (s.shape() instanceof Shape.Extrusion || s.shape() instanceof Shape.Revolution) {
-                subset.add(s);
-            } else if (s.shape() instanceof Shape.Cut || s.shape() instanceof Shape.RevolutionCut
-                    || s.shape() instanceof Shape.Fillet) {
-                subset.add(s);
-                needCsg = true;
-            }
-        }
-        // 切割源不在这里偷偷补材料：克隆切割应该把变换后的切割作用到
-        // 原有目标上，而不是连目标一起复制。
-        final List<SelectedEval> out = new ArrayList<>();
-        if (!needCsg) {
-            for (final Solid s : subset) {
-                final Sketch sk = s.resolve(sketches);
-                if (sk == null) {
-                    continue;
-                }
-                final List<double[]> bx = s.boxes(sk);
-                final List<Vector3d[]> ed = s.edges(sk);
-                final SolidMesh.Mesh me = s.mesh(sk);
-                out.add(new SelectedEval(s, bx, ed, me,
-                        sk.plane() == null ? null : sk.plane().normal(),
-                        selectedBounds(bx, ed, me)));
-            }
-            selectedCacheSig = sigNow;
-            selectedCache = out;
-            return out;
-        }
-        final long t0 = System.nanoTime();
-        for (final Placed p : placeAll(subset, sketches)) {
-            final Solid s = p.solid();
-            if (s.shape() instanceof Shape.Extrusion || s.shape() instanceof Shape.Revolution) {
-                out.add(new SelectedEval(s, p.boxes(), p.edges(), p.mesh(), p.planeNormal(),
-                        selectedBounds(p.boxes(), p.edges(), p.mesh())));
-            }
-        }
-        final long ms = (System.nanoTime() - t0) / 1_000_000L;
-        if (ms >= 100L) {
-            trace("clone: evaluateSelected features=" + subset.size() + " ms=" + ms);
-        }
-        selectedCacheSig = sigNow;
-        selectedCache = out;
-        return out;
+        return FeatureEvaluator.evaluateSelected(solids, sketches, selectedIds);
     }
 
     /** 把一批实体解析成"实体 + 它的盒子 + 它的渲染线框 + 贴图网格"，供渲染与碰撞共用。 */
@@ -2684,7 +2558,7 @@ public record Solid(UUID id, UUID body, UUID sketchId, int index, Solid.Shape sh
                     final Vector3d pn = srcSk != null && srcSk.plane() != null
                             ? srcSk.plane().normal() : null;
                     selected.add(new SelectedEval(src, raw.boxes(), raw.edges(), raw.mesh(), pn,
-                            selectedBounds(raw.boxes(), raw.edges(), raw.mesh())));
+                            FeatureEvaluator.selectedBounds(raw.boxes(), raw.edges(), raw.mesh())));
                 }
             }
             final List<double[]> allBoxes = new ArrayList<>();

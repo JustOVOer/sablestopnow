@@ -12,24 +12,56 @@
 
 ---
 
+## 迁移要点速览
+
+> 目标：把“操作/UI 已调好的前端”与“实体内核后端”分开，先零行为变化地分离
+> CSG/Manifold，再用 smlibpy 精确 B-rep 内核替换整个实体几何后端。
+> 本轮只做方案/测试，不改生产代码。
+
+| 归属 | 迁移要点 |
+|---|---|
+| **必须搬进后端** | 从精确 2D 轮廓生成实体（拉伸/旋转）；布尔（差/并/交、多刀、整圈）；圆角（直棱/圆弧棱/凹棱/多棱角部）；镜像/平移/旋转/等比缩放；精确拓扑（面/棱/顶点/环/邻接/解析参数）；分级三角网格；精确体积/面积/惯性；可选射线求交 |
+| **必须留在前端** | 草图求解/约束/2D 轮廓提取、特征树顺序/依赖/操作语义、零件/装配/实例、UI/选择交互、渲染批处理与材质、UV 贴图映射、碰撞代理（盒子/体素/凸分解）、物理/动画/网络/存档 |
+| **特征语义（留在 Java）** | `FeatureEvaluator` 从 `Solid.placeAll/evaluateSelected` 抽出：切割按 index 只作用上方材料；圆角按 `EdgeRef` 归属到具体实体/镜像/阵列/克隆；镜像/阵列/克隆复制评估后的源几何；`evaluateSelected` 只求选中特征；草图未同步/无区域时保持现有降级 |
+| **接口** | 应用层门面 `ModelGeometryBackend.evaluate(...)`（返回兼容 `Placed` + 拓扑/精确测量）；内核接口 `GeometryKernel`：`extrude / revolve / booleanOp / fillet / transform / bake / measure / release` |
+| **分离点** | `Solid` 拆出几何部分；`Csg/CsgMesh/ManifoldBridge/PlanarMerge/FilletCutter/FilletGeom` → `geometry.legacy`；`Extrude/Revolve` 的基础体生成迁后端；`SketchProfiles` 保留并新增精确曲线环；`Features` 改为消费后端拓扑；`ModelUi/CloneTool` 预览/包围盒改走门面；`SolidClientState/AssemblyMateService/ModelBlueprintCodec/碰撞服务` 只认门面 |
+| **前端必须补** | 精确 `Profile2D`（线/圆/弧/贝塞尔，不采样）；Java 侧按面语义计算 UV（smlibpy 无网格 UV 且逐顶点 `uv_at` 太慢）；碰撞代理由前端网格生成；`EdgeRef` 用几何匹配 B-rep 棱；面/棱编号只在一轮求值内有效 |
+| **后端必须处理** | 局部标准坐标系（2e7 坐标下 0.05 圆角/细刀布尔失败）；绝对网格容差；会话句柄/内容缓存；sidecar 协议/stdout 隔离/重启/版本握手；空结果/多实体/精确体积 |
+| **阶段** | S0 本轮（审计/接口/测试）→ S1 纯分离旧后端（零行为变化）→ S2 FeatureEvaluator + 精确轮廓 → S3 smlibpy sidecar → S4 拓扑/渲染/UV/碰撞/预览接入 → S5 影子对比/实机/默认切换/清理 legacy |
+
+## 发布视角速答（2027-01-01 实测，先看这里）
+
+| 问题 | 结论 |
+|---|---|
+| **许可是否符合** | **组件本身可兼容，但本项目仓库里的许可声明目前互相冲突，必须先统一。** `LICENSE.md` 是 PolyForm Shield 1.0.0，`gradle.properties` 是 `All Rights Reserved`，`THIRD-PARTY-NOTICES.md` 又写“以 MIT 许可发布”。smlibpy（MIT）+ SMLib（Apache-2.0）+ numpy（BSD-3）+ Python（PSF）+ Lato（OFL-1.1）都是宽松许可、无 copyleft；无论最终选 MIT / PolyForm Shield / All Rights Reserved 作为**本项目自身**的许可，都必须保留第三方许可/NOTICE，且不能把所有内容错误宣称为单一 MIT。详见 §6.0.A。 |
+| **兼容性** | **可以作为 Minecraft mod 的独立 sidecar 使用，不是 JVM 库。** Python 3.10–3.15；wheel 覆盖 Windows x86_64、Linux x86_64/aarch64、macOS 11+ x86_64/arm64，无 Windows ARM64/32 位。Java 21/NeoForge 1.21.1 无 classpath 冲突；客户端与专用服务器各需一份运行时。本机已用 Windows x64 + CPython 3.14.7 embeddable 跑过 47 项能力测试；Linux/macOS 仅确认有 wheel，未实机。详见 §6.0.B。 |
+| **加入后体积** | 仅装依赖（用户自备 Python）：wheel 下载 23.70 MB，清理后解压 71.28 MB，不含解释器。Windows x64 自包含 sidecar：**解压 95.93 MB，单个 deflate zip 35.44 MB**；当前 mod jar 4.71 MB，替换旧 Manifold 后把此 sidecar 带进 jar 约 **38–39 MB**；若 sidecar 单独分发，jar 约 3.2–4.7 MB + 35.44 MB 下载/约 96 MB 写入磁盘。全平台不要塞一个 jar（每平台需独立 Python/wheel，粗略 30–45 MB 压缩/平台，合计 >150 MB）。详见 §6.0.C。 |
+
+---
+
 ## 0. 先回答三个问题
 
 ### 0.1 能不能引入 smlibpy？
 
 **能。** 在本机（Windows x64 / Python 3.14.7）安装 `smlibpy 0.6.2` 后，已用测试覆盖
 当前功能的全部成形方式、布尔、圆角、镜像/阵列/克隆、拓扑、逐面网格、精确测量、
-NURBS 数据与 sidecar 协议。许可为 **MIT（smlibpy 包装）+ Apache-2.0（SMLib 内核）**
-（字体另带 OFL-1.1，仅文字轮廓用）；与我们当前 MIT 项目的分发方向兼容，旧
-`docs/nurbs-unification-design.md` 里“不能引第三方 NURBS 内核”的结论对 OCCT / SISL
+NURBS 数据与 sidecar 协议。组件许可为 **MIT（smlibpy 包装）+ Apache-2.0（SMLib 内核）**
+（字体另带 OFL-1.1；numpy 为 BSD-3；打包 Python 时另带 PSF 声明）。这些均为宽松许可，
+没有 GPL/LGPL copyleft，可用于公开发布的 Minecraft mod；**但本项目仓库自身的许可声明
+目前互相冲突（`LICENSE.md`=PolyForm Shield 1.0.0、`gradle.properties`=All Rights Reserved、
+`THIRD-PARTY-NOTICES.md` 写 MIT），发布前必须先统一**，详见 §6.0.A。
+旧 `docs/nurbs-unification-design.md` 里“不能引第三方 NURBS 内核”的结论对 OCCT / SISL
 成立，但对 Apache-2.0 的 SMLib 不成立，应按本文更新。
 
 但有两个非技术性前提必须承认：
 
 1. **它只有 Python 绑定，没有 Java 绑定。** 需要启动 Python 子进程（sidecar），
    或者以后另做 SMLib 的 JNI 包装。直接把 `smlibpy` 放进 Minecraft JVM 不可行。
-2. **运行体积与外部依赖。** 本机安装后 `smlibpy + numpy` 的 site-packages 约 88 MB
-   （不含 Python 解释器），冷导入约 1.1–1.2 秒。正式发布需要决定“要求用户装 Python”
+2. **运行体积与外部依赖。** 清理 `__pycache__` 后 `smlibpy + numpy` 约 71.3 MB；
+   自包含 Windows x64 sidecar（另带 CPython 3.14.7 embeddable）解压 95.93 MB、
+   压缩 zip 35.44 MB；冷导入约 1.1–1.2 秒。正式发布需要决定“要求用户装 Python”
    还是“按平台打包 sidecar”（或走 JNI）。这一项不影响开发/测试阶段，但影响发布。
+   发布视角的完整数字见 §6.0。
 
 ### 0.2 应该分离到什么程度？
 
@@ -770,6 +802,104 @@ src/main/java/com/ovo/sablestopnow/
 
 ## 6. SMLibPy 引入可行性
 
+### 6.0 发布视角：许可、兼容性、体积（2027-01-01 实测）
+
+#### A. 许可：组件本身可兼容，但本项目自身声明必须统一
+
+1. **smlibpy 组件许可**
+   - PyPI 元数据 `License-Expression: MIT AND Apache-2.0 AND OFL-1.1`。
+   - smlibpy 包装：MIT（AWV Informatik AG）。
+   - SMLib 内核、SM_API、SmPyLib：Apache-2.0（NVIDIA USD BRep，2020–2026）。
+   - 内置 Lato 字体：OFL-1.1；smlibpy NOTICE 还包含 Brotli 的 MIT 声明。
+   - 运行依赖 numpy：BSD-3-Clause（其 dist-info 内还有多项随包第三方许可）。
+   - 若打包 CPython 解释器：PSF License 及 Python 自带第三方声明。
+   - 以上均为宽松许可，**无 GPL/LGPL copyleft 传染**；可用于公开发布的 Minecraft mod，
+     包括商业分发，但需履行署名、保留许可文本/NOTICE、Apache-2.0 的 NOTICE 与专利
+     条款等义务。
+
+2. **当前仓库的许可声明互相矛盾（发布阻塞项）**
+   - `LICENSE.md` 当前是 **PolyForm Shield License 1.0.0**（source-available，非 OSI
+     开源，含竞业限制）。
+   - `gradle.properties` 当前是 **`mod_license=All Rights Reserved`**。
+   - `THIRD-PARTY-NOTICES.md` 第 3 行写 **“本项目以 MIT 许可发布，见 `LICENSE.md`”**，
+     但 `LICENSE.md` 并不是 MIT；`TEMPLATE_LICENSE.txt` 只是 NeoForge MDK 模板的 MIT。
+   - `README.md` 又说许可见 `mod_license`。
+   - 这四份文本不是同一种许可。发布前必须统一为一个项目自身许可，并同步
+     `LICENSE.md`、`gradle.properties`、`README*`、`THIRD-PARTY-NOTICES.md`；否则无法
+     判断“我们的协议”到底是什么，且会误导使用者。**这是本项目文档/元数据问题，
+     不是 smlibpy 的问题。**
+
+3. **兼容性结论（技术性摘要，不是法律意见）**
+   - **若最终选 MIT**：与 smlibpy/MIT、SMLib/Apache-2.0、numpy/BSD、Python/PSF、
+     Lato/OFL 全部兼容。随发行包保留作者版权、许可文本与 NOTICE 即可。
+   - **若最终选 PolyForm Shield 1.0.0**：PolyForm Shield 不是 copyleft，不要求衍生
+     作品改用同一许可，也不阻止发行包里同时包含宽松许可的第三方组件。你们自己的
+     代码继续按 PolyForm（含其竞业/分发条款），第三方组件继续按各自许可；随包附
+     PolyForm 条款 + 第三方许可/NOTICE。不得删掉第三方许可或宣称整个包只有一种
+     许可；PolyForm 的竞业限制是否涉及你们与上游产品的关系，需你们/法务确认。
+   - **若最终选 All Rights Reserved**：同样可以再分发第三方组件，但第三方组件仍向
+     接收者授予 MIT/Apache-2.0/BSD/PSF/OFL 等权利，必须保留对应声明；不能把整个包
+     写成完全“All Rights Reserved”。
+   - **无论选哪种**，都建议：统一 `LICENSE.md` 为最终选择；修正 `THIRD-PARTY-NOTICES.md`
+     的错误 MIT 陈述；补入 smlibpy/ USD BRep / numpy /（若打包）Python 的完整声明。
+     PolyForm Shield 版如果要在开源/模组平台发布，建议先核对平台对“非 OSI 开源许可”
+     的展示与要求（本轮未验证平台政策）。
+
+4. **需要随发布包附带的许可文件**
+   - smlibpy wheel 内 `licenses/LICENSE`（MIT）、`licenses/NOTICE`（含 SMLib
+     Apache-2.0、Lato OFL、Brotli MIT）；
+   - `licenses/third_party/usd-brep/LICENSE`（Apache-2.0）；官方源另有
+     `third_party/usd-brep/THIRD_PARTY_NOTICES.md`，建议一并补入（当前 wheel 未带该
+     文件）；
+   - Lato `OFL.txt`（若随 wheel 携带字体文件）；
+   - numpy 的 `LICENSE.txt` 及 wheels 内的随包许可；
+   - 若打包 CPython：Python `LICENSE.txt` 与随包第三方声明；
+   - 旧 Manifold/JNA/Clipper2 等如仍保留，继续保留原声明；
+   - 具体放置可合并进现有 `THIRD-PARTY-NOTICES.md`（并修正其中“MIT”口径）。
+
+#### B. 兼容性（目标：Minecraft 1.21.1 / NeoForge / Java 21）
+
+| 维度 | 结论 / 限制 |
+|---|---|
+| JVM / Minecraft | 无 classpath、ABI 或 JNI 冲突：smlibpy 在独立 Python 进程运行。需要子进程创建、stdio 管道、解压/执行权限与监督重启。 |
+| Python | 3.10–3.15；本轮在 CPython 3.14.7 上验证。smlibpy wheel 按 `cp310…cp315` 分别编译，必须与 Python 次版本匹配。numpy 2.6.0 要求 Python ≥3.12；若选 Python 3.10/3.11，需另行 pin 兼容的 numpy 版本。 |
+| Windows | 仅 `win_amd64`（x64）wheel；本轮实测 CPython 3.14.7 embeddable 可正常导入并运行全部 47 项能力测试。无 Windows ARM64/32 位 wheel。 |
+| Linux | x86_64 / aarch64 manylinux wheel；x86_64 为 manylinux_2_27/2_28，aarch64 为 manylinux_2_26/2_28；glibc 需满足对应最低版本。专用服务器需实际测试。 |
+| macOS | 11+ x86_64/arm64 wheel。尚未实机；未签名/公证的 .pyd/二进制可能被 Gatekeeper/quarantine 拦截，正式发布前需处理签名、公证或安装指引。 |
+| 启动器/环境 | sidecar 需从可写目录或缓存解压并执行；杀毒、沙箱、商店版启动器可能限制子进程。建议自带运行时以避开“用户未装 Python”的问题。 |
+| 客户端/服务端 | 每个需要几何的 JVM/OS 都要 sidecar：客户端渲染/预览/拾取；专用服务器的碰撞、配合验证、蓝图也需要。单人 integrated server 可共享一个进程；专用服务器不能只依赖客户端。 |
+| 版本 | smlibpy 0.6.2 是 Alpha（0.x）；必须 pin 版本、握手校验、崩溃/超时重启，并在升级时重跑全部 55 项测试。 |
+
+补充：本轮已用 **CPython 3.14.7 embeddable + 清理后的 smlibpy 0.6.2 + numpy 2.6.0**
+ 实际运行 `test_capabilities.py` 47 项全部通过（约 5.3 s）。这说明 Windows x64 的
+“自带 Python 运行时”打包路线技术上可行；Linux/macOS 尚未做同样的实际打包测试。
+
+#### C. 体积（本机实测；Windows x64；2027-01-01）
+
+当前 mod jar：`build/libs/aeronautics-tweaks-toolkit-1.1.1.jar` = **4,705,153 字节
+（4.71 MB）**，其中旧 Manifold 两个 DLL 压缩后合计约 **1.56 MB**（raw 6.70 MB +
+0.33 MB；若最终删除 Manifold，此部分可省）。
+
+| 形式 | 实测/估算 |
+|---|---|
+| 仅 Python 依赖（不打包解释器） | smlibpy wheel 9.42 MB + numpy wheel 14.28 MB = **23.70 MB 下载**；清理 `__pycache__` 后解压 **71.28 MB**（smlibpy 22.94 + smlibpy.libs 0.90 + numpy 23.67 + numpy.libs 23.49 + metadata 0.28 MB）；不含用户 Python 解释器 |
+| Windows x64 自包含 sidecar | CPython 3.14.7 embeddable zip **12.67 MB**（解压 24.65 MB）+ 依赖 71.28 MB = **解压 95.93 MB**；整个目录 deflate level 9 压缩后 **35.44 MB** |
+| 若把 sidecar 存入 mod jar（替换旧 Manifold 后） | 约 4.71 − 1.56（删旧 Manifold 压缩体积）+ 35.44 ≈ **38–39 MB**（估算，未计新 Java bridge 的小幅增量） |
+| 若 sidecar 单独分发 | mod jar 约 3.2–4.7 MB + 单独 sidecar zip 35.44 MB 下载 / 约 96 MB 解压占磁盘 |
+| 全平台自包含（估算） | 每个平台都要独立 Python 运行时 + 对应 wheel。cp314 wheel 下载：Linux x86_64 27.12 MB、Linux aarch64 25.79 MB、macOS arm64 14.21 MB、macOS x86_64 16.57 MB、Windows 23.70 MB；再加各自 Python 运行时后，粗估每个平台压缩 30–45 MB，全部五平台约 150–200 MB。**不建议塞进同一个 jar**；应做按平台 sidecar / 首次下载 / 或以后改 native JNI |
+
+说明：
+- 压缩体积为对整个可运行目录做 zip deflate 的结果，与 mod jar 内嵌/外部 zip 的实际
+  压缩率接近；实际 jar 还受条目结构影响，给出的是量级。
+- 上述 71.28 MB 是清理 `__pycache__`、去掉 pip 后的**实际依赖文件**；首次导入生成
+  `__pycache__` 会增加额外体积（运行时/安装后可忽略或预编译）。
+- 以上只对 Windows x64 做了完整的“下载 Python + 运行时 + 依赖 + 压缩”实测；其他
+  平台仅有 wheel 尺寸，Python 运行时大小和打包方式需逐平台确认。
+- 结论：**只发布 Windows 版**时 35.4 MB 的 sidecar 增量可以接受；**全平台**若要开箱
+  即用，成本明显（百 MB 级），推荐先采用“按平台 sidecar 包/可选下载”，或在架构允许
+  时评估 native JNI 方案。仅要求用户自备 Python 则 mod 体积极小，但用户体验和
+  支持成本差。
+
 ### 6.1 依据与许可
 
 - PyPI：`smlibpy 0.6.2`（2026-10-28 发布，Development Status 3 - Alpha），
@@ -783,8 +913,11 @@ src/main/java/com/ovo/sablestopnow/
     几何、不用 `Text`，字体不是必需，但发布时不要漏 `NOTICE`）。
   - 若打包 Python 解释器 / numpy，还必须附带 PSF / BSD 等对应声明。把第三方
     声明补进 `THIRD-PARTY-NOTICES.md` / `THIRD_PARTY_NOTICES.md`。
-- 当前项目是 MIT；Apache-2.0 代码可以随发行版一起分发，但需保留版权、许可文本和
-  NOTICE（不是 GPL/LGPL 那种传染性风险）。这与旧文档排除的 OCCT/SISL 不同。
+- **本项目自身许可目前不是单一结论**：`LICENSE.md`、`gradle.properties`、
+  `THIRD-PARTY-NOTICES.md` 互相矛盾，必须先统一（§6.0.A）。不管是 MIT、PolyForm
+  Shield 还是 All Rights Reserved，smlibpy 这一组宽松许可组件都可以作为独立
+  sidecar 随包分发，但必须完整保留其版权、许可文本和 NOTICE（不是 GPL/LGPL 那种
+  传染性风险）。这与旧文档排除的 OCCT/SISL 不同。
 - 版本是 0.x Alpha；**必须 pin 版本并在 CI/启动时校验**，只使用封装后且被测试
   钉住的 API，不能直接依赖私有 `_core`/私有函数（除非为性能明确评审并接受升级
   成本）。
@@ -892,7 +1025,7 @@ ping 延迟。合计 **55 项全部通过**。
 | 方式 | 做法 | 优点 | 代价/风险 |
 |---|---|---|---|
 | **A. 外部 Python sidecar（推荐先做）** | mod 启动 Python 子进程（venv/系统 Python 3.10–3.15 + smlibpy 0.6.2 + numpy），stdio JSON/binary 协议 | 最快验证；崩溃隔离；升级简单；不污染 JVM classpath | 用户需要 Python 环境；进程启动/传输开销；不适合“开箱即用”发布 |
-| B. 按平台打包 sidecar | 每个 OS/架构带 CPython embeddable + numpy + smlibpy wheel，解压运行 | 用户体验好、无需装 Python | 本机 site-packages 约 88 MB + 解释器；多平台矩阵（Windows/Linux x64+arm64/macOS）体积大；许可 NOTICE/升级维护；反病毒/启动延迟 |
+| B. 按平台打包 sidecar | 每个 OS/架构带 CPython + numpy + smlibpy wheel，解压运行 | 用户体验好、无需装 Python | Windows x64 实测：解压 95.93 MB / 压缩 35.44 MB；多平台矩阵（Windows/Linux x64+arm64/macOS 11+）体积大（粗估全平台 >150 MB 压缩）；许可 NOTICE/升级维护；反病毒/启动延迟；Linux/macOS 无官方 Windows 式 embeddable，需独立 Python 分发或用户 Python |
 | C. JNI 直连 SMLib C++ | 自己写 C++ JNI 层，跳过 smlibpy/numpy/Python | 无 Python 依赖、可能更快/更小 | 需要自行编译/维护多平台 native + Apache-2.0 声明；不是“引入 smlibpy”；工程量大，适合后期 |
 | D. smlibwasm + Java Wasm 运行时 | 用 `smlibwasm` 的 WebAssembly 版本 | 无 Python，浏览器同款 | 仍需 Java Wasm 运行时集成（GraalWasm/Wasmtime 等），生态/打包/性能未在本轮验证，不推荐现在做 |
 
@@ -1062,10 +1195,16 @@ B（按平台发布 sidecar 资源/可选下载）或 C（native JNI）。不要
 
 ## 8. 待确认的决策（需要你拍板）
 
+**发布阻塞项（先于一切）**：请先确认项目自身的最终许可。目前 `LICENSE.md` 是 PolyForm
+Shield 1.0.0、`gradle.properties` 是 All Rights Reserved、`THIRD-PARTY-NOTICES.md` 写
+MIT；统一之前不应发布。无论选哪一种，smlibpy/SMLib/numpy/Python/Lato 的第三方许可
+与 NOTICE 都要保留（§6.0.A）。
+
 1. **正式发布的运行方式**：是否接受“外部 Python 3.10–3.15 环境 + `smlibpy 0.6.2`”
-   作为前置条件？还是必须做到玩家无需安装 Python（则需按平台打包 sidecar，体积
-   约百 MB 级，或以后写 JNI）？**建议**：开发/测试阶段先用 external Python；
-   发布前按平台选择打包方案，先不阻塞 S3 的实现。
+   作为前置条件？还是必须做到玩家无需安装 Python（则按平台打包 sidecar：Windows
+   x64 已实测解压 95.93 MB / 压缩 35.44 MB；全平台粗估 >150 MB 压缩，或以后写 JNI）？
+   **建议**：开发/测试阶段先用 external Python；发布前按平台选择打包方案，先不阻塞
+   S3 的实现。
 2. **替换范围**：确认按本文“整套实体内核（基础体+布尔+圆角+变换+拓扑/网格/测量）”
    替换，而不是只替换布尔/Manifold。**建议**：整套，否则 NURBS 精确性在入口丢失。
 3. **物理代理**：确认“碰撞盒/体素/凸分解继续留在 Java 前端，后端只给网格和精确
@@ -1103,6 +1242,10 @@ OK
 
 - 能力测试 47 项（`test_capabilities.py`）；桥接契约测试 8 项
   （`test_bridge_contract.py`）；共 55 项全过。
+- 发布打包验证：CPython 3.14.7 `python-3.14.7-embed-amd64.zip`（12.67 MB）解压后
+  与清理过的 `smlibpy 0.6.2 + numpy 2.6.0`（71.28 MB）组合，实测可导入并运行
+  `test_capabilities.py` 全部 47 项（约 5.3 s）；整个目录 deflate zip 为 35.44 MB
+  （解压 95.93 MB）。
 - 测试程序的位置与运行说明见 `tools/smlibpy-backend/README.md`。
 - 本轮未改 Java 生产代码；既有门禁仍已运行并全部通过：
   `VERIFY_ALL=PASS`（FULL_TYPECHECK=OK；GUI_LINT 7/8/6；OUTLINE 14；mixin 26/0/0；
@@ -1115,7 +1258,7 @@ OK
 - 新增：`tools/smlibpy-backend/README.md`
 - 新增：`tools/smlibpy-backend/requirements.txt`
 - 新增：`tools/smlibpy-backend/test_capabilities.py`（47 tests）
-- 新增：`tools/smlibpy-backend/test_bridge_contract.py`（7 tests）
+- 新增：`tools/smlibpy-backend/test_bridge_contract.py`（8 tests）
 - 新增：`tools/smlibpy-backend/sidecar_prototype.py`（测试原型）
 - 更新：`docs/nurbs-unification-design.md`（修正“不引入第三方”旧结论的适用范围，
   指向本文）

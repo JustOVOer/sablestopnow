@@ -59,9 +59,16 @@ python -m venv .dsh-tmp\smlibpy-venv
 
 - `smlibpy` 协议：`MIT AND Apache-2.0 AND OFL-1.1`（包装 MIT，SMLib 内核
   Apache-2.0，字体 OFL；测试中通过包元数据断言）。
-- 运行依赖：`numpy>=1.24`；`smlibpy` 安装后 site-packages 约 88 MB（不含 pip），
-  其中 `smlibpy` 26 MB、numpy 60 MB。`python -c "import smlibpy"` 冷启动约
+- 运行依赖：`numpy>=1.24`；清理 `__pycache__`、去掉 pip 后，`smlibpy + numpy`
+  约 71.28 MB（smlibpy 22.94 + smlibpy.libs 0.90 + numpy 23.67 + numpy.libs 23.49
+  + metadata 0.28；不含 Python 解释器）。`python -c "import smlibpy"` 冷启动约
   1.1–1.2 s（本机）。
+- 发布打包实测（Windows x64，CPython 3.14.7 embeddable + 上述依赖）：整个目录解压
+  95.93 MB，deflate zip 35.44 MB；embeddable Python 实际跑过全部 47 项能力测试。
+  只装依赖时 wheels 下载为 smlibpy 9.42 MB + numpy 14.28 MB = 23.70 MB。
+- 许可提醒：smlibpy 0.6.2 是宽松许可（MIT + Apache-2.0 + OFL-1.1），但当前仓库自身的
+  许可声明互相冲突（`LICENSE.md` PolyForm Shield / `gradle.properties` All Rights
+  Reserved / `THIRD-PARTY-NOTICES.md` MIT），发布前必须先统一；详见设计文档 §6.0.A。
 - 典型耗时（本机，第二次及以后）：
   - 10×8×4 板 - Φ4 通孔：约 20–30 ms；加 0.05 格圆角约再 30 ms；
   - 20×16 圆角板 - 6 个孔 + 建面：约 60–190 ms（随机器负载波动）；

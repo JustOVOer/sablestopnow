@@ -280,6 +280,42 @@ public final class SmlibBackendCheck {
                         "clone rotates/scales/translates around the raw bbox center");
             }
 
+            // Clone with selected cut + fillet sources: the selected subset is evaluated
+            // first, then copied with the same clone transform.
+            final UUID bodyCloneCsg = UUID.randomUUID();
+            final Sketch ccsSketch = rectangleSketch(bodyCloneCsg, "clone-csg-mat", 0, 0, 2, 2);
+            final Sketch ccsCutSketch = rectangleSketch(bodyCloneCsg, "clone-csg-cut",
+                    0.5, 0.5, 1.5, 1.5);
+            final Solid ccsMaterial = Solid.create(bodyCloneCsg, ccsSketch.id(), 1,
+                    Extrude.Params.oneSided(2));
+            final Solid ccsCut = Solid.createCut(bodyCloneCsg, ccsCutSketch.id(), 2,
+                    Extrude.Params.oneSided(5));
+            final Solid.Shape.EdgeRef ccsEdge = new Solid.Shape.EdgeRef(
+                    ccsMaterial.id(), 2, 0, 2, 2, 2, 2, 1, 0, 0, 0, 0, 1);
+            final Solid ccsFillet = Solid.createFillet(bodyCloneCsg, ccsSketch.id(), 3, 0.2,
+                    List.of(ccsEdge));
+            final Solid ccsClone = Solid.createClone(bodyCloneCsg, ccsSketch.id(), 4,
+                    5, 0, 0, 0, 0, 0, 1,
+                    List.of(ccsMaterial.id(), ccsCut.id(), ccsFillet.id()));
+            final List<Solid.Placed> ccsResult = backend.placeAll(
+                    List.of(ccsMaterial, ccsCut, ccsFillet, ccsClone),
+                    List.of(ccsSketch, ccsCutSketch));
+            check(ccsResult.size() == 2, "clone of material+cut+fillet maps to two Placed");
+            if (ccsResult.size() == 2) {
+                check(ccsResult.get(1).solid().id().equals(ccsClone.id()),
+                        "CSG clone uses the clone feature view id");
+                check(fromSmlibBackend(ccsResult.get(1).mesh()),
+                        "CSG clone mesh came through Smlib backend");
+                final double ccsVol = meshVolume(ccsResult.get(1).mesh());
+                check(ccsVol < 6.0 && ccsVol > 5.9,
+                        "CSG clone keeps selected cut+fillet volume (got " + ccsVol + ")");
+                check(near(meshVolume(ccsResult.get(0).mesh()), ccsVol, 1e-4),
+                        "CSG clone volume matches its source");
+                final double[] ccsBounds = meshBounds(ccsResult.get(1).mesh());
+                check(near(ccsBounds[0], 5.0, 1e-6) && near(ccsBounds[3], 7.0, 1e-6),
+                        "CSG clone is translated to x=5..7");
+            }
+
             // Fillet on the main material together with a mirror whose source list
             // includes both the material and a cut: the mirror copy gets the cut but
             // not the main-body fillet (legacy baseEvalOf pre-fillet semantics).

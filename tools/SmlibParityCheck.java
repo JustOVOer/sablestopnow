@@ -183,6 +183,22 @@ public final class SmlibParityCheck {
             out.add(new Scenario("fillet-mirror-cut-sources",
                     List.of(mat, cut, fillet, mirror), List.of(sk, cutSk)));
         }
+        // 9. Clone whose selected sources include material + cut + fillet.
+        {
+            final UUID body = UUID.randomUUID();
+            final Sketch sk = rectangleSketch(body, "csg-clone-mat", 0, 0, 2, 2);
+            final Sketch cutSk = rectangleSketch(body, "csg-clone-cut", 0.5, 0.5, 1.5, 1.5);
+            final Solid mat = Solid.create(body, sk.id(), 1, Extrude.Params.oneSided(2));
+            final Solid cut = Solid.createCut(body, cutSk.id(), 2, Extrude.Params.oneSided(5));
+            final Solid.Shape.EdgeRef edge = new Solid.Shape.EdgeRef(
+                    mat.id(), 2, 0, 2, 2, 2, 2, 1, 0, 0, 0, 0, 1);
+            final Solid fillet = Solid.createFillet(body, sk.id(), 3, 0.2, List.of(edge));
+            final Solid clone = Solid.createClone(body, sk.id(), 4,
+                    5, 0, 0, 0, 0, 0, 1,
+                    List.of(mat.id(), cut.id(), fillet.id()));
+            out.add(new Scenario("clone-selected-csg",
+                    List.of(mat, cut, fillet, clone), List.of(sk, cutSk)));
+        }
         return out;
     }
 

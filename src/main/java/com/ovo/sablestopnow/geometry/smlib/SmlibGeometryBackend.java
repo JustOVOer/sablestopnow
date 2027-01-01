@@ -25,6 +25,7 @@ import com.ovo.sablestopnow.geometry.eval.FeatureEvaluator;
 import com.ovo.sablestopnow.geometry.eval.GeometryOutputAdapter;
 import com.ovo.sablestopnow.geometry.eval.GeometryTopologyCache;
 import com.ovo.sablestopnow.sketch.Extrude;
+import com.ovo.sablestopnow.sketch.Features;
 import com.ovo.sablestopnow.sketch.Revolve;
 import com.ovo.sablestopnow.sketch.Sketch;
 import com.ovo.sablestopnow.sketch.SketchPlane;
@@ -259,30 +260,92 @@ public final class SmlibGeometryBackend implements ModelGeometryBackend, AutoClo
                 out.addAll(copies);
             }
         }
-        // 克隆：只支持单个材料源；复制未切割/未圆角的原始材料几何，
-        // 变换顺序与 legacy clonePoint 一致：缩放 -> 绕公共中心 Z/Y/X 旋转 -> 平移。
+        // 克隆：按 evaluateSelected 语义只复制选中的特征（材料/Cut/圆角），
+        // 公共中心取选中几何网格包围盒的并集中心；输出网格/线框/盒做与旧后端相同的
+        // clonePoint/cloneMesh 变换，特征图复用源精确图做 Features.transform。
         for (final Solid clone : clones) {
             final Solid.Shape.Clone cl = (Solid.Shape.Clone) clone.shape();
-            Solid source = null;
-            for (final UUID sourceId : cl.sources()) {
-                final Solid candidate = byId.get(sourceId);
-                if (candidate == null) {
-                    return null;
+            final List<Solid> selected = new ArrayList<>();
+            for (final Solid candidate : bodySolids) {
+                if (!cl.sources().contains(candidate.id())) {
+                    continue;
                 }
                 if (candidate.shape() instanceof Solid.Shape.Extrusion
-                        || candidate.shape() instanceof Solid.Shape.Revolution) {
-                    source = candidate;
-                    break; // cloneSourcesSupported 已保证最多一个材料源
+                        || candidate.shape() instanceof Solid.Shape.Revolution
+                        || candidate.shape() instanceof Solid.Shape.Cut
+                        || candidate.shape() instanceof Solid.Shape.RevolutionCut
+                        || candidate.shape() instanceof Solid.Shape.Fillet) {
+                    selected.add(candidate);
                 }
             }
-            if (source == null) {
-                continue; // 全是非几何源，与 legacy 一样不产出
+            if (selected.isEmpty()) {
+                continue; // 全是非几何/镜像/阵列/克隆源：与 evaluateSelected 一样不产出
             }
-            final Solid.Placed copy = evaluateClone(source, sketches, clone, cl);
-            if (copy == null) {
+            final List<Solid.Placed> selectedPlaced = evaluateBody(selected, sketches);
+            if (selectedPlaced == null) {
                 return null;
             }
-            out.add(copy);
+            if (selectedPlaced.isEmpty()) {
+                continue;
+            }
+            double minX = Double.MAX_VALUE;
+            double minY = Double.MAX_VALUE;
+            double minZ = Double.MAX_VALUE;
+            double maxX = -Double.MAX_VALUE;
+            double maxY = -Double.MAX_VALUE;
+            double maxZ = -Double.MAX_VALUE;
+            boolean any = false;
+            for (final Solid.Placed source : selectedPlaced) {
+                if (source.mesh() == null || source.mesh().isEmpty()) {
+                    continue;
+                }
+                for (final SolidMesh.Vertex v : source.mesh().vertices()) {
+                    final Vector3d p = v.position();
+                    minX = Math.min(minX, p.x);
+                    minY = Math.min(minY, p.y);
+                    minZ = Math.min(minZ, p.z);
+                    maxX = Math.max(maxX, p.x);
+                    maxY = Math.max(maxY, p.y);
+                    maxZ = Math.max(maxZ, p.z);
+                    any = true;
+                }
+            }
+            if (!any) {
+                continue;
+            }
+            final Vector3d center = new Vector3d((minX + maxX) * 0.5,
+                    (minY + maxY) * 0.5, (minZ + maxZ) * 0.5);
+            final Matrix3d rot = Solid.cloneRotation(cl.rx(), cl.ry(), cl.rz());
+            for (final Solid.Placed source : selectedPlaced) {
+                final Solid src = source.solid();
+                final List<double[]> boxes = new ArrayList<>(source.boxes().size());
+                for (final double[] b : source.boxes()) {
+                    boxes.add(Solid.cloneBox(b, center, rot, cl.scale(),
+                            cl.tx(), cl.ty(), cl.tz()));
+                }
+                final List<Vector3d[]> edges = Solid.cloneEdges(source.edges(), center, rot,
+                        cl.scale(), cl.tx(), cl.ty(), cl.tz());
+                final SolidMesh.Mesh mesh = Solid.cloneMesh(source.mesh(), center, rot,
+                        cl.scale(), cl.tx(), cl.ty(), cl.tz());
+                if (edges.isEmpty() && (mesh == null || mesh.isEmpty())) {
+                    continue;
+                }
+                final Solid view = new Solid(clone.id(), clone.body(), src.sketchId(),
+                        clone.index(), src.shape(), src.appearance());
+                final Vector3d viewNormal = source.planeNormal() == null ? null
+                        : Solid.cloneDirection(source.planeNormal(), rot).normalize();
+                final Solid.Placed placed = new Solid.Placed(view, boxes, edges, mesh,
+                        viewNormal);
+                final Features.Graph sourceGraph = Features.ofNow(source);
+                if (sourceGraph != null && mesh != null && !mesh.isEmpty()) {
+                    final Features.Graph transformed = Features.transform(sourceGraph, view.id(),
+                            p -> Solid.clonePoint(p, center, rot, cl.scale(),
+                                    cl.tx(), cl.ty(), cl.tz()),
+                            d -> Solid.cloneDirection(d, rot), cl.scale());
+                    GeometryTopologyCache.register(mesh, transformed);
+                }
+                out.add(placed);
+            }
         }
         return out;
     }
@@ -290,25 +353,27 @@ public final class SmlibGeometryBackend implements ModelGeometryBackend, AutoClo
     private static boolean cloneSourcesSupported(final Solid feature,
                                                  final Map<UUID, Solid> byId) {
         final Solid.Shape.Clone clone = (Solid.Shape.Clone) feature.shape();
-        int materialSources = 0;
         for (final UUID sourceId : clone.sources()) {
             final Solid source = byId.get(sourceId);
             if (source == null) {
                 return false;
             }
             if (source.shape() instanceof Solid.Shape.Extrusion
-                    || source.shape() instanceof Solid.Shape.Revolution) {
-                materialSources++;
-            } else if (source.shape() instanceof Solid.Shape.Plane
+                    || source.shape() instanceof Solid.Shape.Revolution
+                    || source.shape() instanceof Solid.Shape.Cut
+                    || source.shape() instanceof Solid.Shape.RevolutionCut
+                    || source.shape() instanceof Solid.Shape.Fillet
+                    || source.shape() instanceof Solid.Shape.Plane
                     || source.shape() instanceof Solid.Shape.TriggerPoint
-                    || source.shape() instanceof Solid.Shape.Text) {
-                // 非几何源忽略
-            } else {
-                // 切割/圆角/镜像/阵列/克隆源需要 evaluateSelected 语义，暂不支持
-                return false;
+                    || source.shape() instanceof Solid.Shape.Text
+                    || source.shape() instanceof Solid.Shape.Mirror
+                    || source.shape() instanceof Solid.Shape.Pattern
+                    || source.shape() instanceof Solid.Shape.Clone) {
+                continue;
             }
+            return false;
         }
-        return materialSources <= 1;
+        return true;
     }
 
     private static boolean copySourcesSupported(final Solid feature,
@@ -442,87 +507,6 @@ public final class SmlibGeometryBackend implements ModelGeometryBackend, AutoClo
                 }
             }
         }
-    }
-
-    /**
-     * 克隆单个材料源：复制未切割/未圆角的原始几何，绕其包围盒中心缩放、旋转、平移。
-     * JOML {@code rotationXYZ} = Rx·Ry·Rz，因此几何按 Z→Y→X 顺序依次旋转才等价。
-     */
-    @Nullable
-    private Solid.Placed evaluateClone(final Solid material, final Collection<Sketch> sketches,
-                                       final Solid cloneSolid, final Solid.Shape.Clone cl) {
-        final List<BodyHandle> owned = new ArrayList<>();
-        try {
-            final Sketch materialSketch = material.resolve(sketches);
-            if (materialSketch == null) {
-                return null;
-            }
-            final Frame3 frame = frameOf(materialSketch.plane());
-            if (frame == null) {
-                return null;
-            }
-            final Profile2D materialProfile = SketchProfiles.findExactProfile(materialSketch);
-            if (materialProfile.isEmpty()) {
-                return null;
-            }
-            BodyHandle handle = createHandle(material, materialProfile, frame);
-            if (handle == null) {
-                return null;
-            }
-            owned.add(handle);
-            final MeasureInfo measure = kernel.measure(handle);
-            if (measure.bbox() == null) {
-                return null;
-            }
-            final Vec3 min = measure.bbox().min();
-            final Vec3 max = measure.bbox().max();
-            final Vec3 center = new Vec3((min.x() + max.x()) * 0.5,
-                    (min.y() + max.y()) * 0.5, (min.z() + max.z()) * 0.5);
-
-            handle = applyTransform(handle,
-                    new TransformSpec.Scale(center, cl.scale()), owned);
-            if (cl.rz() != 0.0) {
-                handle = applyTransform(handle, new TransformSpec.Rotate(center,
-                        new Vec3(0, 0, 1), Math.toRadians(cl.rz())), owned);
-            }
-            if (cl.ry() != 0.0) {
-                handle = applyTransform(handle, new TransformSpec.Rotate(center,
-                        new Vec3(0, 1, 0), Math.toRadians(cl.ry())), owned);
-            }
-            if (cl.rx() != 0.0) {
-                handle = applyTransform(handle, new TransformSpec.Rotate(center,
-                        new Vec3(1, 0, 0), Math.toRadians(cl.rx())), owned);
-            }
-            if (cl.tx() != 0.0 || cl.ty() != 0.0 || cl.tz() != 0.0) {
-                handle = applyTransform(handle, new TransformSpec.Translate(
-                        new Vec3(cl.tx(), cl.ty(), cl.tz())), owned);
-            }
-
-            Vector3d planeNormal = materialSketch.plane() == null
-                    ? null : materialSketch.plane().normal();
-            if (planeNormal != null) {
-                final Matrix3d rotation = Solid.cloneRotation(cl.rx(), cl.ry(), cl.rz());
-                planeNormal = rotation.transform(new Vector3d(planeNormal)).normalize();
-            }
-            final Solid view = new Solid(cloneSolid.id(), cloneSolid.body(), material.sketchId(),
-                    cloneSolid.index(), material.shape(), material.appearance());
-            return bakePlaced(view, handle, null, planeNormal);
-        } finally {
-            for (final BodyHandle handle : owned) {
-                try {
-                    kernel.release(handle);
-                } catch (final RuntimeException ignored) {
-                    // Best-effort cleanup; fallback handles sidecar failures.
-                }
-            }
-        }
-    }
-
-    private BodyHandle applyTransform(final BodyHandle handle, final TransformSpec spec,
-                                      final List<BodyHandle> owned) {
-        final BodyHandle next = kernel.transform(handle, spec);
-        owned.add(next);
-        return next;
     }
 
     @Nullable

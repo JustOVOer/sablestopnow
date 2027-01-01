@@ -249,6 +249,36 @@ sourceSets.main.resources.srcDir generateModMetadata
 // To avoid having to run "generateModMetadata" manually, make it run on every project reload
 neoForge.ideSyncTask generateModMetadata
 
+// ---- SMLibPy sidecar runtime（按平台打包；发布版必需，开发版可不带）------------
+// 用法：
+//   .\gradlew.bat build --offline -Psablestopnow.smlibRuntimeZip=<runtime.zip> `
+//       [-Psablestopnow.smlibPlatform=windows-x86_64]
+// 未提供属性时正常开发 jar 不带运行时，SmlibKernel 继续使用外部 Python 配置。
+def smlibRuntimeZipProperty = providers.gradleProperty('sablestopnow.smlibRuntimeZip').orNull
+if (smlibRuntimeZipProperty) {
+    def runtimeZip = layout.projectDirectory.file(smlibRuntimeZipProperty).asFile
+    if (!runtimeZip.exists()) {
+        throw new GradleException("sablestopnow.smlibRuntimeZip does not exist: " + runtimeZip)
+    }
+    def smlibPlatformProperty = providers.gradleProperty('sablestopnow.smlibPlatform').orNull
+    def smlibOs = System.getProperty('os.name', '').toLowerCase()
+    def smlibArch = System.getProperty('os.arch', '').toLowerCase()
+    def smlibOsKey = smlibOs.contains('win') ? 'windows' : (smlibOs.contains('mac') ? 'macos' : 'linux')
+    def smlibArchKey = (smlibArch == 'amd64' || smlibArch == 'x86_64') ? 'x86_64' : ((smlibArch == 'aarch64' || smlibArch == 'arm64') ? 'aarch64' : smlibArch)
+    def smlibPlatform = smlibPlatformProperty ?: (smlibOsKey + '-' + smlibArchKey)
+    tasks.named('processResources', ProcessResources).configure {
+        from(runtimeZip) {
+            into("sablestopnow/smlib/${smlibPlatform}")
+            rename(runtimeZip.name, 'runtime.zip')
+        }
+    }
+    tasks.named('jar', Jar).configure {
+        archiveClassifier = smlibPlatform
+    }
+    logger.lifecycle("[sablestopnow] SMLib runtime -> sablestopnow/smlib/{}/runtime.zip (jar classifier {})",
+            smlibPlatform, smlibPlatform)
+}
+
 // 草图求解器走 FFM（Java 22+ 的 Panama）调用 EZPZ 原生库。JDK 24 起，调用 FFM 的
 // 受限方法会警告「restricted method called without native access」，JDK 的长期方向是
 // 直接拒绝。**正确做法是在 MANIFEST 里声明**，而不是要求玩家加 --enable-native-access ——

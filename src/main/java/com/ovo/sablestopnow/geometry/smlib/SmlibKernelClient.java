@@ -104,28 +104,40 @@ public final class SmlibKernelClient implements AutoCloseable {
         }
     }
 
-    /** 启动外部 Python sidecar 并完成握手。 */
+    /**
+     * 启动内嵌 Python sidecar 并完成握手。
+     *
+     * <p>优先使用显式的外部开发配置（两个系统属性/环境变量）；否则从当前平台
+     * jar 的内嵌 {@code runtime.zip} 解压运行时。正式发布包走内嵌路径，玩家不需要
+     * 安装 Python。
+     */
     public static SmlibKernelClient open() {
-        final String python = setting("sablestopnow.smlib.python", "SABLESTOPNOW_SMLIB_PYTHON");
-        if (python == null || python.isBlank()) {
-            throw new GeometryKernelException(new GeometryError(
-                    GeometryError.Code.BAD_REQUEST, "start",
-                    "SMLib Python is not configured",
-                    "set -Dsablestopnow.smlib.python=<python> (development) or use a bundled runtime",
-                    false, Map.of()));
-        }
+        String python = setting("sablestopnow.smlib.python", "SABLESTOPNOW_SMLIB_PYTHON");
         String sidecar = setting("sablestopnow.smlib.sidecar", "SABLESTOPNOW_SMLIB_SIDECAR");
-        if (sidecar == null || sidecar.isBlank()) {
+        if (isBlank(python) || isBlank(sidecar)) {
+            final SmlibRuntimeResolver.Runtime embedded = SmlibRuntimeResolver.resolveEmbedded();
+            if (embedded != null) {
+                if (isBlank(python)) {
+                    python = embedded.python().toString();
+                }
+                if (isBlank(sidecar)) {
+                    sidecar = embedded.sidecar().toString();
+                }
+            }
+        }
+        if (isBlank(sidecar)) {
             final Path fallback = Path.of("tools", "smlibpy-backend", "sidecar.py");
             if (Files.isRegularFile(fallback)) {
                 sidecar = fallback.toAbsolutePath().toString();
             }
         }
-        if (sidecar == null || sidecar.isBlank()) {
+        if (isBlank(python) || isBlank(sidecar)) {
             throw new GeometryKernelException(new GeometryError(
                     GeometryError.Code.BAD_REQUEST, "start",
-                    "SMLib sidecar script is not configured",
-                    "set -Dsablestopnow.smlib.sidecar=<path to sidecar.py>",
+                    "SMLib runtime is not configured",
+                    "use a platform jar with embedded runtime, or set "
+                            + "-Dsablestopnow.smlib.python=<python> and "
+                            + "-Dsablestopnow.smlib.sidecar=<sidecar.py> for development",
                     false, Map.of()));
         }
         final ProcessBuilder pb = new ProcessBuilder(python, sidecar);
@@ -138,6 +150,10 @@ public final class SmlibKernelClient implements AutoCloseable {
                     "could not start SMLib sidecar: " + error.getMessage(),
                     "check Python path and sidecar script", true, Map.of()));
         }
+    }
+
+    private static boolean isBlank(final String value) {
+        return value == null || value.isBlank();
     }
 
     private static String setting(final String property, final String env) {

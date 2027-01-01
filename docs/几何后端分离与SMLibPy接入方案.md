@@ -1,6 +1,6 @@
 # 立体几何后端分离与 SMLibPy 接入方案
 
-> 状态：**2027-01-01：许可已统一为 MIT；S0 完成；S1 门面/legacy/外部调用点已落地；S2 进行中：精确 Profile2D、GeometryKernel 契约 DTO、GeometryOutputAdapter 与 FeatureEvaluator.evaluateSelected 已落地并通过离线契约测试，剩余 FeatureEvaluator 的 placeAll 编排与 legacy kernel；S3 已有 Python sidecar 候选（63 项 Python 测试全过）与 Java SmlibKernel 客户端/内核（SMLIB_KERNEL_CHECK=OK 20 项，全量 verify-all PASS），待内嵌运行时/打包与进程监督强化——详见 §7。**
+> 状态：**2027-01-01：许可已统一为 MIT；S0 完成；S1 门面/legacy/外部调用点已落地；S2 进行中：精确 Profile2D、GeometryKernel 契约 DTO、GeometryOutputAdapter 与 FeatureEvaluator.evaluateSelected 已落地并通过离线契约测试，剩余 FeatureEvaluator 的 placeAll 编排与 legacy kernel；S3 已有 Python sidecar（63 项 Python 测试全过）、Java SmlibKernel 客户端/内核（20 项检查）与 Windows x64 内嵌运行时 jar（从 jar 内解出运行时后同样的 20 项检查通过）；待 Linux/macOS 运行时、进程监督强化与 S4 接入——详见 §7。**
 > 日期：2027-01-01
 > 关联需求：`NextStage/original_requirements.txt` 后端第 1 条（CSG/Manifold 后端分离）。
 > 本轮结论：**可以引入 `smlibpy 0.6.2`，但不能把它当 Java 库直接塞进进程；必须经过
@@ -115,8 +115,9 @@ DTO、`GeometryOutputAdapter`（网格逐角法线 / Features.Graph）、
 `GeometryContractCheck`（57 项）通过；`verify-all -Only sketch` PASS。
 **S2 剩余**：`FeatureEvaluator` 的 `placeAll` 特征编排、legacy kernel 实现。
 **S3 已进展**：Python sidecar 候选通过 8 项测试；Java `SmlibKernel` 客户端/内核已完成，
-Java→sidecar 20 项检查通过；**内嵌运行时与生产打包仍未接入**。下一步优先做内嵌运行时/
-打包与进程监督强化，同时补 S2 剩余；仍不得在实机验收前切换默认后端或移除 legacy。
+Java→sidecar 20 项检查通过；**Windows x64 内嵌运行时已打包进平台 jar，并从 jar 内解出后
+再次通过 20 项检查**。下一步是 Linux/macOS 运行时、进程监督强化与实机挂载，同时补 S2 剩余；
+仍不得在实机验收前切换默认后端或移除 legacy。
 
 ---
 
@@ -1453,10 +1454,22 @@ ping 延迟。合计 **55 项全部通过**。
     错误码/释放）。已接入 `verify-all` 的可选 `smlib` 块（需本地 Python venv、
     `build/classes/java/main`、Gson 与 annotations jar；缺省时 SKIP）。
   - 实测：`SMLIB_KERNEL_CHECK=OK checks=20 failures=0`；全量 `verify-all` → `VERIFY_ALL=PASS`。
-- **S3 仍待完成**：内嵌 Python 运行时与打包（Windows x64 先行）；Java 进程监督/自动重启/
-  取消/优先级强化；长度前缀或二进制批量帧；生产环境路径发现与权限/日志策略；`EdgeSelector`
-  法线消歧与完整 tangent chain、拓扑圆棱 axis/start/sweep 等细化；S4 接入前不得切换
-  默认后端。
+- **S3 第三阶段：内嵌运行时打包（Windows x64 已实测）**：
+  - `tools/package-smlib-runtime.ps1` 把剪枝后的 embeddable Python + smlibpy/numpy +
+    `sidecar.py` 打成 `runtime.zip`；本机产物 32,288,577 字节。
+  - `build.gradle` 支持 `-Psablestopnow.smlibRuntimeZip=<zip>`（可选
+    `-Psablestopnow.smlibPlatform=windows-x86_64`）把运行时打进
+    `sablestopnow/smlib/<platform>/runtime.zip`，并把 jar classifier 设为平台名；
+    Windows x64 产物 `build/libs/aeronautics-tweaks-toolkit-1.1.1-windows-x86_64.jar`
+    约 36.9 MB。
+  - `geometry/smlib/SmlibRuntimeResolver.java`：从 classpath 资源解压内嵌运行时到
+    `~/.sablestopnow/smlib-runtime/...` 缓存（防 zip slip、Unix 可执行位、复用缓存）；
+    `SmlibKernelClient.open()` 在未配置外部 Python 时自动使用内嵌运行时。
+  - 实测：只用 `build/libs/...-windows-x86_64.jar` 启动 harness（不设置 Python/路径
+    系统属性），内嵌运行时被解出并运行 → `SMLIB_KERNEL_CHECK=OK checks=20 failures=0`。
+- **S3 仍待完成**：Linux/macOS 运行时与全平台打包；Java 进程监督/自动重启/取消/优先级
+  强化；长度前缀或二进制批量帧；生产环境日志/权限策略与实机挂载；`EdgeSelector` 法线消歧
+  与完整 tangent chain、拓扑圆棱 axis/start/sweep 等细化；S4 接入前不得切换默认后端。
 
 验收：
 - 本目录 63 项 Python 测试在 CI/开发机全过（版本 pin）；
@@ -1629,7 +1642,12 @@ S3 第二阶段验证（2027-01-01，Java SmlibKernel）：
   `SMLIB_KERNEL_CHECK=OK checks=20 failures=0`。
 - 全量 `verify-all`：`VERIFY_ALL=PASS`（含 `SMLIB_KERNEL_CHECK=OK checks=20`、
   `GEOMETRY_BOUNDARY=OK` 356 文件、`FULL_TYPECHECK=OK`）。
-- 仍缺：内嵌 Python 运行时与生产打包；客户端进程监督/重启/取消/二进制帧尚未强化。
+- **内嵌运行时实测**：`tools/package-smlib-runtime.ps1` → 32,288,577 字节 runtime.zip；
+  `gradlew build -Psablestopnow.smlibRuntimeZip=... -Psablestopnow.smlibPlatform=windows-x86_64`
+  → `build/libs/aeronautics-tweaks-toolkit-1.1.1-windows-x86_64.jar`（36,929,995 字节），
+  jar 内含 `sablestopnow/smlib/windows-x86_64/runtime.zip`；不设置 Python 系统属性的 Java
+  端到端检查仍通过 20 项。
+- 仍缺：Linux/macOS 内嵌运行时；进程监督/重启/取消/二进制帧强化。
 - 全量 `verify-all` 已重跑：`FULL_TYPECHECK=OK`、`OUTLINE_CHECK=OK 14`、`GEOMETRY_BOUNDARY=OK`、
   `PART_DATA_CHECK=OK 421`、`PARAM_CHECK=OK 23`、GUI 检查全部通过，`VERIFY_ALL=PASS`。
 - 未做：FeatureEvaluator/legacy kernel 尚未实现；`GeometryOutputAdapter` 已实现
@@ -1664,6 +1682,7 @@ S3 第二阶段验证（2027-01-01，Java SmlibKernel）：
 - **S2 特征语义**：`geometry/eval/FeatureEvaluator.java`（`evaluateSelected`/`selectedBounds`）；`Solid` 与 `LegacyGeometryBackend` 的对应入口改为转发。
 - **S3 第一阶段**：`tools/smlibpy-backend/sidecar.py`（生产候选 Python sidecar）、`tools/smlibpy-backend/test_sidecar.py`（8 项测试）；更新 `tools/smlibpy-backend/README.md`。
 - **S3 第二阶段**：`geometry/smlib/SmlibKernelClient.java`、`geometry/smlib/SmlibKernel.java`、`tools/SmlibKernelCheck.java`；更新 `tools/verify-all.ps1`（可选 `smlib` 端到端块）。
+- **S3 第三阶段**：`geometry/smlib/SmlibRuntimeResolver.java`、`tools/package-smlib-runtime.ps1`；`build.gradle` 支持 `sablestopnow.smlibRuntimeZip`/`smlibPlatform` 和平台 jar classifier。
 
 ### 9.3 重要结论摘要（给未来的自己）
 
@@ -1676,9 +1695,10 @@ S3 第二阶段验证（2027-01-01，Java SmlibKernel）：
 - 测试环境：Python 3.14.7 + smlibpy 0.6.2；所有 63 项测试通过（47 能力 + 8 原型桥接 + 8 S3 sidecar）。
   S1 的分离与门面已落地；**S2 已完成精确 Profile2D、GeometryKernel 契约 DTO、
   GeometryOutputAdapter、离线契约测试与 FeatureEvaluator.evaluateSelected**；**S3 已完成
-  Python sidecar 候选与 Java SmlibKernel/客户端，Java→sidecar 20 项检查通过**。下一步是
-  内嵌运行时/生产打包、进程监督强化、S2 剩余的 FeatureEvaluator.placeAll 与
-  LegacyGeometryKernel，然后进入 S4；仍不得在未实机验收前切换默认后端。
+  Python sidecar 候选与 Java SmlibKernel/客户端，Java→sidecar 20 项检查通过，Windows x64
+  内嵌运行时 jar 也已解出并跑通同样 20 项检查**。下一步是 Linux/macOS 运行时与全平台打包、
+  进程监督强化、S2 剩余的 FeatureEvaluator.placeAll 与 LegacyGeometryKernel，然后进入
+  S4；仍不得在未实机验收前切换默认后端。
 
 ---
 

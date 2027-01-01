@@ -131,14 +131,30 @@ Java 侧已新增 `geometry/smlib/SmlibKernelClient.java` 与 `SmlibKernel.java`
 
 端到端 harness 是 `tools/SmlibKernelCheck.java`；`tools/verify-all.ps1` 的 `smlib` 块会在
 本地 venv、`build/classes/java/main`、Gson 与 annotations 可用时自动编译并运行它
-（20 项检查），缺失时打印 SKIP。发布版仍需要把 Python 运行时与 sidecar 脚本打包进平台
-jar，当前开发路径只是外部 Python；进程监督/重启/二进制帧尚未强化。
+（20 项检查），缺失时打印 SKIP。开发路径使用外部 Python；发布路径使用下面的内嵌运行时。
+
+## 内嵌运行时打包（Windows x64，已实测）
+
+`tools/package-smlib-runtime.ps1` 把准备好的 embeddable Python 目录 + `sidecar.py`
+压成 `runtime.zip`，再由 `build.gradle` 放进平台 jar：
+
+```powershell
+powershell -NoProfile -ExecutionPolicy Bypass -File tools\package-smlib-runtime.ps1 `
+  -PythonDir .dsh-tmp\embed-slim -OutZip .dsh-tmp\smlib-runtime-win-x64.zip
+
+cmd /c "gradlew.bat build --offline -Psablestopnow.smlibRuntimeZip=.dsh-tmp\smlib-runtime-win-x64.zip -Psablestopnow.smlibPlatform=windows-x86_64"
+```
+
+产物是 `build/libs/aeronautics-tweaks-toolkit-<version>-windows-x86_64.jar`，内含
+`sablestopnow/smlib/windows-x86_64/runtime.zip`。`SmlibRuntimeResolver` 会把它解压到
+用户目录缓存后启动；不设任何 Python 系统属性时，`SmlibKernelCheck` 直接用内嵌运行时
+通过全部 20 项检查。本机 runtime.zip 为 32,288,577 字节，jar 为 36,929,995 字节。
+Linux/macOS 的嵌入式运行时/zip 仍未制作；当前脚本针对 Windows embeddable 目录。
 
 ## 与生产代码的边界
 
-本目录仍不参与 Gradle 构建；`sidecar.py` 是 S3 的生产候选，但 Java 侧
-`SmlibKernel`/进程监督/打包尚未接入。`sidecar_prototype.py` 只是更早的测试原型。
-S3 后续仍要补：长度前缀或二进制数组帧、并发/取消/优先级、打包与平台运行时、Java
-端版本握手/重启/能力降级；当前 JSON-lines 协议和 8 项测试只钉住几何与错误语义。
-真正的中间层设计、分离点、迁移阶段和风险清单见
-`docs/几何后端分离与SMLibPy接入方案.md`。
+本目录的 Python 源码不参与 Gradle 编译；`sidecar.py` 会被打进 `runtime.zip`。
+`sidecar_prototype.py` 只是更早的测试原型。Java `SmlibKernel` 客户端/内嵌运行时
+解析已落地，但进程监督/自动重启/取消/优先级、长度前缀或二进制数组帧、Linux/macOS
+运行时、实机挂载与 S4 消费端接入仍未完成。真正的中间层设计、分离点、迁移阶段和
+风险清单见 `docs/几何后端分离与SMLibPy接入方案.md`。

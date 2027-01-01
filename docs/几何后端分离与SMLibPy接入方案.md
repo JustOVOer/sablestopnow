@@ -21,6 +21,9 @@
 > - **`smlibwasm` 目前不能作为发布方案**：必须把 JS/WASM 宿主一起稳定打进 jar 并
 >   实测；目前没有 Java 宿主支持，Node sidecar 的运行时包比 Python 方案还大。
 > - 外部 Python/Node 只用于开发与测试，不再是发布候选方案。
+>
+> **开工前最终确认（2027-01-01）**：发布形态 **A 已确定**——按 OS/架构分发自带
+> Python 运行时的 mod jar。默认执行项与待解决项见下方“开工前确认清单”。
 
 ---
 
@@ -48,6 +51,58 @@
 | **许可是否符合** | **组件本身可兼容，但本项目仓库里的许可声明目前互相冲突，必须先统一。** `LICENSE.md` 是 PolyForm Shield 1.0.0，`gradle.properties` 是 `All Rights Reserved`，`THIRD-PARTY-NOTICES.md` 又写“以 MIT 许可发布”。smlibpy（MIT）+ SMLib（Apache-2.0）+ numpy（BSD-3）+ Python（PSF）+ Lato（OFL-1.1）都是宽松许可、无 copyleft；无论最终选 MIT / PolyForm Shield / All Rights Reserved 作为**本项目自身**的许可，都必须保留第三方许可/NOTICE，且不能把所有内容错误宣称为单一 MIT。详见 §6.0.A。 |
 | **兼容性** | **可以作为 Minecraft mod 的独立 sidecar 使用，不是 JVM 库。** Python 3.10–3.15；wheel 覆盖 Windows x86_64、Linux x86_64/aarch64、macOS 11+ x86_64/arm64，无 Windows ARM64/32 位。Java 21/NeoForge 1.21.1 无 classpath 冲突；客户端与专用服务器各需一份运行时。本机已用 Windows x64 + CPython 3.14.7 embeddable 跑过 47 项能力测试；Linux/macOS 仅确认有 wheel，未实机。详见 §6.0.B。 |
 | **加入后体积** | 发布硬约束下必须自带运行时：Windows x64 自包含 sidecar **解压 95.93 MB / zip 35.44 MB**；安全剪枝后 **78.05 / 29.97 MB**（47 项能力测试仍通过）。当前 mod jar 4.71 MB；替换旧 Manifold 后带未剪枝 sidecar 约 **38–39 MB**，剪枝后约 **33–34 MB**（按平台拆 jar）。仅装依赖（用户自备 Python）的 23.70 MB wheel / 71.28 MB 解压仅作开发参考，**不符合发布硬约束**。单一通用 jar 若带全部平台 Python 运行时约 >150 MB 压缩，不推荐；若必须单 jar，走 native JNI。详见 §6.0.C / §6.0.D / §6.0.E。 |
+
+---
+
+## 开工前确认清单（2027-01-01，压缩上下文前必读）
+
+### 已确认
+
+- **发布形态 A**：每个 OS/架构一个自带 Python 运行时的 mod jar。玩家只下载正确
+  平台对应的 jar，拖进 `mods` 即可使用；不要求玩家装 Python/Node，不做首次启动
+  联网下载运行时。
+- **首版默认平台**：Windows x64（当前开发/测试机与打包实测平台）；Linux x64、
+  Linux aarch64、macOS x64/arm64 随后补各自运行时包；客户端与专用服务器使用
+  同一个平台 jar；单人 integrated server 可以共用一个 sidecar。
+- **开发/测试可使用外部 Python**；发布 jar 必须内嵌运行时（Python sidecar，按平台
+  拆包，后续可按剪枝清单控制在约 30 MB 压缩/平台）。
+- **S0 已完成**：接口、分离点、迁移方案与 smlibpy 0.6.2 可行性/55 项测试/Windows
+  运行时打包验证；生产代码尚未改。
+
+### 默认执行（如无异议，开工按此；有异议请在压缩上下文前指出）
+
+1. **替换范围**：整套实体内核（基础体+布尔+圆角+变换+精确拓扑/网格/测量），不只
+   换布尔/Manifold；原因见 §0.2（否则基础体是三角网格，NURBS 在入口丢失）。
+2. **语义归属**：特征顺序/依赖/切割作用范围/圆角 `EdgeRef` 归属/镜像/阵列/克隆/
+   `evaluateSelected` 留在 Java 的 `FeatureEvaluator`；UV 贴图、碰撞代理（盒子/
+   体素/凸分解）、渲染、物理、动画留在前端；后端输出精确拓扑、网格和精确体积。
+3. **接口分层**：应用层门面 `ModelGeometryBackend` + 内核接口 `GeometryKernel`；
+   S1 先用 `LegacyGeometryBackend` 包住现有实现（零行为变化），S3 再接 SMLib
+   sidecar；UI/服务器/蓝图只认门面。
+4. **服务器碰撞**：S1 保留当前“原始基元”行为；“改用已求值几何”作为独立修复条目，
+   不在分离提交中顺手改。
+5. **S1 顺序**：建立 `geometry.api/legacy` 包与门面 → 把 CSG/Manifold/Fillet/
+   PlanarMerge 收敛到 legacy → 路由预览/bounds/服务端调用 → 加依赖检查 →
+   跑 `verify-all` 与既有测试、对照基线。之后再进入 S2（FeatureEvaluator + 精确
+   轮廓）、S3（smlibpy sidecar）、S4（拓扑/UV/碰撞接入）、S5（影子/实机/切换/
+   清理 legacy）。
+6. **上下文/记忆同步**：每完成一个阶段或关键修复，更新本文件 §7 与本任务的
+   Engramory 项目笔记（`SableStopNow几何后端迁移`）；上下文压缩前后先读这两处。
+
+### 发布前必须解决/待确认
+
+- **仓库自身许可声明冲突（发布阻塞项）**：`LICENSE.md`=PolyForm Shield 1.0.0，
+  `gradle.properties`=`All Rights Reserved`，`THIRD-PARTY-NOTICES.md` 写“以 MIT
+  许可发布”。S1/S2 代码分离不被阻塞，但打包发布前必须统一，并补齐 smlibpy/
+  SMLib(Apache-2.0)/numpy(BSD)/Python(PSF)/Lato(OFL) 的许可/NOTICE（§6.0.A）。
+- Linux/macOS 运行时包与全平台打包排期（首版先 Windows x64）。
+- 以上默认执行项若有异议，请在开工前提出；否则按默认执行。
+
+### 下次开工第一步（压缩上下文后从这里继续）
+
+读本文件顶部 + 本节 + §7，再读 Engramory 项目笔记；从 **S1** 开始：
+先建门面/legacy 包，**不改任何游戏行为**，不先接 smlibpy；S1 验收 = 现有
+`verify-all` 全过 + 依赖规则通过 + 基线对照无变化。
 
 ---
 
@@ -1400,17 +1455,11 @@ Shield 1.0.0、`gradle.properties` 是 All Rights Reserved、`THIRD-PARTY-NOTICE
 MIT；统一之前不应发布。无论选哪一种，smlibpy/SMLib/numpy/Python/Lato 的第三方许可
 与 NOTICE 都要保留（§6.0.A）。
 
-1. **正式发布的交付形态**：发布硬约束已确定为“下载正确版本、拖入 mods 即用”，
-   不再让玩家自装 Python/Node。请选择：
-   - **A. 允许按 OS/架构分发不同 jar**：每个平台 jar 自带运行时；**Python sidecar
-     最快落地**（Windows x64 实测未剪枝 95.93/35.44 MB、剪枝后 78.05/29.97 MB；
-     先发 Windows x64，再补 Linux/macOS 运行时包）。
-   - **B. 必须单一通用 jar**：走 **native JNI/JNA**，jar 内自带各平台原生库；开发
-     工作量大、需要多平台 C++ 构建与崩溃防护，但体积/启动/体验最优；建议先做 Windows
-     x64 原型再定全平台（smlibwasm/Node 不满足当前发布形态，详见 §6.0.E）。
-   **建议**：近期要发就先走 A（平台分包 + 自带 Python 运行时）；如果 MC 平台/玩家
-   要求“一个 jar 通用”，再立项走 B。单一 jar 内塞全部平台 Python 运行时（约
-   >150 MB 压缩）不可取。
+1. **正式发布的交付形态（已确认 2027-01-01）**：采用 **A：按 OS/架构分发自带
+   Python 运行时的 jar**。首版先 Windows x64，后续补 Linux/macOS；玩家只需下载
+   对应平台 jar 拖入 `mods`，不要求安装 Python/Node，不做首次联网下载。
+   **B（单 jar native JNI）**暂不做；若未来必须单 jar，再按 §6.0.F 立项评估。
+   （smlibwasm/Node 不满足当前发布形态，详见 §6.0.E。）
 2. **替换范围**：确认按本文“整套实体内核（基础体+布尔+圆角+变换+拓扑/网格/测量）”
    替换，而不是只替换布尔/Manifold。**建议**：整套，否则 NURBS 精确性在入口丢失。
 3. **物理代理**：确认“碰撞盒/体素/凸分解继续留在 Java 前端，后端只给网格和精确
@@ -1418,8 +1467,9 @@ MIT；统一之前不应发布。无论选哪一种，smlibpy/SMLib/numpy/Python
    独立修复（不在 S1 顺手做）。**建议**：是。
 4. **UV 方案**：确认贴图 UV 继续由 Java 按面语义计算（而不是要求后端输出网格 UV）；
    对自由曲面继续用现有 triplanar 兜底。**建议**：是。
-5. **多平台与打包优先级**：若目标只先支持 Windows 开发/游玩，可先做 Windows
-   sidecar；若需要 Linux/macOS/专用服务器，打包矩阵与体积预算需要提前确定。
+5. **多平台与打包优先级**：按已确认的 A，首版先 Windows x64 自包含 jar；Linux
+   x64/aarch64、macOS x64/arm64 的运行时包与打包矩阵后续安排（需要时再确认目标
+   平台优先级）。
 6. **实机验收范围**：旧存档（含 2e7 坐标、0.05/0.07 圆角、镜面/阵列/克隆、配合、
    动画、碰撞）是否作为 S5 的硬门槛；**建议**：是。
 
@@ -1485,7 +1535,28 @@ OK
 
 ---
 
-## 10. 参考资料
+## 10. 上下文压缩/长期同步约定
+
+本工程会反复压缩上下文，按以下约定同步：
+
+1. **唯一事实来源**：本文件 + `tools/smlibpy-backend/` 测试 + Engramory 项目笔记
+   `SableStopNow几何后端迁移` + 当前 git 提交。不要只凭聊天记忆继续。
+2. **每个阶段/关键修复结束**：在提交/推送前更新本文件 §7 的进度与“下一步”，
+   更新项目记忆笔记的目标/进度/决定/阻碍/下一步；提交后再把最新提交号写进
+   记忆笔记（或写“最新提交见 git log”以免过期）。
+3. **上下文压缩前**：检查项目记忆笔记是否涵盖当前目标、已确认 A、S1 起点、
+   未解决许可冲突、55 项测试的状态和文档路径；如有遗漏先更新再压缩。
+4. **上下文压缩后第一件事**：读 Engramory 项目笔记 + 本文顶部“迁移要点/发布视角/
+   开工前确认清单”+ §7；确认工作树状态与最新提交，然后从“下次开工第一步”继续。
+5. **不要把当前状态写成永远有效**：版本号、测试数、commit 会在未来变化；以仓库
+   文档与测试输出为准，记忆只做指针与定论。
+6. **不要跨项目写项目细节到全局记忆**：当前项目没有独立的 `.engramory-memory/`
+   库（只能用户创建），所以本项目笔记暂存全局库；若用户以后创建项目库，应把
+   本项目状态迁到项目库并只保留通用反馈在全局库。
+
+---
+
+## 11. 参考资料
 
 - smlibpy 0.6.2（PyPI）：<https://pypi.org/project/smlibpy/0.6.2/>
 - smlibpy 文档：内核 <https://smlibpy.classcad.ch/docs/kernel/>、部件

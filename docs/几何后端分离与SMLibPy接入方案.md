@@ -1,0 +1,1150 @@
+# 立体几何后端分离与 SMLibPy 接入方案
+
+> 状态：**接口与可行性已调研；本轮只新增文档和测试程序，未改任何生产代码。**
+> 日期：2026-12-30
+> 关联需求：`NextStage/original_requirements.txt` 后端第 1 条（CSG/Manifold 后端分离）。
+> 本轮结论：**可以引入 `smlibpy 0.6.2`，但不能把它当 Java 库直接塞进进程；必须经过
+> “操作级中间层 + 独立 Python sidecar + 局部标准坐标系”。** 现有的草图、特征树、
+> 装配/零件、UI 都不需要重写，需要拔掉的不是“全部几何代码”，而是
+> **基础体生成 + 布尔 + 圆角 + 拓扑/网格/精确测量** 这一整块内核。
+>
+> 配套测试：`tools/smlibpy-backend/`（55 项全部通过，详见 §9）。
+
+---
+
+## 0. 先回答三个问题
+
+### 0.1 能不能引入 smlibpy？
+
+**能。** 在本机（Windows x64 / Python 3.14.7）安装 `smlibpy 0.6.2` 后，已用测试覆盖
+当前功能的全部成形方式、布尔、圆角、镜像/阵列/克隆、拓扑、逐面网格、精确测量、
+NURBS 数据与 sidecar 协议。许可为 **MIT（smlibpy 包装）+ Apache-2.0（SMLib 内核）**
+（字体另带 OFL-1.1，仅文字轮廓用）；与我们当前 MIT 项目的分发方向兼容，旧
+`docs/nurbs-unification-design.md` 里“不能引第三方 NURBS 内核”的结论对 OCCT / SISL
+成立，但对 Apache-2.0 的 SMLib 不成立，应按本文更新。
+
+但有两个非技术性前提必须承认：
+
+1. **它只有 Python 绑定，没有 Java 绑定。** 需要启动 Python 子进程（sidecar），
+   或者以后另做 SMLib 的 JNI 包装。直接把 `smlibpy` 放进 Minecraft JVM 不可行。
+2. **运行体积与外部依赖。** 本机安装后 `smlibpy + numpy` 的 site-packages 约 88 MB
+   （不含 Python 解释器），冷导入约 1.1–1.2 秒。正式发布需要决定“要求用户装 Python”
+   还是“按平台打包 sidecar”（或走 JNI）。这一项不影响开发/测试阶段，但影响发布。
+
+### 0.2 应该分离到什么程度？
+
+**建议把整套“草图轮廓 → 实体”的实体内核都交给后端**，不只是把布尔和 Manifold 换掉：
+
+- 拉伸/旋转的**基础实体**必须由后端从 2D 轮廓直接生成精确 B-rep；否则如果继续由
+  现有 Java 代码生成三角网格，再送给 smlibpy，后端拿到的只是多面体，NURBS 精确性在
+  入口就丢了。
+- 因此后端的接口应覆盖：**拉伸、旋转、布尔（差/并/交）、圆角、变换（镜像/平移/
+  旋转/等比缩放）、网格化、精确拓扑、精确测量**。
+- 前端保留：**草图求解、轮廓提取、特征顺序/依赖/选择语义、零件与装配、渲染提交、
+  贴图映射、碰撞代理、物理、动画、网络与存档**。
+
+### 0.3 现有操作逻辑是否要重写？
+
+**不要。** 现有 `Solid.placeAll` 里最宝贵的部分是“哪些切割作用于哪些材料、圆角作用
+在谁的棱、镜像/阵列/克隆复制哪些特征、序号语义”等**应用级规则**。这些规则应留在
+Java，后端只提供几何原语。`Solid.placeAll` 具体实现要拆，但拆分目标是把“算几何”
+换成内核调用，不是让 Python 重新实现特征树。
+
+---
+
+## 1. 本轮范围与依据
+
+本轮只做：
+
+1. 盘点当前几何实现、所有调用方、预览/服务端等间接路径；
+2. 定义后端接口（两层：应用层门面 + 内核操作接口）；
+3. 给出分离点、目标包结构、分阶段迁移与验收方案；
+4. 用 `tools/smlibpy-backend/` 的 55 项测试确认 smlibpy 0.6.2 能覆盖当前功能；
+5. 评价 smlibpy 的运行时、许可、坐标精度、拓扑、UV、性能等约束。
+
+本轮不做：
+
+- 不修改任何 `src/main/java` 生产代码；
+- 不改 `verify-all.ps1` 的默认门禁（Python 测试不强制加入 Gradle/CI，等后端落地后再
+  决定是否加可选块）；
+- 不实现生产级 sidecar 协议/打包，不在存档格式里写后端数据。
+
+依据：用户 2026-12-30 的指示“先确认接口、分离点和方案，并确认可以引入 smlibpy，
+先不动代码，不过可以写测试程序”。旧需求原文“只分离、不改逻辑”仍然约束第一阶段；
+替换 smlibpy 是第二阶段及之后的事，不得把两件事混在一个提交里。
+
+---
+
+## 2. 现状审计
+
+### 2.1 数据流与几何入口
+
+```text
+Sketch（2D 约束/图元/平面）
+   │  SketchProfiles.findLoops/nest（采样成多边形环、含孔/多区域）
+   ▼
+Solid 特征记录（Extrusion / Revolution / Cut / RevolutionCut / Fillet /
+               Mirror / Pattern / Clone / Plane / TriggerPoint / Text）
+   │
+   ├── Solid.placeAll（客户端渲染、服务端配合验证、蓝图）
+   │     ├─ Extrude/SolidMesh.build、Revolve.mesh            （基础体网格/盒子）
+   │     ├─ Csg / CsgMesh                                   （csg.js BSP）
+   │     ├─ ManifoldBridge（JNA 原生 Manifold）              （差集/整圈旋转体/2D）
+   │     ├─ PlanarMerge（Manifold 2D 合并 + UV 保留）
+   │     ├─ FilletCutter / FilletGeom（扫掠圆角、阶梯盒）
+   │     ├─ Solid.ensureOutward/mergePlanarFaces/...        （大量修补）
+   │     └─ MeshRepair.fillSmallHoles
+   │     → Placed { boxes, edges, mesh, planeNormal }
+   │
+   ├── Solid.evaluateSelected（克隆工具预览）
+   │
+   ├── Solid.mesh / Solid.orientedBoxes / Solid.volume
+   │     └─ 服务器碰撞（SolidCollisionService / VoxelCollisionService）
+   │
+   └── 直接调用点：ModelUi（旋转、圆角预览）、CloneTool、Revolve.mesh 等
+        └─ 绕过 placeAll 的“几何生成”调用
+
+消费方（都不能因为换后端而破）
+├─ 渲染：SolidClientState → SketchRenderer → SolidUv / SolidRenderMeshCache
+├─ 拓扑/拾取：Features（网格重建 Graph）→ GeomPick / MateGeometryMath / FeatureHover /
+│             AssemblyMateRenderer / TriggerClient
+├─ 动画：ModelGroups、AnimClient（按网格连通分量、按三角形命中的动画组）
+├─ 放置：PartPlacement（用 Placed.boxes 求包围盒/碰撞）
+├─ 服务端配合校验：AssemblyMateService（Solid.placeAll → Features.ofNow）
+├─ 蓝图：ModelBlueprintCodec（Solid.placeAll）
+└─ 零件实例：SolidClientState 按零件定义/body 缓存 + 实例变换
+```
+
+关键事实：当前 `Solid.Placed` 是**渲染/碰撞/拾取的兼容 DTO**，并不是几何真相；很多
+消费者会从 `mesh` 再反推拓扑（`Features`），这是没有 B-rep 拓扑时的权宜之计。换用
+smlibpy 后，**拓扑应由 B-rep 直接给出**，而不是继续从三角网格猜。
+
+### 2.2 已实现、必须保持的功能矩阵
+
+| 分类 | 当前实现位置 | 关键行为/参数 | 对后端的要求 |
+|---|---|---|---|
+| 草图图元 | `Sketch.EntityKind` | LINE / CIRCLE / ARC / BEZIER（POINT 不参与轮廓）；construction/reference 不进轮廓；支持辅助线 | 接收精确 2D 线/圆弧/圆/三次贝塞尔；可以三角化但必须保留精确曲线 |
+| 轮廓 | `SketchProfiles.findLoops`, `nest` | 端点焊接 1e-4；圆单独成环；外环/孔；多分离区域；开链丢弃；采样 RENDER=48/32、COLLISION=8 | 需要外环+孔+多区域；不能再用多边形近似代替精确轮廓（否则圆弧→圆柱/圆环面丢失） |
+| 拉伸 | `Extrude`, `SolidMesh.build` | ONE_SIDED / SYMMETRIC / TWO_SIDED；深度范围；任意草图平面 | 用局部平面映射出三种深度模式；生成精确柱面/拉伸面 |
+| 旋转 | `Revolve`, `Revolve.mesh` | 平面内任意轴（axisU/V+dirU/V）、角度 0.1–360、方向正负、整圈/部分、圆→圆环面 | 任意面内轴、正负角、整圈/部分；轴穿过轮廓要报错 |
+| 切割 | `Shape.Cut`, `Shape.RevolutionCut` | 拉伸/旋转切割；按 `index` 只切它上方的材料；同一 body 的切割收集 | 布尔差集；多工具；整圈切割直接支持（旧后端需要拆半圈） |
+| 圆角 | `Shape.Fillet`, `EdgeRef` | 等半径；直线/曲线棱（曲线存折线+两面法线）；多个棱一起；凸/凹；圆弧棱 | 能够用几何选择器匹配 B-rep 棱；多棱联合圆角；凹棱/圆弧棱/小半径 |
+| 镜像 | `Shape.Mirror` | 平面点+法线；源特征；跟随基准面；反射后的切割/圆角 | 镜像变换；反射后保持实体有效/NURBS 精确 |
+| 阵列 | `Shape.Pattern` | 1–3 个方向 × 次数 × 间距；产物不单列树行 | 平移变换；多个副本（可用多个 handle/一次批量） |
+| 克隆 | `Shape.Clone` | 平移+绕公共中心三轴旋转+等比缩放；只取选中特征；`evaluateSelected` | 刚体变换+等比缩放；可对选中特征单独求值 |
+| 基准面/触发点/文字 | `Shape.Plane/TriggerPoint/Text` | 不产生实体；引用源实体/面；按面高亮/触发 | 无需内核实体；但其面/点引用来自拓扑输出 |
+| 拓扑 | `Features`（从网格重建） | 平面/曲面、面法线/区域、边界环、棱、顶点；供拾取和配合 | B-rep 直接给出精确面/棱/顶点/环/邻接；可构建现有 `Features.Graph` |
+| 渲染网格 | `SolidMesh.build`, `Revolve.mesh`, `SolidUv` | 顶点位置/法线/UV（方块单位）；侧面沿轮廓弧长、旋转沿角度弧长；逐面高亮/贴图 | 分级 LOD 三角网格；逐角法线；面分组；**UV 由前端算** |
+| 物理 | `Solid.orientedBoxes`, `Solid.volume`, `SolidCollision` | OBB/体素；质量用解析体积；碰撞代理与视觉分开 | 精确体积、bbox、组件数；网格供前端生成碰撞代理 |
+| 配合/拾取 | `MateGeometryMath`, `GeomPick` | 面/圆柱轴/线/圆/点；优先级 面>线>点，Alt 反转 | 精确面类型（plane/cylinder/…）、面法线/轴向/半径/棱中心/凸凹/邻面 |
+| 动画 | `ModelGroups`, `AnimClient` | 按焊接顶点连通分量、按面序号/三角形命中 | 网格位置/索引；允许顶点重复，但要保留面序号语义和连通件 |
+| 缓存/异步 | `SolidClientState` | 按定义/body 的几何签名，后台 worker，last-good | 请求必须可异步、可合并/取消；缓存按内容 |
+
+### 2.3 几何实现与耦合点清单
+
+> 这里是“拔哪几根线”的清单。`Solid.java` 同时存数据与几何，是最大的一处。
+
+| 文件 / 类 | 与旧后端的耦合 | 建议归属 |
+|---|---|---|
+| `sketch/Solid.java` | 顶部 import `Csg`/`CsgMesh`；`placeAllLocked` / `evaluateSelectedLocked` 内混有特征顺序语义、基础体生成、切割/圆角、布尔失败回退、平面合并、镜像/阵列/克隆、补洞；反射调用 `ManifoldBridge` | 数据记录/序列化保留在领域层；“几何部分”拆到 `geometry.eval` 与 `geometry.legacy`；特征顺序/依赖语义放到独立 `FeatureEvaluator` |
+| `sketch/csg/Csg.java`（csg.js 移植） | `Solid` 内的所有布尔、交集、并集、朝向修补 | 整体移到 `geometry.legacy`；新后端不依赖它 |
+| `sketch/csg/CsgMesh.java` | 网格↔CSG 多边形、UV 保留、`sharpEdges`、`bounds` | 同上；`CloneTool` 目前也直接用它算 bounds，要改走门面 |
+| `client/manifold/ManifoldBridge.java` | JNA + 打包的 `manifold.dll`；`difference/revolve/unionAndTriangulate/triangulateContours/unionContours/planar merge` | 整体移到 `geometry.legacy`；SMLib 后端不需要它，后续阶段删除 |
+| `client/manifold/PlanarMerge.java` | 依赖 `Csg` + `ManifoldBridge`，共面三角形合并/UV 回填 | 移到 legacy；SMLib 不需要（B-rep 合并面由内核完成） |
+| `sketch/Extrude.java`、`sketch/SolidMesh.java` | 基础体网格生成；`boxesOf`/`prismEdges`/`prismSideFaces`/`chordBoxes` 同时供预览、碰撞和渲染 | 基础体生成 → 内核/legacy；**碰撞代理与预览线框**留在前端适配器（消费后端网格/轮廓） |
+| `sketch/Revolve.java` | 旋转网格生成；内部优选 `ManifoldBridge.revolve`；供渲染、碰撞、预览 | 基础体生成 → 内核/legacy；轴参数解析/碰撞代理保留前端 |
+| `sketch/FilletCutter.java`、`FilletGeom.java` | 扫掠圆角、边缘信息、圆角阶梯盒；`ModelUi` 直接调用做预览 | legacy 后端/预览 old path；新后端用 `fillet` 一次性生成结果并用其结果做预览 |
+| `sketch/SketchProfiles.java` | 轮廓提取（前端保留）；但 `triangulate` 的兜底调用 `ManifoldBridge.triangulateContours` | 轮廓提取保留并升级为精确曲线输出；2D 三角化/面生成改走后端 `tessellate` 或由 legacy 提供 |
+| `sketch/Features.java` | 从网格重建面/边；`unionContours` 反射调用 `ManifoldBridge` | 消费后端拓扑；临时保留 legacy 网格重建作为回退；不再直接依赖 Manifold |
+| `sketch/SolidCollision.java` | 从网格体素化/OBB；纯前端物理代理 | 留在前端；输入改为后端的精确/分级网格与精确体积 |
+| `sketch/SolidUv.java`、`SketchRenderer.java`、`SolidRenderMeshCache.java` | 消费网格 UV/法线/面分组 | 留在前端；接入后端网格后保持贴图行为（需专门验收，见 §4.4） |
+| `client/model/ModelUi.java` | 直接调用 `Revolve.mesh`、`FilletCutter.*`、`SolidMesh.build` 做预览 | 预览改为门面/后端 `bake`（可共用缓存）；UI 交互代码保留 |
+| `client/model/CloneTool.java` | 直接调用 `Solid.evaluateSelected`、`SolidMesh.build`、`Revolve.mesh`、`CsgMesh.bounds` | 改为门面；不再 import legacy CSG |
+| `sketch/SolidClientState.java` | 已有后台 worker + 签名缓存；调用 `Solid.placeAll` | 保留机制，只把求值调用换成门面；请求加入 revision/取消 |
+| `server/SolidCollisionService.java`、`server/VoxelCollisionService.java` | 直接用 `solid.orientedBoxes/mesh/volume`（当前不是 `placeAll` 后的结果） | 改用门面/精确结果；这是需要单独确认的行为差异（见 §2.5） |
+| `server/AssemblyMateService.java`、`ModelBlueprintCodec` | 调用 `Solid.placeAll`、`Features.ofNow` | 保持调用门面；后端失败时按现有错误语义处理 |
+
+### 2.4 特殊的现状：预览与服务端是“隐藏调用方”
+
+如果只改 `Solid.placeAll`，换后端后会出现“最终结果正确、但预览还是旧的”或“客户端
+正确、服务器碰撞还是旧的”。必须一起进清单：
+
+- `ModelUi` 里旋转预览直接 `Revolve.mesh`；圆角预览直接用 `FilletCutter.edgeInfo/
+  sweep/sweepQ2/runoutProfile`；这些必须改走统一的 `preview/bake` 接口，否则圆角/旋转
+  的预览与最终 B-rep 会不一致。
+- `CloneTool` 用 `Solid.evaluateSelected` 取几何、用 `CsgMesh.bounds` 取包围盒。
+- 服务器 `SolidCollisionService` / `VoxelCollisionService` 目前使用**原始基元**的
+  `solid.mesh` / `solid.orientedBoxes` / `solid.volume`，没有走 `Solid.placeAll` 的
+  切割/圆角结果；且 `usesVoxelPath` 对所有有草图实体返回 true。换后端时若顺手改成
+  “已求值 B-rep”，碰撞/质量会发生变化——这是**行为变更**，应与“分离/换内核”分开
+  验收与提交。第一阶段必须保留现状，第二阶段把它作为单独条目明确修复。
+- 服务端没有渲染线程，但同样不能阻塞服务器 tick；sidecar 请求应当异步/可取消。
+
+### 2.5 审计结论
+
+1. 旧后端不是单独两个文件，而是**分散在 `Solid` 的大量方法 + 几个 helper** 里；
+   真正要划出的边界是“几何原语与派生数据”，不是按类名切。
+2. 当前没有任何后端接口抽象；`Features` 的存在本身证明了旧后端缺少精确拓扑输出。
+3. 现有操作逻辑（特征顺序、依赖、镜像/阵列/克隆、圆角选中对象）必须原样保留；
+   建议保留在 Java 的 `FeatureEvaluator` 中，通过内核接口调用几何操作。
+4. 预览、碰撞、服务端配合是三个最容易漏的调用面，方案必须显式覆盖。
+
+---
+
+## 3. 目标架构与边界
+
+### 3.1 两层接口
+
+```text
+┌──────────────────────────────────────────────────────────────────────┐
+│ 前端/应用层（保留）                                                  │
+│  Sketch 求解、轮廓/基准面、特征树顺序/依赖、零件/装配、UI、渲染提交、   │
+│  贴图 UV、碰撞代理、物理、动画、网络、存档                             │
+│                                                                      │
+│  FeatureEvaluator（从 Solid.placeAll 拆出，保持在 Java）              │
+│      把特征列表编排成：创建基础体 → 应用切割 → 应用圆角 → 变换/副本     │
+│      处理 index/引用/选择语义，不直接做几何算法                         │
+└───────────────────────────────┬──────────────────────────────────────┘
+                                │ GeometryKernel（操作级接口，见 §4）
+┌───────────────────────────────▼──────────────────────────────────────┐
+│ 几何后端（可替换）                                                   │
+│  ┌─────────────────────┐   ┌──────────────────────────────────────┐  │
+│  │ LegacyKernel        │   │ SmlibKernel                          │  │
+│  │ 现有 Csg/Manifold/  │   │ Java bridge ↔ Python sidecar         │  │
+│  │ FilletCutter/...    │   │ smlibpy 0.6.2 (SMLib NURBS B-rep)    │  │
+│  └─────────────────────┘   └──────────────────────────────────────┘  │
+│  统一输出：BRep 句柄、精确拓扑、分级三角网格、精确测量、错误码         │
+└──────────────────────────────────────────────────────────────────────┘
+```
+
+同时保留一个**应用层门面**（临时到第二阶段）：
+
+```java
+// 仅示意，不是本轮新增文件
+interface ModelGeometryBackend {
+    List<EvaluatedSolid> evaluate(BodyPlan plan, EvaluateOptions options);
+}
+```
+
+- **阶段一**：`LegacyModelGeometryBackend` 直接包住现有 `Solid.placeAll`，以“零行为变
+  化”完成拔线；UI/服务端只依赖门面。
+- **阶段二**：把门面内部的“编排”抽成 `FeatureEvaluator`，让它只调用
+  `GeometryKernel`；`LegacyKernel` 与 `SmlibKernel` 实现同一内核接口。此后 UI 不再
+  直接碰任何几何实现。
+- 这样既满足“先分离、不改逻辑”，又不会让 Python 重复实现特征树语义。
+
+### 3.2 为什么不能只替换布尔/Manifold
+
+当前基础实体是 Java 生成的三角网格（拉伸/旋转），如果把它送入 smlibpy：
+
+- 输入是多面体，smlibpy 只能得到一个逼近的 faceted B-rep；
+- 圆弧/圆/贝塞尔 → 圆弧面、圆柱、圆环面的精确性在入口就丢失；
+- 后续圆角、布尔也都在近似体上做，NURBS 的意义消失；
+- 且现有网格可能不封闭/有 UV 顶点重复，转换会引入更多健壮性问题。
+
+因此：**基础体生成、圆角、布尔必须在同一个精确 B-rep 后端内完成**。前端的
+`Sketch → Profile2D` 可以继续做，但必须输出精确曲线，而不是只输出采样点。
+
+### 3.3 前端保留职责（明确不搬）
+
+- 草图求解/约束/变量、2D 轮廓环提取与嵌套；但需新增“精确曲线版轮廓”输出
+  （当前 `SketchProfiles.Profile` 只有采样点 `points`，这是 §7 的前置工作）。
+- 特征记录/持久化、特征顺序与依赖校验、树 UI、收藏夹。
+- 选择/拾取的交互逻辑（面>线>点、Alt 反转优先级）；但几何数据由后端拓扑提供。
+- 渲染批处理、VBO/UV 缓存、纹理、材质、CTM 边框；后端的网格是输入。
+- 碰撞代理（OBB/体素/凸分解）、物理挂载、质量分配（用后端精确体积）。
+- 装配配合求解、零件/实例变换、动画、网络、蓝图。
+
+### 3.4 后端必须拥有（明确搬走）
+
+- 从 2D 精确轮廓生成实体：拉伸、旋转（含孔/多区域）。
+- 布尔：差、并、交；多工具；多实体结果；空结果检测。
+- 圆角：至少等半径、直棱/圆弧棱/凹棱、多棱联合角部处理。
+- 变换：镜像/平移/旋转/等比缩放（克隆、阵列、镜像）。
+- B-rep 派生数据：精确拓扑（面/边/顶点/环/邻接/表面类型与参数）、分级三角网格、
+  精确体积/面积/惯性、射线求交（可选但推荐）。
+- 不负责：UV 贴图坐标、碰撞盒/体素、流体/物理求解、草图约束。
+
+---
+
+## 4. 后端接口（v1）
+
+> 下面是**语义契约**，不是本轮要写的 Java 文件。实现时 Java 侧用 record/接口，
+> Python sidecar 用 JSON/二进制协议对应同一组字段；字段名以 `snake_case` 在协议层
+> 可映射成 `camelCase`。
+
+### 4.1 两层接口总览
+
+#### A. 应用层门面（Java 内部接口）
+
+```java
+public interface ModelGeometryBackend {
+    BackendInfo info();
+    List<EvaluatedSolid> evaluate(BodyPlan plan, EvaluateOptions options);
+}
+```
+
+- `BodyPlan`：当前特征列表（含已解析的草图平面/图元、Solid 记录、依赖关系），由
+  应用层/FeatureEvaluator 提供。
+- `EvaluatedSolid`：至少兼容现有 `Solid.Placed` 的 `boxes/edges/mesh/planeNormal`，
+  另带 `List<TopologyInfo> / exactVolume / solidCount / status`；渲染、拾取、碰撞、
+  动画都从这里取。
+- 该门面只用于 Java 内部调用；不要求 Python 理解整个特征树。若采用 Python 实现
+  门面，则阶段二会退化成“在 Python 重写特征语义”，不推荐。
+
+#### B. 内核操作接口（`smlibpy` 实际实现的边界）
+
+```java
+public interface GeometryKernel extends AutoCloseable {
+    BackendInfo info();
+    BodyHandle extrude(Profile2D profile, Frame3 frame, ExtrudeSpec spec);
+    BodyHandle revolve(Profile2D profile, Frame3 frame, RevolveSpec spec);
+    BodyHandle booleanOp(BooleanOp op, BodyHandle target, List<BodyHandle> tools);
+    BodyHandle fillet(BodyHandle target, List<EdgeSelector> edges, double radius);
+    BodyHandle transform(BodyHandle source, TransformSpec transform);
+    BakeResult bake(BodyHandle body, BakeSpec spec);   // 一次给出拓扑+网格+测量
+    MeasureInfo measure(BodyHandle body);
+    void release(BodyHandle body);
+}
+```
+
+约定：
+
+- **所有操作返回新句柄，不修改输入句柄**（值语义）；这让预览、缓存、重试、撤销
+  都简单。输入句柄保持有效，直到 `release` 或进程结束。
+- 句柄是**会话内**不透明 token，不是持久 ID；重启/崩溃后全部失效。持久化只存
+  `Solid` 特征参数；重开存档时重新构建。
+- 每个请求带 `requestId` / 可选 `cacheKey` / 前端 `revision`；后端可按内容哈希复用
+  结果，也可直接返回缓存句柄。过期结果由前端按 revision 丢弃。
+- 所有坐标在接口上是**模型坐标系（方块）**；后端适配器负责内部标准化（§4.7）。
+- `bake` 是主输出路径，**不要**把 `tessellate`、`topology`、`measure` 分成每帧的
+  多次往返；一次 `bake` 同时返回需要的输出。
+- 失败必须返回结构化错误（§4.5），不得返回“看起来成功但无效”的 B-rep。
+
+### 4.2 请求数据
+
+#### `Frame3` / 坐标系
+
+```text
+Frame3 { origin: Vec3, u: Vec3, v: Vec3, n: Vec3 }   // 右手系，n = u × v；单位向量
+```
+
+- 单位：1 = 1 个 Minecraft 方块；不做毫米换算。
+- 现有 `SketchPlane(origin, axisU, axisV)` 可直接映射；n 取 u×v。
+- 草图 `(u,v)` 平面坐标 → 模型坐标：`origin + u*U + v*V`。
+
+#### `Profile2D`（必须精确，不是采样点）
+
+```text
+Profile2D { regions: [Region2D] }
+Region2D  { outer: [Curve2D], holes: [[Curve2D]] }
+Curve2D = Line2      { a: Vec2, b: Vec2 }
+        | Arc2       { center: Vec2, radius: double, startAngleRad: double,
+                       sweepAngleRad: double }      // 带符号，可整圈
+        | Circle2    { center: Vec2, radius: double }
+        | Bezier2    { p0,c1,c2,p3: Vec2 }          // 当前 Sketch.BEZIER
+        | NurbCurve2 { degree, knots, poles, weights? }  // 为将来自由曲线预留
+```
+
+- 现有 `Sketch` 图元是可精确映射的：LINE→Line2，CIRCLE→Circle2，ARC（圆心+起点+
+  终点+扫向）→Arc2，BEZIER→Bezier2。**不要**先采样成多边形再发。
+- 环方向必须统一（外环/孔），嵌套关系由前端决定（`SketchProfiles.nest` 的精确
+  曲线版）；后端不能在不知道内/外环时把孔当外环。
+- 当前 `SketchProfiles.findLoops` 只返回 `Profile.points`（已采样），所以需要增加
+  “精确环提取”：保留原来的端点焊接/开链丢弃逻辑，但每段输出 `Curve2D` 而不是把
+  弧/贝塞尔展开为折线。这是后端替换前必须完成的前端改造（列在 §7 Phase 2）。
+- 退化/自交/开链：前端先过滤或报错；后端返回 `INVALID_PROFILE` 或 `BOUNDARY_OPEN`。
+- 贝塞尔为三次多项式；未来有有理/自由曲线时用 `NurbCurve2`（smlibpy 的
+  `Bezier(weights=...)` / NURBS 数据）。
+
+#### 拉伸/旋转参数
+
+```text
+ExtrudeSpec { depthMin: double, depthMax: double }   // 沿 frame.n；已归一化 dMin<dMax
+RevolveSpec { axisPoint2D: Vec2, axisDir2D: Vec2, angleRad: double } // 带符号；整圈 ±2π
+```
+
+- 现有 `Extrude.Params.depthRange()` 直接映射到 `ExtrudeSpec`。**接口不做**“单面/
+  对称/双向”枚举；前端把模式归一化成 `depthMin/depthMax`，后端只需要“从偏移平面
+  拉一段”。已实测：把草图平面沿 n 平移 `depthMin`，再拉伸 `depthMax-depthMin`，
+  可以得到非对称双向（如 -1..3）。
+- 现有 `Revolve.Params` 的轴（axisU/V + dirU/V）映射为平面内轴；方向位决定
+  `angleRad` 的符号（前端归一化）。整圈时允许直接传 `±2π`；smlibpy 内核能直接处理
+  整圈，不需要旧后端的“拆两个半圈”。
+- 当前不支持 taper/draft；字段先不预留，未来扩展时加可选 `taperDeg`，不要假造。
+
+#### 棱选择 `EdgeSelector`
+
+现有 `Solid.Shape.EdgeRef` 是持久化过的几何锚点：源实体 id + 两端点 + 两面法线 +
+（曲线）折线。新接口不应依赖会话拓扑 ID：
+
+```text
+EdgeSelector {
+  a: Vec3, b: Vec3,                  // 端点（模型坐标）
+  polyline: [Vec3],                  // 曲线棱的采样折线；直线为空
+  faceNormal1: Vec3, faceNormal2: Vec3, // 相邻面法线，可为零向量
+  role: ONE_EDGE | TANGENT_CHAIN     // 曲线折线可映射为一条边/相切链
+}
+```
+
+- 后端在当前 B-rep 中解析：按端点/中间采样点/法线匹配一条 B-rep 边或一条相切
+  链；如果找不到、找到多条无法消歧，返回 `EDGE_NOT_FOUND` / `EDGE_AMBIGUOUS`。
+- 不允许“随便找最近一条边”的静默回退；旧系统圆角失败会标红/不生效，新后端也要
+  保持显式失败。
+- 交互中刚拾取到的棱也可以用拓扑 `EdgeInfo.id` 传（同一 build 内有效）；保存到
+  特征里时仍写现有 `EdgeRef` 几何锚点，保持存档兼容。
+
+#### 变换 `TransformSpec`
+
+```text
+TransformSpec = Mirror   { planePoint: Vec3, planeNormal: Vec3 }
+              | Translate{ offset: Vec3 }
+              | Rotate   { axisPoint: Vec3, axisDir: Vec3, angleRad: double }
+              | Scale    { center: Vec3, factor: double }  // 等比；与 Clone 一致
+```
+
+- 镜像后体积/法线/绕序必须有效（smlibpy 已测）。
+- 阵列/克隆的多个副本由 FeatureEvaluator 对源句柄逐个 `transform` 或请求批量；
+  接口可以提供批量优化，但语义等价于逐个新句柄。
+- 不接受剪切/非等比缩放（当前系统没有）。
+
+### 4.3 输出数据
+
+#### `BakeSpec`
+
+```text
+BakeSpec {
+  tessellation?: {
+    chordTolerance: double,        // 绝对值，单位方块；不要传“包围盒比例”
+    angleDeg: double,
+    maxEdge?: double,
+    includeNormals: bool,
+    includeFaceIds: bool
+  },
+  topology?: bool,
+  measures?: bool,
+  wireframe?: { chordTolerance: double, angleDeg: double }
+}
+```
+
+- 推荐预设：
+  - `RENDER`：`chordTolerance=0.002`、`angleDeg=15`（本机 20×16 圆角板+6 孔约
+    1548 三角面）；
+  - `PREVIEW`：`chordTolerance=0.01`、`angleDeg=20`（更快，交互拖动时可降级）；
+  - `PICK`：直接复用 `RENDER` 的 `faceIds` 与拓扑；不要单独生成一套几何；
+  - `COLLISION` 代理不需要内核专用网格，前端用 `bake` 的网格/精确体积生成。
+- **不要使用 smlibpy 的默认相对容差**：它在 0.6.2 是包围盒对角线 × 0.1%；20 格
+  模型的默认容差就有 0.02 格，比当前存档里 0.05/0.07 的圆角还大。
+- `includeNormals` 返回逐三角形 3 个角法线；平面/曲面都使用解析法线（smlibpy
+  `tessellate`/`face_meshes` 已有）。
+- 网格以“逐面一组三角形”的形式输出，面 id 对应 `Topology.faces[].id`；这样悬停、
+  高亮、配合、CTM 都可直接定位面，不需要从网格重新分组。
+- **不返回 UV**（见 §4.4）。
+
+#### `TopologyInfo`
+
+现有消费者需要的数据（从 `Features.Graph`、`GeomPick`、`MateGeometryMath`、
+`TriggerClient` 的实际字段反推）：
+
+```text
+TopologyInfo {
+  faces: [FaceInfo], edges: [EdgeInfo], vertices: [VertexInfo],
+  faceAdjacency? / edgeAdjacency?  // 可选；edge.adjacentFaceIds 足够
+}
+FaceInfo {
+  id: int, kind: PLANE|CYLINDER|CONE|SPHERE|TORUS|EXTRUSION|REVOLUTION|BSPLINE|OTHER,
+  area: double, interiorPoint: Vec3,   // 保证在面上；不能返回可能在面外的曲面质心
+  planar: bool,
+  plane?: { point, normal },           // 平面
+  axis?: { origin, direction },        // 圆柱/圆锥/球/圆环/回转面
+  radius?: double, majorRadius?: double, coneAngleDeg?: double,
+  outerLoop: [edgeId], innerLoops: [[edgeId]]
+}
+EdgeInfo {
+  id: int, kind: LINE|CIRCLE|ELLIPSE|BSPLINE|OTHER,
+  start: Vec3, end: Vec3, length: double,
+  closed: bool,
+  arc?: { center: Vec3, radius: double, axis?: Vec3, startAngle, sweep }, // 圆/弧
+  convexity: CONVEX|CONCAVE|SMOOTH,
+  adjacentFaces: [faceId],
+  polyline: [Vec3]                      // 线框/高亮采样
+}
+VertexInfo { id: int, position: Vec3 }
+```
+
+- **面/棱 `id` 只在一次 bake 结果内有效**；不是持久拓扑命名。需要跨重建稳定的引用
+  仍用现有 `EdgeRef` 几何锚点和面的几何回退。
+- `face.id` 可以按后端返回顺序编号；前端 `Features.Face.id` 可用它。旧存档里
+  `TriggerPoint.sourceFace` / `Text.sourceFace` 依赖面序号：`TriggerClient` 已有
+  “按包含该点的面回退”的机制；`Text` 的 `sourceFace` 仅作提示。切换后要回归这两项，
+  不应假设面序与旧网格重建一致。
+- 曲面面的 `interiorPoint` 必须用 `Face.interior_point()`，不能用 `Face.center()`
+  （后者可能落在面外）；圆弧中心必须用 `Edge.arc_center`，不能用 `Edge.center()`
+  （后者是曲线上的点）。这两条已用测试钉住。
+- **边→相邻面** smlibpy 0.6.2 没有公开 API；bridge 必须遍历 `Face.outer_wire()/
+  inner_wires()` 建立邻接，合并 seam 边的重复出现，输出 `adjacentFaces`。
+- 面的几何类型和参数用于配合：圆柱面必须给轴向+半径+轴段（直接替代旧
+  `fitCylinder`）；圆棱必须给中心+半径+法线，满足 `MateGeom` 的
+  `CYLINDER_AXIS/LINE/CIRCLE/POINT/PLANE`。旧 R9-1 的拾取优先级逻辑（面/圆柱 >
+  线 > 点，Alt 反转）在新数据上应保留。
+- 历史查询（smlibpy 的 `new/derived_from/joining`）可用于特征高亮或调试；不要把它
+  当持久化 ID 或存档格式。
+
+#### `TessellatedMesh`
+
+```text
+TessellatedMesh {
+  positions: float/double[3*nv], indices: int[3*nt],
+  normals: float[3*3*nt]?,      // 每三角形 3 个角法线
+  triangleFaceIds: int[nt],
+  // 可选：perFaceMeshRanges，便于直接构造 Features 面/动画分量
+}
+```
+
+- 索引三角形，逆时针朝外（与现有 `SolidMesh` 一致）；`SolidMesh.Mesh` 可保留为
+  前端类型，由 adapter 填充。
+- 渲染器当前支持“四边形或三角形”；新网格只输出三角形即可（`SolidUv` 对
+  三角形走退化第四点的路径）。`ModelGroups`/`AnimClient` 也按三角形处理。
+- 逐角法线比逐顶点法线更贴合 CAD 硬边；平面面内法线一致，曲面面内平滑。
+- 面分组、连通分量：后端返回 `topology` 的 face ids；`ModelGroups` 仍按焊接顶点
+  计算连通分量即可（注意 `face_meshes` 会产生重复顶点，其焊接容差 1e-4 与现有
+  `Features`/`ModelGroups` 一致；测试已确认三角形面结构可承载）。
+- 如果后端返回多实体，`triangleFaceIds` 仍然唯一对应面；`solids count` 给出组件数。
+
+#### `MeasureInfo`
+
+```text
+MeasureInfo {
+  volume: double, area: double, bbox: {min,max},
+  center?: Vec3, massProperties?: {mass, center, inertia[3][3]},
+  solidCount: int
+}
+```
+
+- 物理质量必须用精确 `volume`（smlibpy 精确积分）。三角网格体积在不同容差下会偏
+  0.03%–0.1%，**不能**替代；当前测试 `test_70` 同时断言二者。
+- 单位密度按现有物理约定（`DENSITY`）由前端乘。
+- 多实体时 `volume` 是总和，`solidCount` 用于日志/物理提示。
+
+### 4.4 输出到现有 Java 结构的映射（不破坏消费者）
+
+| 现有结构 | 新后端来源 | 说明 |
+|---|---|---|
+| `Solid.Placed.boxes` | 前端从 `mesh`/拓扑生成碰撞代理（AABB/OBB），或 legacy 路径直接生成 | 物理必须继续吃盒子/体素；前端 `SolidCollision` 已有算法。不是内核职责 |
+| `Solid.Placed.edges` | `TopologyInfo.edges[].polyline` 或前端按精确曲线采样 | 渲染线框；采样密度沿用现有 48 段/弧长精度，以免线框闪烁 |
+| `Solid.Placed.mesh` | `TessellatedMesh` → `SolidMesh.Mesh` | 顶点 + 法线 + UV；三角形即可；`SolidUv` 继续用 |
+| `Solid.Placed.planeNormal` | 来自生成特征（拉伸/旋转面的草图法线） | 贴图面类别判定用；保留现有语义 |
+| `Features.Graph` | `TopologyInfo` + `triangleFaceIds` | 新路径直接构造；旧 `Features` 网格重建保留为 legacy 回退 |
+| `Features.Face.triangles` | 按面分组的三角形（逐面网格/索引） | 高亮、触发、配合拾取直接用 |
+| `Features.Face.segments` | 平面面外/内环的直线边段 | 参考线/高亮边框；曲面不产参考线（现有语义） |
+| `Features.Face.origin/normal` | `interiorPoint`/`normal` | 曲面的 origin 可能不在面上，现有实现也如此；新路径可给真实 interiorPoint |
+| `MateGeom` 的 `CYLINDER_AXIS/CIRCLE/LINE/POINT/PLANE` | 直接由 `TopologyInfo` 面/棱参数构造 | 不再需要从网格 fitCylinder；可保留旧适配器路径作为测试对照 |
+| `Solid.volume` / 物理质量 | `MeasureInfo.volume` | 精确积分 |
+| `Solid.orientedBoxes` | 前端由网格/精确体积生成 | 现有凸分解/切盒算法继续使用；服务器需单独确认是否使用已求值几何（§2.4） |
+| `ModelBlueprintCodec`（仅导出 `/smp` 等） | 不必须；若做后端缓存可由 `bake` 直接给网格 | 存档不存 B-rep，仍然存特征参数 |
+
+#### 贴图 UV 的具体方案
+
+这是换后端最容易出现“功能正常但贴图错了”的地方，必须单独立项：
+
+- 现有 `SolidMesh.build` 的 UV 语义：侧面沿轮廓弧长/高度，旋转沿轮廓弧长/角度×参考
+  半径；`SolidUv` 再按 `meshUv` 或 triplanar 映射到图集。
+- smlibpy 0.6.2 不提供网格 UV；`Face.uv_at()` 对 18 个面各求一次约 200 ms，不能
+  用于逐顶点（见 §6.4）。
+- 建议：**UV 计算留在 Java 前端**，由 `TopologyInfo` 提供足够语义：
+  - 平面：面内正交基 + 原点（现有平面投影公式）；
+  - 圆柱/圆锥：轴 + 半径/半角 → 轮廓弧长/角度；
+  - 圆环：主/次半径；
+  - 拉伸/回转面：记录生成时的草图方向与参数，或在 adapter 里保存“来源特征”的
+    映射参数；
+  - 修剪过的面：按面环裁剪后的顶点仍在同一参数化下取 UV；
+  - 无合适语义的自由曲面退回现有 triplanar，并记入补丁说明。
+- 如果旧版 `Features.Face` 不能携带这些参数，可在 `GeometryOutputAdapter` 中按面的
+  几何类型重建 `UvPolicy`，而不是改渲染 API。
+- 验收必须包含：贴图在顶/底盖面、侧面、圆角圆柱面、旋转体、布尔切割面、镜像/
+  阵列/克隆副本上的可见结果（用户实际存档场景）。
+
+### 4.5 错误模型
+
+```text
+Error { code, op, message, hint?, retryable?, details? }
+```
+
+推荐错误码：
+
+| code | 场景 | 前端处理 |
+|---|---|---|
+| `BAD_REQUEST` | 缺字段、非有限数、非法半径/尺寸 | 编程错误；显示日志/拒绝操作 |
+| `UNSUPPORTED` | 后端不支持某曲线/面/选项 | 能力协商；拒绝或选 legacy |
+| `INVALID_PROFILE` | 轮廓开链/自交/退化/无区域 | 特征标错，提示玩家修草图 |
+| `AXIS_CROSSES_PROFILE` | 旋转轴穿过轮廓 | 特征标错，提示换轴 |
+| `BOOLEAN_FAILED` | 内核布尔失败 | 标错；可回退 legacy（若启用） |
+| `EMPTY_RESULT` | 差集/交集切空 | 与“无几何/特征未求值”区分；按约定处理 |
+| `FILLET_FAILED` | 半径过大/角部不支持 | 标错，含 hint（smlibpy 会说明半径/边） |
+| `EDGE_NOT_FOUND` / `EDGE_AMBIGUOUS` | `EdgeRef` 解析不到/多条 | 圆角失效标红，不静默退化 |
+| `RESULT_NOT_SOLID` / `INVALID_RESULT` | `is_valid()==False` 或 `check()` 报错 | 标错；记录详情；不写回“好几何” |
+| `KERNEL_TIMEOUT` / `KERNEL_CRASH` | sidecar 超时/进程退出 | 重启 sidecar；本请求失败；可整体回退 legacy |
+| `INTERNAL` | 其他异常 | 日志 + trace；保持前端可用 |
+
+- 错误响应不含部分无效结果（除非 `details` 附带诊断）。
+- 当某个特征失败时，现有 `SolidClientState`/`Features` 已有“保留 last-good / 标红”
+  机制；新后端要沿用，不要用零散几何让模型消失。
+- `EMPTY_RESULT` 与 smlibpy 的“空 Part 0 面、`is_valid()==False`”需要适配层
+  明确转换，不能把空 Part 当有效网格交给渲染。
+
+### 4.6 句柄、缓存、版本与并发
+
+- **不透明句柄**（`BodyHandle`）只在当前 sidecar 会话内有意义；`release` 后可复用
+  内存，未知句柄返回 `UNKNOWN_HANDLE`。
+- **按内容寻址缓存**：键 = `(backend id+version, op, args 的规范化哈希, 输入句柄
+  内容哈希)`。前端已有 `SolidClientState` 的 body/定义级签名、`evaluateSelected`
+  缓存；新后端在下层再做一次结果缓存，特别是 `bake`（网格/拓扑）。
+- **revision/取消**：前端每次模型更新带递增 revision；后端可在同一 revision 内复用；
+  新 revision 到来时旧请求结果被丢弃。取消可通过队列丢弃尚未执行/后续管道检查；
+  正在执行的 smlibpy 调用不一定能中断，所以只保证“丢弃结果 + 不阻塞主线程”。
+- **线程**：
+  - 渲染线程/服务器 tick **绝不**同步调用后端；
+  - 每个 JVM 一个 sidecar + 单请求队列（smlibpy/内核代码未必线程安全）；若后续需要
+    客户端/服务器隔离或并行，可多进程池，接口按请求路由；
+  - 请求带优先级（交互预览 > 后台预计算），可合并同内容请求。
+- **启动**：冷启动约 1.2–2.0 s（本机 Python 3.14，随负载波动）；在加载世界/进入模型视图前预热，
+  不放在第一帧同步执行。
+- **崩溃恢复**：sidecar 崩溃/超时后自动重启；内存句柄全失效；未完成请求返回
+  `KERNEL_CRASH/TIMEOUT`；前端用特征模型重新求值（或临时回退 legacy）。这正是
+  sidecar 相对在 JVM 内运行原生库的优势：内核级崩溃不带走游戏进程。
+- **版本**：握手校验协议版本、`smlibpy` 精确版本、Python 版本、后端能力；不匹配
+  拒绝启动。固定测试版本 `0.6.2`；升级需重跑全部兼容测试。
+
+### 4.7 局部标准坐标系（必须）
+
+实测（§6.4）已经证明：在 2.0e7 坐标附近直接做 0.05 格圆角，smlibpy 0.6.2 会报
+`KernelError`（半径过大）；把建模放在原点、最后平移回去则 0.01–0.5 格圆角全部
+成功，体积误差在 1e-7 量级。当前存档里的零件定义局部坐标恰好就在 2.0e7 附近，
+所以中间层**必须**有规范化约定：
+
+- `BodyHandle` 内部保存 `(localBRep, frameOffset)`；`localBRep` 在原点附近；
+- 接口层输入输出仍是模型坐标；adapter 在请求入口减 `frameOffset`，在响应出口加
+  回来；所有选择器/棱坐标也按同一偏移换算；
+- `frameOffset` 每个句柄固定，不随 `bake`/操作变化；前端不需要知道它。可在建第一
+  个基础体时用 `Frame3.origin` 或草图包围盒中心取整得到；同一 body 链共享同一
+  offset 保证引用一致。
+- 任何后续内核操作都不要把 BRep 提前平移回 2e7 再继续做布尔/圆角；只对输出网格/
+  顶点/中心做平移。
+- 测试 `test_81` 验证“原点建模 + 平移回 2e7 仍有效、可网格化、可检查”；sidecar
+  原型 `test_02` 验证带 offset 的请求经过桥后依然能完成 0.05 圆角。
+
+补充：即使未来 smlibpy 内核修复了这个精度限制，保留局部坐标系仍能降低数值误差，
+不应删除。
+
+---
+
+## 5. 分离点与代码迁移方案
+
+### 5.1 目标包结构（建议，不是本轮要创建）
+
+```text
+src/main/java/com/ovo/sablestopnow/
+  geometry/
+    api/       GeometryBackend（门面）、GeometryKernel、请求/响应 record、
+               BackendError、BackendInfo、GeometryCapabilities
+    eval/      FeatureEvaluator（从 Solid.placeAll 抽出的顺序/依赖/选择语义）、
+               Profile2D 精确轮廓适配、GeometryOutputAdapter（→ Solid.Placed/
+               Features.Graph/UV/collision proxies）、GeometryCache
+    legacy/    LegacyGeometryBackend（临时门面实现）
+               LegacyGeometryKernel（CSG + Manifold + FilletCutter + ...）
+               csg/Csg、csg/CsgMesh、client/manifold/*
+    smlib/     SmlibKernelClient（sidecar 协议）、SmlibGeometryKernel、
+               SmlibCodec、进程监督/版本握手
+```
+
+- 第一阶段（仅分离）：`api` + `legacy` + 包住现有逻辑的 `LegacyGeometryBackend`。
+  `eval` 可以暂不存在；重点是**除 legacy 外没有任何生产代码 import Csg/CsgMesh/
+  ManifoldBridge/PlanarMerge/FilletCutter/FilletGeom**。
+- 第二阶段：引入 `eval`（FeatureEvaluator）与 `smlib`；UI/服务端只认门面。
+- 包边界规则可用 `verify-all` 新增一个静态检查块强制（例如禁止 `import
+  com.ovo.sablestopnow.sketch.csg.` 出现在 `geometry.legacy` 之外）；不必一开始拆
+  Gradle 子模块，先靠包与检查脚本；后面需要再拆模块（否则 `client.manifold` 的
+  JNA 资源加载与 Minecraft 依赖分离成本更高）。
+
+### 5.2 逐文件/方法的搬运清单
+
+1. **`Solid.java`**
+   - 保留：`Solid` record、`Shape` sealed 类型、序列化/网络相关、静态工厂、树分组、
+     依赖辅助 keep；`Placed` 作为兼容 DTO 可保留（由 `GeometryOutputAdapter` 产生）。
+   - 抽出到 `FeatureEvaluator`：
+     - `placeAllLocked` 中的特征编排（切割按 index 收集、材料基础体求值顺序、
+       圆角归属、镜像/阵列/克隆的 sources/变换、`useIndex` 语义、最后合并结果）。
+     - `evaluateSelectedLocked` 的选中特征子集语义。
+     - `filletEdgeBySolid/Mirror/Pattern` 的归属处理。
+   - 抽到 legacy kernel 或输出适配器：
+     - `Csg` 多边形累积、`manifoldDifference`、整圈旋转半体拆分、`applyFillets`、
+       `mergePlanarFaces`、`cornerBlend`、`subtractBoxesMesh`、`subtractCutterMeshes`、
+       `cutWithFillets`、`ensureOutward` 等几何修补必须在 legacy kernel 内；
+     - 与几何无关的碰撞盒减法/边界辅助可随碰撞代理迁到前端或 legacy 临时保留。
+   - 保留给前端：外观/UV/planeNormal/实体记录转换、`boxes` 的碰撞代理接口（但实现
+     改为适配器输出或以新后端网格计算）。
+   - 注意：不要移动 `Solid.Shape.EdgeRef` 的序列化格式与字段语义；它仍然是圆角选择
+     的持久化锚点。
+
+2. **旧内核类**
+   - `sketch/csg/Csg.java`、`CsgMesh.java`、`client/manifold/ManifoldBridge.java`、
+     `PlanarMerge.java`：整体移入 `geometry.legacy`（包名可保留子包，便于旧测试
+     引用；或保留 shim 到 legacy）。`ManifoldBridge` 的 native 资源加载、JNA 绑定、
+     异常回退都封装在 legacy 内；其他代码不再直接引用。
+   - `FilletCutter.java`、`FilletGeom.java`：legacy 的圆角/碰撞实现；`ModelUi`
+     的圆角预览调用改为门面请求（结果可复用）；新后端不调用它们。
+   - `Extrude.java`、`Revolve.java`、`SolidMesh.java`：基础体网格/碰撞盒/预览几何
+     生成暂时归 legacy/前端辅助；最终把“生成精确实体”移到内核，前端只保留轮廓到
+     `Profile2D`、碰撞代理、渲染适配。
+   - `SketchProfiles.java`：保留环提取/嵌套；移除反射调用 `ManifoldBridge`，改为
+     调用门面/后端（或由 legacy kernel 提供 2D triangulate 兼容实现）。新增精确曲线
+     环输出（§5.4）。
+   - `Features.java`：保留缓存/异步/旧网格回退，但新增“从后端拓扑直接构造图”的
+     路径；`unionContours`/Manifold 反射必须移除或归 legacy。
+   - `SolidCollision.java`：留在前端，改输入来源；不要把它塞进后端。
+   - `SolidUv.java` / `SketchRenderer.java` / `SolidRenderMeshCache.java`：不改渲染
+     管线，只改网格/面分组/UV 来源适配；验收贴图。
+   - `ModelUi.java` / `CloneTool.java`：直接几何计算全部走门面（预览、bounds、选中
+     特征）；UI 状态机/交互代码不动。
+   - `SolidClientState.java`：保留异步/缓存/按定义分组；调用门面并传 revision；
+     错误/旧后端的 last-good 行为对齐。
+   - `AssemblyMateService.java` / `SolidCollisionService.java` /
+     `VoxelCollisionService.java`：接门面；服务器碰撞的“原始基元 vs 已求值”差异
+     单独列验收，不要在第一批改动里改变它。
+
+3. **测试/moved helpers**
+   - `tools/SketchModelCheck.java` 等直接 import `Csg` 的测试继续测 legacy kernel；
+     为 legacy 包名保留路径或更新 import，但不要删除这些回归测试，直到 legacy 被
+     移除。
+   - 新 `GeometryContractCheck`（将来 Java 版）和本目录 Python 测试分别覆盖两端。
+
+### 5.3 必须由 FeatureEvaluator 保持的现有语义
+
+迁移时逐条对照（源自 `Solid.placeAllLocked` 的审计）：
+
+1. 同一 body 的 `Cut` / `RevolutionCut` 按 body 收集；只有 `target.index <
+   cut.sourceIndex` 的材料才被切（“切割只作用于树中位于它上方的材料”）。
+2. `Fillet` 只作用于 `EdgeRef.solidId` 指向的具体实体（不是整个 body）；镜像/阵列
+   副本上的圆角在变换后的空间应用；圆角源本身被镜像/阵列也有对应转换。
+3. `Mirror` / `Pattern` / `Clone` 复制的是**评估后**的源几何（含源上的切割/圆角），
+   且不重复对其减同一切割导致双重减法；源特征类别和外观各自保留。
+4. 阵列：方向 1–3 个、次数/间距（可负）的笛卡尔积；原点处的那一份由源特征自身
+   输出，产物不单独成树行。镜像：平面由点+法线给出，若关联基准面特征则跟随该特征
+   当前的 offset。
+5. `Fillet` 的 `EdgeRef` 归属判定（镜像/阵列/克隆产物、非材料实体、切割体）按现有
+   逻辑执行；失败不吞掉其他特征。
+6. `Clone.evaluateSelected`：只勾材料特征时只取材料自己的几何；勾选切割/圆角时
+   只对这些子集求值，不能把未选特征带入。
+7. 草图/基准面未同步时：无草图 → 不生成几何；草图存在但无有效轮廓 → 保留实体并
+   记录诊断（现有 `PlaceAll` 行为）。
+8. 0 体积/空几何/补洞/平面合并等旧后端的修补行为在 legacy 阶段必须保持；在 SMLib
+   后端阶段应通过 B-rep 精确性替代，而不是再套一层网格修补。
+
+### 5.4 前端必须补的几何输入：精确轮廓
+
+当前 `SketchProfiles.findLoops` 的返回值只有 `Profile.points`（采样点）和面积；
+`Extrude/SolidMesh` 用这些多边形生成三角网格。SMLib 后端需要精确曲线输入：
+
+- 新增（或扩展）一个只读的精确轮廓结构：`Region2D { outer: List<Curve2D>, holes:
+  List<List<Curve2D>> }`，端点焊接/开链丢弃/嵌套判断沿用 `findLoops/nest` 的规则；
+- 对每段保留原始类型：LINE→Line2；CIRCLE→Circle2；ARC→Arc2（含扫向/优弧）；
+  BEZIER→Bezier2；
+- `Sketch` 的显示/原有 `Profile` 采样仍保留，避免影响 UI/碰撞/旧测试；
+- 采样容差与现有 `Sampling.RENDER/COLLISION` 解耦：精确曲线交给后端，前端采样只
+  用于 2D 网格/碰撞代理；
+- 需要处理的边界：端点焊接容差、反向拼接圆弧、圆心/半径退化、自交/开链、多个
+  相同区域、孔的嵌套与方向。先用现有数学断言兜底，再加 Python 侧精确轮廓测试。
+
+这条是“NURBS 精确性”能否真正兑现的关键；如果仍发送采样多边形，smlibpy 也能跑，
+但只能得到多面体 B-rep，不能算真正引入 NURBS 后端。
+
+### 5.5 2D 三角化/面
+
+- 现有 `SketchProfiles.triangulate` 在特殊窄面时回退 `ManifoldBridge.triangulateContours`；
+  新后端可用其 B-rep 直接生成盖面并 `bake` 网格，不需要前端 2D 三角化。
+- legacy 阶段保留这条回退；切换到 SMLib 后，如果仍有前端需要 2D 三角化的地方
+  （预览/box 分解），可以继续用纯 Java 三角化或 legacy 兼容实现，**不要把 2D
+  三角化当成新后端必须接口**，除非性能测试显示需要。
+
+---
+
+## 6. SMLibPy 引入可行性
+
+### 6.1 依据与许可
+
+- PyPI：`smlibpy 0.6.2`（2026-10-28 发布，Development Status 3 - Alpha），
+  <https://pypi.org/project/smlibpy/0.6.2/>
+- 文档：<https://smlibpy.classcad.ch/docs/kernel/>、<https://smlibpy.classcad.ch/docs/parts/>、
+  <https://smlibpy.classcad.ch/docs/analysis/>
+- 仓库：<https://github.com/awv-informatik/smlibpy>；内核来自
+  <https://github.com/NVIDIA-Omniverse/usd-brep>（SMLib）。
+- 包元数据许可表达式（测试中读取并断言）：`MIT AND Apache-2.0 AND OFL-1.1`。
+  - smlibpy 包装：MIT；SMLib 内核：Apache-2.0；内置 Lato 字体：OFL-1.1（若只做
+    几何、不用 `Text`，字体不是必需，但发布时不要漏 `NOTICE`）。
+  - 若打包 Python 解释器 / numpy，还必须附带 PSF / BSD 等对应声明。把第三方
+    声明补进 `THIRD-PARTY-NOTICES.md` / `THIRD_PARTY_NOTICES.md`。
+- 当前项目是 MIT；Apache-2.0 代码可以随发行版一起分发，但需保留版权、许可文本和
+  NOTICE（不是 GPL/LGPL 那种传染性风险）。这与旧文档排除的 OCCT/SISL 不同。
+- 版本是 0.x Alpha；**必须 pin 版本并在 CI/启动时校验**，只使用封装后且被测试
+  钉住的 API，不能直接依赖私有 `_core`/私有函数（除非为性能明确评审并接受升级
+  成本）。
+
+### 6.2 功能映射与测试结果
+
+`tools/smlibpy-backend/test_capabilities.py`（47 项）逐项验证：
+
+| 当前功能 | smlibpy 用法（接口层对应） | 测试结果 |
+|---|---|---|
+| 线/圆/弧/贝塞尔轮廓 | `Polyline/Line/CenterArc/Bezier/Wire/make_face`；精确外环+孔 | 通过；圆/弧→精确圆柱/圆环面，贝塞尔拉伸面为次数 (1,3) |
+| 外环 + 孔 + 多分离区域 | `Sketch` 2D 差/并 或 `make_face(..., holes)`；`extrude` | 通过；2 solids、体积与解析值一致 |
+| 单面/对称/双向拉伸 | 草图平面偏移 + `extrude` | 通过；±深度映射正确，bbox/体积吻合 |
+| 旋转（任意轴/整圈/部分/负向/偏移轴） | `revolve(Axis, angle)` | 通过；整圈 45π、部分 45π/4、偏移轴 30π；圆→圆环面精确 `torus` |
+| 拉伸切割/旋转切割/整圈切割 | `-` 或 `cut`；多工具 | 通过；通孔 flush/protruding 体积相同且 strict valid；整圈切环产生 2 solids、体积 1449.20355 |
+| 空切割/不交/分割 | 布尔返回空 Part / 多 solids | 通过；空结果 0 面 + `is_valid()==False`，需在 bridge 转为 `EMPTY_RESULT` |
+| 圆角（直棱/多棱角部/小半径） | `fillet(edges, radius)` | 通过；单棱体积符合解析式；0.05/0.07 格通过；4 顶棱 r=1 体积 472.657833 |
+| 圆角（圆弧棱/凹棱） | `fillet` | 通过；通孔圆棱 0.3 成功；L 形凹棱 0.5 成功 |
+| 文件/名称/历史 | `named`、`new`、`derived_from`、`joining` | 通过；面名过布尔仍在；joining 返回 2 条圆棱 |
+| 镜像/平移/旋转/等比缩放 | `mirror/translate/rotate/scale` | 通过；体积/包围盒/有效性正确 |
+| 精确拓扑 | `Face/Edge/Vertex/Wire`、`geom_type`、`area`、`axis`、`arc_center`、`convexity`、`outer_wire/inner_wires` | 通过；面/棱/顶点数、圆半径/长度、面法线、凹棱可读；**邻接需遍历面环** |
+| NURBS 数据 | `Face.nurbs()` | 通过；plane(1,1)、cylinder(2,1,有理)、cone/sphere/torus(2,2,有理)、Bezier 拉伸面(1,3) |
+| 精确测量 | `volume/area/mass_properties` | 通过；解析值和惯性对照；网格体积不用于质量 |
+| 射线求交 | `Part.raycast` | 通过；距离/命中面/法线准确 |
+| 无损缓存格式 | `to_smp/from_smp` | 通过；体积/面数保持（仅验证能力，不作存档格式） |
+
+sidecar 原型 `test_bridge_contract.py`（8 项）通过：握手、版本、协议帧、带 2e7
+偏移的 0.05 圆角、272 三角面/逐面 id 的 JSON 传输、拓扑字段、类型错误、stdout
+噪声隔离（Python stdout + fd1 原生写入）、重启后旧句柄失效、重新建模恢复、
+ping 延迟。合计 **55 项全部通过**。
+
+### 6.3 实测性能（本机 Windows，Python 3.14.7，0.6.2）
+
+| 操作 | 耗时（稳定后） |
+|---|---|
+| 10×8×4 板减 Φ4 通孔（构建+布尔） | 约 20–30 ms |
+| 再加 0.05 格圆角 | 约 30 ms |
+| 20×16 圆角板 + 6 孔（18 面）构建 | 约 60–190 ms（随机器负载波动） |
+| 该模型 `tessellate`（0.002 容差，1548 三角面） | 约 130–270 ms |
+| 该模型 `face_meshes`（逐面分组，同一容差） | 约 116–250 ms |
+| `is_valid()` / `check()` | 约 30 ms / 140 ms |
+| `Face.uv_at` 每面一次 × 18 面 | 约 200 ms（**不可用于逐顶点**） |
+| `import smlibpy` 冷启动 | 约 1.1–1.2 s；sidecar 进程整体启动约 1.2–2.0 s |
+| sidecar 控制面 ping | 中位约 0.1–0.3 ms |
+| 272 三角面 + 法线 JSON 响应 | 约 45 KB（不含法线的原型响应更小） |
+
+结论：**模型构建本身很快，瓶颈在三角化/逐面分组**；因此必须：
+- 按 revision/容差缓存 `bake` 结果；
+- 不要同时调用 `tessellate` 和 `face_meshes`（二者各三角化一次；直接调用一次
+  `face_meshes` 后合并，或后端内部提供合并接口/缓存）；
+- 预览降低容差/角度，交互拖动时使用缓存或 LOD；
+- 主线程/渲染线程零同步等待；sidecar 常驻；
+- JSON 传输 45 KB/272 三角面尚可；大规模模型（上万三角面）如果每帧传输会
+  成为瓶颈，因此必须缓存网格并只在 revision 变化时传一次；必要时再上二进制帧。
+
+### 6.4 测试钉住的约束与坑
+
+按重要性排序：
+
+1. **坐标精度（必须做局部标准坐标系）**：
+   - 原点处 0.01–0.5 格圆角均成功；2.0e7 附近直接对 0.05 格做圆角报
+     `KernelError`（radius may be too large）。
+   - 2.0e7 附近布尔：0.5/0.1/0.05 可过，0.02 细刀切割失败并返回
+     `ModelingError`（result partly outside the part）。因此不应假设“只有圆角
+     需要平移”；
+   - 原点构建后平移回 2e7：`is_valid(strict=True)`、`check()==[]`、可网格化/测量，
+     体积误差约 1e-7 相对量级（测试 `test_81`）。这证明规范化可行。
+2. **绝对网格容差**：smlibpy 默认 0.1% 包围盒对角线；20 格模型 0.02 格，比 0.05
+   圆角粗，会丢细节。显式传 0.001–0.002 格；这是接口必须字段。
+3. **精确体积 vs 网格体积**：0.01 容差下 10×8×4 通孔板网格体积与精确值相差约
+   0.03%–0.1%；物理质量用 `MeasureInfo.volume`。
+4. **`Edge.center()` 不是圆弧中心**：`arc_center` 才是；`Face.center()` 对曲面可能
+   不在面上，用 `interior_point()`。
+5. **边→面邻接无公开 API**：需要面环遍历生成（测试 `test_62` 演示）。
+6. **UV**：0.6.2 没有网格 UV；`Face.uv_at` 逐面 18 次约 200 ms，逐顶点不可行。
+   UV 留前端按面语义计算。
+7. **拓扑编号不可持久化**：`new/derived_from/joining` 只是一次构建内的历史标记；
+   面/棱对象索引不保证跨编辑稳定。沿用 `EdgeRef` 几何锚点 + `sourceFace` 回退。
+8. **空结果/多实体语义**：空 Part 不抛异常；布尔可产生多个 solids；前端必须区分
+   `EMPTY_RESULT` 与 `MULTI_SOLID`，不要用 `is_valid()==False` 的 Part 覆盖旧几何。
+9. **sidecar stdout 隔离**：必须把原生/Python 的标准输出重定向或隔离，否则一次
+   printf 就会破坏 JSON-lines；原型用 `os.dup(1)` 保留协议 fd，再把原 fd1 指向
+   stderr，测试通过。
+10. **`Face` 没有 `tolerance` 属性**（`Edge` 有）；诊断/有效性检查的字段不同。
+11. **`face_meshes` 一次调用只切分一次三角化结果**，但比 `tessellate` 单独调用贵
+    （多一次逐面拆分/复制顶点）；生产实现要按需选择并缓存。
+12. **不要每帧调用 `is_valid`/`check`**（数十到上百毫秒）。
+
+### 6.5 smlibpy / 内核已知局限（与本项目相关）
+
+来自官方 kernel 文档（<https://smlibpy.classcad.ch/docs/kernel/>）：
+
+- 内核在接近极限的圆角仍会失败（例如 10 mm 立方体 r=4.99），复杂布尔后的圆角可能
+  在拐角处报错并指明边/角；当前用户存档的 0.05–0.07 小半径已验证可过，但大量
+  相交圆角仍需实机/模型语料回归。
+- G2/G3 圆角三角交界处仅保证 G1（当前功能只要求等半径普通圆角，影响小）。
+- 内核版本/封装仍在 0.x 演化；`check()` 等诊断接口/行为可能变，升级需重跑测试。
+- 一些操作（如 shell/offset 的特定模式）会在独立进程运行以避免内核崩溃；我们的
+  sidecar 本身已提供进程隔离，但单个请求仍可能超时/崩溃，必须有监督重启与失败
+  回退。
+- 官方文档明确指出本包有 27 个内核源码补丁，不能简单换成上游未补丁的 usd-brep。
+
+### 6.6 引入方式比较
+
+| 方式 | 做法 | 优点 | 代价/风险 |
+|---|---|---|---|
+| **A. 外部 Python sidecar（推荐先做）** | mod 启动 Python 子进程（venv/系统 Python 3.10–3.15 + smlibpy 0.6.2 + numpy），stdio JSON/binary 协议 | 最快验证；崩溃隔离；升级简单；不污染 JVM classpath | 用户需要 Python 环境；进程启动/传输开销；不适合“开箱即用”发布 |
+| B. 按平台打包 sidecar | 每个 OS/架构带 CPython embeddable + numpy + smlibpy wheel，解压运行 | 用户体验好、无需装 Python | 本机 site-packages 约 88 MB + 解释器；多平台矩阵（Windows/Linux x64+arm64/macOS）体积大；许可 NOTICE/升级维护；反病毒/启动延迟 |
+| C. JNI 直连 SMLib C++ | 自己写 C++ JNI 层，跳过 smlibpy/numpy/Python | 无 Python 依赖、可能更快/更小 | 需要自行编译/维护多平台 native + Apache-2.0 声明；不是“引入 smlibpy”；工程量大，适合后期 |
+| D. smlibwasm + Java Wasm 运行时 | 用 `smlibwasm` 的 WebAssembly 版本 | 无 Python，浏览器同款 | 仍需 Java Wasm 运行时集成（GraalWasm/Wasmtime 等），生态/打包/性能未在本轮验证，不推荐现在做 |
+
+**建议**：本轮/下一阶段先用 **A** 完成集成与回归（开发/测试环境可控），同时把
+sidecar 协议与打包边界设计为可替换；在准备面向玩家发布前，再根据目标平台决定
+B（按平台发布 sidecar 资源/可选下载）或 C（native JNI）。不要把“先验证”和
+“最终分发体积方案”绑死。
+
+### 6.7 结论
+
+- **技术上可以引入**：smlibpy 0.6.2 覆盖当前所有实体成形/布尔/圆角/变换/拓扑/
+  网格/测量需求，且 NURBS/解析面带来精确拓扑和更干净的圆角/整圈旋转。
+- **导入前提**：
+  1. 以 sidecar 进程 + 操作级中间层接入，不能当 Java 库；
+  2. 必须做局部标准坐标系与绝对网格容差；
+  3. 必须重写/适配轮廓精确输出、UV 映射、碰撞代理和拓扑；这些留在 Java；
+  4. 固定版本并保留 legacy 回退，先影子/双后端验证，再切默认；
+  5. 发布前解决 Python 运行时/打包或走 native 方案。
+
+---
+
+## 7. 分阶段迁移计划（先分离，再替换）
+
+> 时间只表示工作量级（粗估，不含用户实机等待）：S = 半天级，M = 1–3 天，L = 3–5 天。
+> 每个阶段单独提交、单独验证；严格按照现有规则——没被用户确认前不要把条目打勾。
+
+### S0（本轮完成）：审计 + 接口 + smlibpy 可行性测试
+
+- 产出本文件、`tools/smlibpy-backend/` 55 项测试；
+- 无生产代码改动；
+- 验收：测试通过、文档确认；无 Java 行为变化。
+
+### S1：只分离旧后端（零行为变化）
+
+目标：建立门面 + 把 CSG/Manifold/Fillet 等旧几何搬进 legacy，**不换实现**。
+
+任务：
+1. 建 `geometry.api`（门面接口与兼容 DTO）和 `geometry.legacy`；
+2. `LegacyGeometryBackend` 包住现有 `Solid.placeAll/evaluateSelected` 逻辑；
+   `SolidClientState`、`AssemblyMateService`、`ModelBlueprintCodec` 等改为只调用
+   门面（门面返回兼容的 `Placed`/拓扑适配数据）。
+3. 将 `Csg/CsgMesh/ManifoldBridge/PlanarMerge/FilletCutter/FilletGeom` 的引用
+   从 `Solid/Features/Revolve/SketchProfiles/ModelUi/CloneTool` 收敛到 legacy 适配器；
+   `Features` 保留旧网格重建作为 legacy 的回退实现，不再直接反射 Manifold。
+4. `ModelUi`/`CloneTool` 预览与 bounds 调用改走门面/适配器；
+5. 增加静态规则：legacy 包外禁止 import `Csg/ManifoldBridge/PlanarMerge` 等；
+6. 跑现有 `verify-all`、`tools/SketchModelCheck` 等全部回归，记录几何基线。
+
+验收：
+- 同一存档的渲染/拾取/碰撞/动画/配合输出与迁移前等价（至少体积、bbox、三角面/
+  线框统计与截图回归）；
+- `grep` 依赖规则通过；
+- 没有任何功能/参数语义变化（包括旧后端的失败回退和 bug 兼容行为）。
+
+### S2：抽 FeatureEvaluator + 精确轮廓 + 内核接口
+
+目标：让特征编排脱离几何实现，前端能输出精确 `Profile2D`，为双后端做准备。
+
+任务：
+1. 从 `placeAll` 抽出 `FeatureEvaluator`，按 §5.3 保持全部语义；
+2. 定义 `GeometryKernel` 接口与 legacy 实现；
+3. 在 `SketchProfiles` 增精确环输出（Line/Arc/Circle/Bezier），保持现有采样路径；
+4. 定义 `BakeResult`/`TopologyInfo`/`TessellationSpec`/`Error`；
+5. `GeometryOutputAdapter` 将内核输出转成 `Solid.Placed` 与 `Features.Graph`；
+6. 旧 legacy kernel 的 `bake` 用现有 `SolidMesh`/`Csg`/`Features` 拼出相同数据；
+7. 静态检查 legacy 包边界；新增 Java 侧接口契约测试（可选，离线）。
+
+验收：
+- legacy 门面结果保持与 S1 基线一致；
+- 精确轮廓的采样版本与原 `Profile` 在现有断言内一致，非采样曲线路径通过单元测试；
+- 接口契约（字段完整性、空结果/错误）可离线测试。
+
+### S3：SMLib sidecar 与 SmlibKernel
+
+目标：实现 `SmlibKernel`，不默认切换，只允许显式选择/测试。
+
+任务：
+1. 生产级 sidecar（不是测试原型）：长度前缀/JSON 控制帧、批量数组（可先 JSON，
+   大网格再二进制）、版本握手、能力协商、取消/超时、stdin/stdout 隔离、进程监督
+   与重启、日志走 stderr/独立文件；
+2. `SmlibKernel`：实现 extrude/revolve/boolean/fillet/transform/bake/measure；
+   - 局部标准坐标系（§4.7）；
+   - `EdgeSelector` 几何解析；
+   - 绝对容差/分级 LOD；
+   - 错误码映射（含空/多实体/无效）；
+3. 轮廓精确转换：`Profile2D` → smlibpy `Wire/make_face`（线/圆/弧/贝塞尔、多区域、
+   孔）；
+4. 生产桥的 `bake` 返回逐面分组网格 + 拓扑 + 精确测量；
+5. 缓存/队列/请求合并；
+6. 加 `geometry.backend` 选择（内部配置/测试开关；release 默认 legacy 直到验收通过）；
+7. 性能基准：如 20×16 圆角板+6 孔、带 0.05 圆角的孔板、当前存档样例；保存与旧
+   legacy 耗时对照。
+
+验收：
+- 本目录 55 项 Python 测试在 CI/开发机全过（版本 pin）；
+- Java 集成测试/开发实机中：启用 SMLib 后端后，当前存档样例的全部特征可生成有效
+  实体；体积与旧后端差异在约定容差内（见 §7.1）；
+- sidecar 崩溃/重启、错误码、超时测试通过；主线程不阻塞；
+- legacy 默认路径无回归。
+
+### S4：拓扑/渲染/拾取/贴图/碰撞适配接入
+
+目标：让现有消费者真正用上后端拓扑与网格。
+
+任务：
+1. `Features.of/ofNow` 优先用 `BakeResult.topology` 构造 `Features.Graph`，网格重建
+   仅作 legacy/失败回退；移除 Manifold 反射；
+2. `GeomPick`/`MateGeometryMath` 使用精确面和棱参数（圆柱面用后端轴/半径，圆棱用
+   `arc_center`）；保留 R5-11 的面/线/点优先级与 Alt 反转；
+3. 渲染：`SolidMesh.Mesh` 适配、逐面三角形、法线、面 id；
+4. UV：实现 §4.4 的 Java 侧 `UvPolicy`（平面/圆柱/圆锥/圆环/拉伸/回转；自由曲面
+   triplanar 回退）；不逐顶点调 `uv_at`；
+5. 碰撞：前端用后端网格+精确体积生成代理；先保持服务器原有使用方式，修
+   “原始基元 vs 已求值”另开条目；
+6. 动画：`ModelGroups` 面 id/连通分量在重复顶点网格上的正确性；
+7. 预览：`ModelUi` 的旋转/圆角预览走 `SmlibKernel` + 缓存，确认预览与最终一致；
+8. 触发点/文字 `sourceFace` 回退验证。
+
+验收：
+- 视觉/贴图/圆角/镜像/阵列/克隆/动画/触发点/放置/碰撞回归通过；
+- 拾取测试覆盖 R9-1 场景（圆角圆柱面在端部/边界可选；Alt 选轮廓棱线/圆；默认
+  面优先）；
+- 没有渲染线程/服务器 tick 的同步 sidecar 调用；
+- 网格/拓扑缓存命中时无重复三角化。
+
+### S5：双后端影子验证 → 默认切换 → 清理
+
+任务：
+1. 开发/测试阶段同时启用 legacy 与 SMLib，影子计算/比较并记录差异（只在测试
+   开关打开时）；对比体积/包围盒/有效性/拓扑语义/网格误差/关键面类型；
+2. 用户实机测试通过后，将 SMLib 设为默认，保留 legacy 临时回退开关；
+3. 修复实机问题（UV、碰撞、面序、边解析、性能、崩溃恢复）；
+4. 删除 `geometry.legacy` 与 JNA/Manifold 原生库、`FilletCutter`/`FilletGeom`
+   等旧几何实现和对应测试（或把仍有价值的测试改写成固定语料）；
+5. 最终确定发布打包方案（§6.6）并补 `THIRD-PARTY-NOTICES`；
+6. 更新所有相关文档。
+
+验收：
+- 用户实机通过；关闭 legacy 回退后构建/测试均通过；
+- 旧存档打开、零件编辑、配合、蓝图、动画、碰撞、重新进世界正常；
+- 净删除旧 JS/Manifold 库与 native dll，无遗留反射调用。
+
+### 7.1 对比/验收容差建议
+
+不要拿“面数、三角面数、面顺序”做逐字节比较（B-rep 合并/切分策略不同）。建议：
+
+- 有效性：`is_valid(strict=True)` 且无致命 `check()` 问题；
+- 体积：相对差 ≤ 1e-5–1e-4（简单解析形可到 1e-7；复杂圆角/布尔按 1e-4，需记录）；
+- 包围盒：各轴 ≤ max(1e-4, 尺寸×1e-5)；
+- 实体/组件数、孔数、关键面类型数量（平面/圆柱/圆环等）：必须一致或有明确理由；
+- 表面积：相对差 ≤ 1e-4；
+- 网格：弦高 ≤ 配置容差，包围盒接近精确 bbox，法线朝外，所有面有分组；
+- 拓扑语义：孔洞有内环，凹棱/凸棱分类正确，圆棱的半径/中心/轴准确；
+- 物理：质量用精确体积（与参考体积比 ≤1e-5）；碰撞代理数量上限；无 NaN；
+- 性能：bake 结果缓存命中，交互流程不长时间阻塞（避免卡顿阈值按实机数据调）。
+
+### 7.2 回滚策略
+
+- 单个开关选择后端（`legacy` / `smlib`）；切换只影响几何求值，不影响存档格式；
+- SMLib 后端有按请求的 legacy 回退策略（最好整体回退一个 body，避免同一 body 混合
+  两套几何来源造成拓扑错配）；
+- 失败特征沿用现有标红/保留 last-good 模式；
+- sidecar 不可用时可自动禁用 SMLib 并记录日志；
+- 合并前保留旧路径直到用户实机确认；清理提交在确认之后单独做。
+
+---
+
+## 8. 待确认的决策（需要你拍板）
+
+1. **正式发布的运行方式**：是否接受“外部 Python 3.10–3.15 环境 + `smlibpy 0.6.2`”
+   作为前置条件？还是必须做到玩家无需安装 Python（则需按平台打包 sidecar，体积
+   约百 MB 级，或以后写 JNI）？**建议**：开发/测试阶段先用 external Python；
+   发布前按平台选择打包方案，先不阻塞 S3 的实现。
+2. **替换范围**：确认按本文“整套实体内核（基础体+布尔+圆角+变换+拓扑/网格/测量）”
+   替换，而不是只替换布尔/Manifold。**建议**：整套，否则 NURBS 精确性在入口丢失。
+3. **物理代理**：确认“碰撞盒/体素/凸分解继续留在 Java 前端，后端只给网格和精确
+   体积”；以及是否允许把服务器碰撞从“原始基元”改为“已求值结果”作为**另一个**
+   独立修复（不在 S1 顺手做）。**建议**：是。
+4. **UV 方案**：确认贴图 UV 继续由 Java 按面语义计算（而不是要求后端输出网格 UV）；
+   对自由曲面继续用现有 triplanar 兜底。**建议**：是。
+5. **多平台与打包优先级**：若目标只先支持 Windows 开发/游玩，可先做 Windows
+   sidecar；若需要 Linux/macOS/专用服务器，打包矩阵与体积预算需要提前确定。
+6. **实机验收范围**：旧存档（含 2e7 坐标、0.05/0.07 圆角、镜面/阵列/克隆、配合、
+   动画、碰撞）是否作为 S5 的硬门槛；**建议**：是。
+
+---
+
+## 9. 本轮测试与验证产物
+
+### 9.1 测试命令与结果
+
+```powershell
+python -m venv .dsh-tmp\smlibpy-venv
+.dsh-tmp\smlibpy-venv\Scripts\python.exe -m pip install -r tools\smlibpy-backend\requirements.txt
+.dsh-tmp\smlibpy-venv\Scripts\python.exe -m unittest discover -s tools\smlibpy-backend -p "test_*.py" -v
+```
+
+本机结果（2026-12-30，最后一次全量运行；耗时随机器负载有波动）：
+
+```text
+Ran 55 tests in 24.581s
+OK
+[bridge] startup_ms=1793.2 ping_median_ms=0.107 ping_max_ms=0.232
+[bridge] tessellation: tris=272 verts=280 tessellate_ms=28.0 pack_ms=2.4
+[perf] representative pipeline (ms) build/mesh/face_meshes:
+       [(109.3, 259.0, 260.7), (91.7, 201.6, 308.3)] tris=1548 faces=18
+```
+
+- 能力测试 47 项（`test_capabilities.py`）；桥接契约测试 8 项
+  （`test_bridge_contract.py`）；共 55 项全过。
+- 测试程序的位置与运行说明见 `tools/smlibpy-backend/README.md`。
+- 本轮未改 Java 生产代码；既有门禁仍已运行并全部通过：
+  `VERIFY_ALL=PASS`（FULL_TYPECHECK=OK；GUI_LINT 7/8/6；OUTLINE 14；mixin 26/0/0；
+  lang 1267/1267；SKETCH_MODEL 2483/0；PART_DATA 421/0 等）。新增的 Python 测试
+  不接入 `verify-all` 默认门禁。
+
+### 9.2 新增/修改的文件
+
+- 新增：`docs/几何后端分离与SMLibPy接入方案.md`（本文件）
+- 新增：`tools/smlibpy-backend/README.md`
+- 新增：`tools/smlibpy-backend/requirements.txt`
+- 新增：`tools/smlibpy-backend/test_capabilities.py`（47 tests）
+- 新增：`tools/smlibpy-backend/test_bridge_contract.py`（7 tests）
+- 新增：`tools/smlibpy-backend/sidecar_prototype.py`（测试原型）
+- 更新：`docs/nurbs-unification-design.md`（修正“不引入第三方”旧结论的适用范围，
+  指向本文）
+- 更新：`docs/布尔运算-调研.md`、`docs/零件装配系统-可行性与方案.md`、
+  `docs/几何特征重建与基准面草图.md`（指向本文/更新旧状态）
+- 本轮未改任何 `src/` 或构建/运行时代码。
+
+### 9.3 重要结论摘要（给未来的自己）
+
+- 旧后端是 **`Solid.placeAll` 里的几何 + 分散 helper**，不是只有 `Csg`/`Manifold`；
+  拔线时需要改 9 个以上的调用面，特别是预览、服务器碰撞和 `Features`。
+- 不能只换布尔/Manifold：否则基础体是网格，NURBS 会退化成 faceted B-rep。
+- 对 smlibpy 而言，**坐标规范化**不是优化，是必要条件；2e7 下 0.05 圆角直接失败。
+- 网格容差必须传绝对值；物理体积必须用精确积分；UV 不能从 Python 逐顶点取。
+- SMLib 面/棱编号只能视为一次求值内的索引；存档继续使用特征参数和 `EdgeRef`。
+- 测试环境：Python 3.14.7 + smlibpy 0.6.2；所有 55 项测试通过；下一步是 S1/S2
+  的纯分离和接口落地，而不是直接让 Python 接管整个特征树。
+
+---
+
+## 10. 参考资料
+
+- smlibpy 0.6.2（PyPI）：<https://pypi.org/project/smlibpy/0.6.2/>
+- smlibpy 文档：内核 <https://smlibpy.classcad.ch/docs/kernel/>、部件
+  <https://smlibpy.classcad.ch/docs/parts/>、测量
+  <https://smlibpy.classcad.ch/docs/analysis/>、概念
+  <https://smlibpy.classcad.ch/docs/concepts/>
+- smlibpy 仓库：<https://github.com/awv-informatik/smlibpy>
+- SMLib 内核（usd-brep）：<https://github.com/NVIDIA-Omniverse/usd-brep>
+- 项目既有文档：`docs/nurbs-unification-design.md`、`docs/布尔运算-调研.md`、
+  `docs/几何特征重建与基准面草图.md`、`docs/模型性能优化-可行性与方案.md`、
+  `docs/零件装配系统-可行性与方案.md`

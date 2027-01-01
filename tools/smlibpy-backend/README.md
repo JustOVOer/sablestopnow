@@ -1,0 +1,113 @@
+# SMLibPy 后端可行性测试（仅测试与原型，不是生产代码）
+
+本目录是 `docs/几何后端分离与SMLibPy接入方案.md` 的配套测试程序。它不接入
+Gradle 构建、不修改任何生产代码；mod 运行时不会引用这里的任何文件。
+
+目标：先用手上现有的全部功能去验证候选后端 `smlibpy 0.6.2`，并把未来中间层
+最容易踩的坑钉住：
+
+- 草图的线/圆弧/圆/三次贝塞尔/带孔/多区域 → 拉伸；
+- 单面、对称、双向拉伸的接口映射；
+- 旋转（任意面内轴、整圈/部分、偏移轴、圆→圆环面）；
+- 拉伸切割、旋转切割、整圈切割、并/交/多刀、分割成多个实体、空结果；
+- 圆角：直线棱、多个棱/角、圆弧棱、凹棱、0.05/0.07 格小半径；
+- 镜像/平移/旋转/等比缩放（对应克隆、阵列、镜像）；
+- 拓扑：面类型/面积/法线/环、棱类型/端点/圆弧中心/凸凹、面名与历史选择；
+- 渲染所需网格：全局面网格、逐面分组、逐角法线、绝对弦高容差；
+- 精确体积/表面积/惯性（必须与近似网格体积分开）；
+- 精确射线求交；
+- NURBS 数据（平面/圆柱/圆锥/球/圆环/贝塞尔拉伸）；
+- `.smp` 无损往返（仅作能力验证，存档仍以特征参数为准）；
+- 2e7 坐标下的精度问题及“局部标准坐标系”的必要性；
+- 一个 stdio sidecar 原型：协议帧、坐标换算、句柄生命周期、跨重启恢复、
+  批量网格传输与错误返回。
+
+## 环境与运行
+
+已验证环境：Windows x64、Python 3.14.7、`smlibpy 0.6.2`（`cp314-win_amd64`
+wheel）。包要求 Python >= 3.10，发布包提供 Windows / Linux / macOS 的
+CPython 3.10–3.15 wheel。
+
+```powershell
+# 仓库根目录；venv 放在已被 .gitignore 忽略的 .dsh-tmp 下
+python -m venv .dsh-tmp\smlibpy-venv
+.dsh-tmp\smlibpy-venv\Scripts\python.exe -m pip install -r tools\smlibpy-backend\requirements.txt
+
+# 全部测试（当前 55 项：能力 47 + 桥接 8）
+.dsh-tmp\smlibpy-venv\Scripts\python.exe -m unittest discover -s tools\smlibpy-backend -p "test_*.py" -v
+```
+
+只跑几何能力或只跑桥接：
+
+```powershell
+.dsh-tmp\smlibpy-venv\Scripts\python.exe -m unittest discover -s tools\smlibpy-backend -p "test_capabilities.py" -v
+.dsh-tmp\smlibpy-venv\Scripts\python.exe -m unittest discover -s tools\smlibpy-backend -p "test_bridge_contract.py" -v
+```
+
+需要网络下载 wheel / numpy 才能首次安装；运行测试不需要网络。
+
+## 文件
+
+| 文件 | 作用 |
+|---|---|
+| `requirements.txt` | 固定 `smlibpy==0.6.2`（numpy 自动作为依赖） |
+| `test_capabilities.py` | 逐项验证现有功能对应的 smlibpy 能力、数值正确性和接口数据 |
+| `sidecar_prototype.py` | 仅测试用的 JSON-lines stdio sidecar 原型 |
+| `test_bridge_contract.py` | 启动真实子进程验证握手、坐标换算、句柄、错误与重启语义 |
+
+## 已确认的数据（本机、0.6.2、Python 3.14）
+
+- `smlibpy` 协议：`MIT AND Apache-2.0 AND OFL-1.1`（包装 MIT，SMLib 内核
+  Apache-2.0，字体 OFL；测试中通过包元数据断言）。
+- 运行依赖：`numpy>=1.24`；`smlibpy` 安装后 site-packages 约 88 MB（不含 pip），
+  其中 `smlibpy` 26 MB、numpy 60 MB。`python -c "import smlibpy"` 冷启动约
+  1.1–1.2 s（本机）。
+- 典型耗时（本机，第二次及以后）：
+  - 10×8×4 板 - Φ4 通孔：约 20–30 ms；加 0.05 格圆角约再 30 ms；
+  - 20×16 圆角板 - 6 个孔 + 建面：约 60–190 ms（随机器负载波动）；
+  - 该模型 1548 三角面：`tessellate` 约 130–270 ms，`face_meshes` 单独再花
+    116–250 ms（生产桥应只调用一次分组网格，并缓存结果）；
+  - `is_valid()` 约 30 ms，`check()` 约 140 ms（不要在每帧或每次求值都做）。
+- sidecar 原型：20 次 ping 中位约 0.1–0.3 ms；单次 272 三角面 + 逐角法线的 JSON
+  网格响应约 45 KB；进程启动约 1.2–2.0 s（随负载波动）。
+
+## 测试中钉住的必要约束
+
+1. **坐标规范化是硬性要求。** 在 `z≈2.0e7` 的模型坐标直接对 0.05 格圆角做
+   `fillet`，0.6.2 会报 `KernelError`（"radius may be too large"）；把同一个
+   形体的建模全部放在原点附近、最后再平移回 2e7，则 0.01–0.5 格圆角全部成功，
+   体积和拓扑稳定。大于约 0.1 的布尔在 2e7 能过，但 0.02 的细刀切割会失败。
+   ⇒ 中间层必须为每个零件定义维护一个局部标准坐标系；句柄内部存局部 B-rep，
+   只在与前端交换时做平移。
+2. **网格容差必须是绝对值。** smlibpy 默认容差取包围盒对角线的 0.1%；一个
+   20 格模型的默认容差就是 0.02 格，大于 0.05/0.07 的圆角尺度。渲染默认应传
+   绝对容差（建议 0.001–0.002 格、角度 15°），不能沿用相对默认值。
+3. **物理质量的体积不能用网格体积。** 0.01 容差下三角网格体积与精确体积相差
+   约 0.03%–0.1%，且依赖容差。必须用 `Part.volume` 的精确积分。
+4. **`Edge.center()` 不是圆弧中心。** 圆弧/圆的中心是 `Edge.arc_center`；
+   `Edge.center()` 是曲线上的参数中点。`Face.center()` 对曲面也可能不在面上，
+   需要保证在面上时用 `Face.interior_point()`。
+5. **边→相邻面没有公开 API。** 需要在协议层用 `Face.outer_wire()/inner_wires()`
+   的边遍历生成邻接；`part.edges()` 不直接给出相邻面。
+6. **逐顶点 UV 不能走 `Face.uv_at()`。** 18 个面各求一次就约 200 ms；逐三角
+   顶点求 UV 不可接受。UV（沿轮廓弧长/旋转方向）应留在 Java 侧按面的语义
+   （平面/圆柱/圆锥/圆环/拉伸/旋转）计算，或后续给 sidecar 增加批量参数化
+   API；不能每帧或逐顶点过 Python。
+7. **面/边编号只在自己的一次构建结果内有效。** SMLib 有 `new()/derived_from()/
+   joining()` 历史标记，但没有可持久化的拓扑 ID。现有存档里的 `EdgeRef`
+   （端点+法线+折线）必须由适配层在目标 B-rep 上按几何匹配解析；`sourceFace`
+   继续沿用现有的几何回退方案。
+8. **结果可能是空或非流形。** 完全切空的差集返回 0 面、`is_valid()==False`
+   的 `Part`，不抛异常；布尔可能产生多个 `solids()`（当前渲染/动画网格可容纳）。
+   中间层必须明确 `EMPTY` / `MULTI_SOLID` 语义。
+9. **曲面/实体类型覆盖。** 平面、圆柱、圆锥、球、圆环、拉伸面都由内核精确表示，
+   `Face.nurbs()` 可导出有理 NURBS；贝塞尔拉伸面是次数 (1,3) 的精确拉伸面。
+10. **sidecar 隔离 stdout。** 原型先把 fd 1 复制为协议通道，再把原 fd 1 重定向到
+    stderr，防止未来内核/依赖的 printf 污染帧。测试覆盖了此行为（否则原生代码
+    一次输出就会让 JSON-lines 解析失败）。
+
+## 与生产代码的边界
+
+本目录只做“能力/接口验证”。真正的中间层设计、分离点、迁移阶段和风险清单见
+`docs/几何后端分离与SMLibPy接入方案.md`。在生产实现之前，不应把这里的原型
+直接当作可发布的 bridge：它没有并发/取消/优先级、二进制帧、打包与权限策略。

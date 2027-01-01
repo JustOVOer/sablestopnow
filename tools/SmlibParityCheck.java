@@ -4,6 +4,7 @@
 
 import com.ovo.sablestopnow.geometry.GeometryRuntime;
 import com.ovo.sablestopnow.geometry.api.ModelGeometryBackend;
+import com.ovo.sablestopnow.geometry.eval.ShadowGeometryBackend;
 import com.ovo.sablestopnow.geometry.smlib.SmlibGeometryBackend;
 import com.ovo.sablestopnow.sketch.Extrude;
 import com.ovo.sablestopnow.sketch.Sketch;
@@ -204,7 +205,8 @@ public final class SmlibParityCheck {
 
     public static void main(final String[] args) {
         try (SmlibGeometryBackend smlib = SmlibGeometryBackend.open()) {
-            for (final Scenario scenario : scenarios()) {
+            final List<Scenario> scenarios = scenarios();
+            for (final Scenario scenario : scenarios) {
                 final List<Solid.Placed> legacy = quietLegacyPlaceAll(scenario);
                 final List<Solid.Placed> candidate = smlib.placeAll(
                         scenario.solids(), scenario.sketches());
@@ -236,6 +238,23 @@ public final class SmlibParityCheck {
                     check(axisDiff <= 1.0e-4, tag + ": bbox legacy="
                             + java.util.Arrays.toString(ba) + " smlib="
                             + java.util.Arrays.toString(bb) + " diff=" + axisDiff);
+                }
+            }
+
+            // S5 in-game shadow mode: return the primary result while logging candidate diffs.
+            if (!scenarios.isEmpty()) {
+                final List<String> shadowLogs = new ArrayList<>();
+                final Scenario base = scenarios.get(0);
+                try (ShadowGeometryBackend shadow = new ShadowGeometryBackend(
+                        GeometryRuntime.legacy(), smlib, shadowLogs::add)) {
+                    final List<Solid.Placed> shadowResult = shadow.placeAll(
+                            base.solids(), base.sketches());
+                    check(shadowResult.size() == 1, "shadow mode returns the primary result");
+                    check(shadowResult.size() == 1
+                                    && Math.abs(meshVolume(shadowResult.get(0).mesh()) - 8.0) < 1.0e-6,
+                            "shadow mode returns the primary box geometry");
+                    check(shadowLogs.isEmpty(),
+                            "shadow mode logs no mismatch for a supported model: " + shadowLogs);
                 }
             }
         } catch (final Throwable error) {

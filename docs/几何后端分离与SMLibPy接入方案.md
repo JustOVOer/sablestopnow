@@ -1,6 +1,6 @@
 # 立体几何后端分离与 SMLibPy 接入方案
 
-> 状态：**2027-01-01：许可已统一为 MIT；S0 完成；S1 门面/legacy/外部调用点已落地；S2 进行中：精确 Profile2D、GeometryKernel 契约 DTO、GeometryOutputAdapter 与 FeatureEvaluator.evaluateSelected 已落地，剩余 FeatureEvaluator 的 placeAll 编排与 legacy kernel；S3 已有 Python sidecar、Java SmlibKernel/客户端与 Windows x64 内嵌运行时 jar（20 项 Java 端到端检查全过），sidecar 进程死亡后下一次调用会自动重启；S4 已有过渡后端 SmlibGeometryBackend（多材料+cut+fillet+Mirror/Pattern/Clone + Java 侧 UV 第一阶段，默认 legacy，`-Dsablestopnow.geometry.backend=smlib` 内部开关，63 项检查全过）并让 `Features.of/ofNow` 直接消费其精确拓扑图；S5 已有 legacy-vs-Smlib 影子对比工具 SmlibParityCheck（89 项，9 个场景）——详见 §7。**
+> 状态：**2027-01-01：许可已统一为 MIT；S0 完成；S1 门面/legacy/外部调用点已落地；S2 进行中：精确 Profile2D、GeometryKernel 契约 DTO、GeometryOutputAdapter 与 FeatureEvaluator.evaluateSelected 已落地，剩余 FeatureEvaluator 的 placeAll 编排与 legacy kernel；S3 已有 Python sidecar、Java SmlibKernel/客户端与 Windows x64 内嵌运行时 jar（20 项 Java 端到端检查全过），sidecar 进程死亡后下一次调用会自动重启；S4 已有过渡后端 SmlibGeometryBackend（多材料+cut+fillet+Mirror/Pattern/Clone + Java 侧 UV 第一阶段，默认 legacy，`-Dsablestopnow.geometry.backend=smlib` 内部开关，63 项检查全过）并让 `Features.of/ofNow` 直接消费其精确拓扑图；S5 已有 legacy-vs-Smlib 影子对比工具 SmlibParityCheck（92 项，9 个场景）与进程内影子开关 `-Dsablestopnow.geometry.backend=shadow`——详见 §7。**
 > 日期：2027-01-01
 > 关联需求：`NextStage/original_requirements.txt` 后端第 1 条（CSG/Manifold 后端分离）。
 > 本轮结论：**可以引入 `smlibpy 0.6.2`，但不能把它当 Java 库直接塞进进程；必须经过
@@ -1558,15 +1558,22 @@ ping 延迟。合计 **55 项全部通过**。
 6. 更新所有相关文档。
 
 **已落地（2027-01-01，影子验证工具）**：
-- 新增 `tools/SmlibParityCheck.java`（89 项）：同一套真实 `Solid/Sketch`（box、cut、
+- 新增 `tools/SmlibParityCheck.java`（92 项）：同一套真实 `Solid/Sketch`（box、cut、
   cut-owned Fillet 重归属、多材料+index 切割、Mirror、Pattern、Clone、Clone 选中材料+切割+圆角、
   Fillet+Mirror+切割源 共 9 个场景）分别交给 `GeometryRuntime.legacy()` 与 `SmlibGeometryBackend`，比较
   `Placed` 数量/顺序/view id/index/shape 类、网格体积（相对差 ≤1e-5）、网格包围盒
   （各轴 ≤1e-4）；legacy 的 `[load]` 日志在 harness 内被静音。
-- 已接入 `verify-all` 的 `smlib` 块；结果 `SMLIB_PARITY_CHECK=OK checks=89 failures=0
+- 已接入 `verify-all` 的 `smlib` 块；结果 `SMLIB_PARITY_CHECK=OK checks=92 failures=0
   maxVolumeRelDiff≈4.1e-7 maxBboxDiff=0.0`。
-- 这是开发/测试阶段的影子对比工具，**尚未**实机双后端影子开关或旧存档对比，S5 任务 1
-  只完成了可重复的自动对比部分。
+- 新增 `geometry/eval/ShadowGeometryBackend.java`（进程内影子开关）：
+  `-Dsablestopnow.geometry.backend=shadow` 时以 legacy 为主后端渲染，同时把同一请求交给
+  Smlib 候选后端，按相同容差比较并只写差异日志（`System.err` 前缀
+  `[sablestopnow][shadow]`，最多 100 条）；候选抛错只记录并返回主结果。shadow 模式不改变
+  渲染结果或存档格式。
+- 验证：`SmlibParityCheck` 末尾用 `ShadowGeometryBackend` 包装跑 box 场景，返回 primary
+  结果且无差异日志。
+- 仍未做：真实游戏内/旧存档影子对比与用户实机验收；S5 任务 1 完成了可重复的自动对比
+  与进程内开关，尚未做实机验证。
 
 验收：
 - 用户实机通过；关闭 legacy 回退后构建/测试均通过；
@@ -1735,7 +1742,7 @@ S4 过渡第一阶段验证（2027-01-01，SmlibGeometryBackend）：
 S5 影子对比工具验证（2027-01-01，SmlibParityCheck）：
 - 9 个场景（box / cut / cut-owned Fillet 重归属 / 多材料+index 切割 / Mirror / Pattern /
   Clone / Clone 选中材料+切割+圆角 / Fillet+Mirror+切割源）分别跑 legacy 与 Smlib 后端，结果
-  `SMLIB_PARITY_CHECK=OK checks=89 failures=0 maxVolumeRelDiff≈4.1e-7 maxBboxDiff=0.0`；
+  `SMLIB_PARITY_CHECK=OK checks=92 failures=0 maxVolumeRelDiff≈4.1e-7 maxBboxDiff=0.0`；
   比较了 `Placed` 数量/顺序/view id/index/shape 类、网格体积与包围盒。
 - 已接入 `verify-all`；当前仍是开发/测试阶段的离线影子对比，未做实机双后端开关或旧存档对比。
 
@@ -1774,6 +1781,7 @@ S5 影子对比工具验证（2027-01-01，SmlibParityCheck）：
 - **S4 拓扑消费第一阶段**：`geometry/eval/GeometryTopologyCache.java`；`Features.of/ofNow` 优先消费后端注册的精确拓扑图；`SmlibGeometryBackend` 在 bake 后注册该图。
 - **S4 UV 第一阶段**：`geometry/eval/GeometryUvPolicy.java`；`GeometryOutputAdapter.toMesh(mesh, topology, planeOrigin, planeNormal)` 重载；`SmlibGeometryBackend` 的 bake 路径填充顶点 UV。
 - **S5 影子对比第一阶段**：`tools/SmlibParityCheck.java`；`tools/verify-all.ps1` 的 `smlib` 块新增 legacy-vs-Smlib 对比工具。
+- **S5 进程内影子开关**：`geometry/eval/ShadowGeometryBackend.java`；`GeometryRuntime` 支持 `-Dsablestopnow.geometry.backend=shadow`；`verify-all` 纯几何编译列表加入该文件。
 
 ### 9.3 重要结论摘要（给未来的自己）
 

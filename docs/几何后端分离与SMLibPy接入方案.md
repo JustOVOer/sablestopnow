@@ -941,6 +941,10 @@ src/main/java/com/ovo/sablestopnow/
    - 若打包 CPython：Python `LICENSE.txt` 与随包第三方声明；
    - 旧 Manifold/JNA/Clipper2 等如仍保留，继续保留原声明；
    - 具体放置可合并进现有 `THIRD-PARTY-NOTICES.md`（并修正其中“MIT”口径）。
+   - **已落地**：`THIRD-PARTY-NOTICES.md` §0 已列出 Python/smlibpy/USD BRep/numpy/
+     Lato/Brotli 的版本、许可、版权与 `runtime.zip` 内随包路径；完整许可文本仍在
+     `runtime.zip` 内随包分发。**仍缺**：上游 smlibpy 0.6.2 未携带的 USD BRep
+     `third_party/usd-brep/THIRD_PARTY_NOTICES.md`，发布前需补齐。
 
 #### B. 兼容性（目标：Minecraft 1.21.1 / NeoForge / Java 21）
 
@@ -1608,8 +1612,11 @@ ping 延迟。合计 **55 项全部通过**。
 ## 8. 待确认的决策（需要你拍板）
 
 **已确认（2027-01-01）**：项目自身许可为 **MIT**；许可冲突已修正（`LICENSE.md`、
-`mod_license`、jar 元数据、`README*`、`THIRD-PARTY-NOTICES.md` 全部对齐）。smlibpy/
-SMLib/numpy/Python/Lato 的第三方许可与 NOTICE 仍需按 §6.0.A 随包保留。
+`mod_license`、jar 元数据、`README*`、`THIRD-PARTY-NOTICES.md` 全部对齐）。
+`THIRD-PARTY-NOTICES.md` 已新增 §0，列出 `runtime.zip` 内 Python 3.14.7、smlibpy 0.6.2、
+USD BRep/SMLib、numpy 2.6.0、Lato 1.105、Brotli 字典的版本/许可与随包路径；完整文本随
+`runtime.zip` 分发。仍缺上游 smlibpy 未携带的 USD BRep `THIRD_PARTY_NOTICES.md`，
+发布前需补齐。
 
 1. **正式发布的交付形态（已确认 2027-01-01）**：采用 **A：按 OS/架构分发自带
    Python 运行时的 jar**。首版先 Windows x64，后续补 Linux/macOS；玩家只需下载

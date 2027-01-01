@@ -8,6 +8,35 @@
 
 ---
 
+## 0. 随包 SMLib sidecar 运行时（Windows x64 首发；平台 jar 内）
+
+平台 jar 内的 `sablestopnow/smlib/<platform>/runtime.zip` 含一份自包含 Python 运行时与
+sidecar 脚本；首次使用时解压到 `~/.sablestopnow/smlib-runtime/smlibpy-0.6.2-<platform>-v1/`。
+以下组件**不是**本项目原创，也不受本项目 MIT 覆盖；它们的完整许可文本随 `runtime.zip`
+一起分发（下表中的路径相对解压后的运行时根目录）：
+
+| 组件 | 版本 | 许可 | 版权 / 说明 | 随包许可文件 |
+|---|---|---|---|---|
+| Python embeddable | 3.14.7 | PSF License 2.0 | Python Software Foundation | `LICENSE.txt` |
+| smlibpy | 0.6.2 | MIT | Copyright (c) 2026 AWV Informatik AG | `Lib/site-packages/smlibpy-0.6.2.dist-info/licenses/LICENSE`、`.../licenses/NOTICE` |
+| USD BRep / SMLib（编译进 smlibpy） | — | Apache-2.0 | Copyright (c) 2020-2026 NVIDIA CORPORATION & AFFILIATES | `.../smlibpy-0.6.2.dist-info/licenses/third_party/usd-brep/LICENSE` |
+| numpy | 2.6.0 | BSD-3-Clause | Copyright (c) 2005-2026, NumPy Developers | `Lib/site-packages/numpy-2.6.0.dist-info/licenses/LICENSE.txt`（含随包组件 licenses） |
+| Lato Regular | 1.105 | SIL OFL 1.1 | Copyright (c) 2010-2013 tyPoland Lukasz Dziedzic | `.../licenses/src/smlibpy/fonts/OFL.txt`、`Lib/site-packages/smlibpy/fonts/OFL.txt` |
+| Brotli static dictionary | — | Brotli license（MIT 风格） | Copyright (c) 2009, 2010, 2013-2016 by the Brotli Authors | 声明在 `.../smlibpy-0.6.2.dist-info/licenses/NOTICE` |
+
+- smlibpy 的 `NOTICE` 说明其包含并链接 USD BRep 的 SMLib、SM_API 与 SmPyLib；Apache-2.0
+  全文位于上表的 `third_party/usd-brep/LICENSE`。
+- numpy 的 `licenses/` 目录还包含 pocketfft、lapack_lite、random 等随包组件的许可，
+  完整保留在 `runtime.zip` 中。
+- **已知缺口**：上游 smlibpy 0.6.2 wheel 当前未携带 USD BRep 的
+  `third_party/usd-brep/THIRD_PARTY_NOTICES.md`（其 `NOTICE` 提到了该文件）。发布前应向
+  smlibpy 上游索取/补齐并随 `runtime.zip` 分发；见
+  `docs/几何后端分离与SMLibPy接入方案.md` §6.0.A。
+- 若发布包中的 `sablestopnow/smlib/.../runtime.zip` 缺少上述许可文件，请视为打包缺陷，
+  补齐后再分发。
+
+---
+
 ## 1. UnityNonConvexMeshColliders
 
 - **用途**：非凸网格 → 碰撞代理的近似方案（体素化 + 贪心合并 + 逐格内外判定）

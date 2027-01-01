@@ -1,6 +1,6 @@
 # 立体几何后端分离与 SMLibPy 接入方案
 
-> 状态：**2027-01-01：许可已统一为 MIT；S0 完成；S1 门面/legacy/外部调用点已落地；S2 进行中：精确 Profile2D、GeometryKernel 契约 DTO、GeometryOutputAdapter 与 FeatureEvaluator.evaluateSelected 已落地，剩余 FeatureEvaluator 的 placeAll 编排与 legacy kernel；S3 已有 Python sidecar、Java SmlibKernel/客户端与 Windows x64 内嵌运行时 jar（20 项 Java 端到端检查全过）；S4 已有过渡后端 SmlibGeometryBackend（多材料+cut+fillet+Mirror/Pattern/Clone，默认 legacy，`-Dsablestopnow.geometry.backend=smlib` 内部开关，37 项检查全过）并让 `Features.of/ofNow` 直接消费其精确拓扑图——详见 §7。**
+> 状态：**2027-01-01：许可已统一为 MIT；S0 完成；S1 门面/legacy/外部调用点已落地；S2 进行中：精确 Profile2D、GeometryKernel 契约 DTO、GeometryOutputAdapter 与 FeatureEvaluator.evaluateSelected 已落地，剩余 FeatureEvaluator 的 placeAll 编排与 legacy kernel；S3 已有 Python sidecar、Java SmlibKernel/客户端与 Windows x64 内嵌运行时 jar（20 项 Java 端到端检查全过）；S4 已有过渡后端 SmlibGeometryBackend（多材料+cut+fillet+Mirror/Pattern/Clone，默认 legacy，`-Dsablestopnow.geometry.backend=smlib` 内部开关，43 项检查全过）并让 `Features.of/ofNow` 直接消费其精确拓扑图——详见 §7。**
 > 日期：2027-01-01
 > 关联需求：`NextStage/original_requirements.txt` 后端第 1 条（CSG/Manifold 后端分离）。
 > 本轮结论：**可以引入 `smlibpy 0.6.2`，但不能把它当 Java 库直接塞进进程；必须经过
@@ -116,7 +116,7 @@ DTO、`GeometryOutputAdapter`（网格逐角法线 / Features.Graph）、
 **S2 剩余**：`FeatureEvaluator` 的 `placeAll` 特征编排、legacy kernel 实现。
 **S3 已进展**：Python sidecar 候选通过 8 项测试；Java `SmlibKernel` 客户端/内核已完成，
 Java→sidecar 20 项检查通过；Windows x64 内嵌运行时已打包进平台 jar，并从 jar 内解出后
-再次通过 20 项检查。**S4 过渡后端 `SmlibGeometryBackend` 已支持多材料+cut+fillet+Mirror/Pattern/Clone（37 项检查），
+再次通过 20 项检查。**S4 过渡后端 `SmlibGeometryBackend` 已支持多材料+cut+fillet+Mirror/Pattern/Clone（43 项检查），
 经 `-Dsablestopnow.geometry.backend=smlib` 内部开关启用；默认仍是 legacy。`Features.of/ofNow`
 已优先消费后端注册的精确拓扑图，UV/拾取/动画/碰撞消费者仍待接入。** 下一步是
 Linux/macOS 运行时、进程监督强化、S2 剩余的 FeatureEvaluator.placeAll/LegacyGeometryKernel，
@@ -1504,28 +1504,30 @@ ping 延迟。合计 **55 项全部通过**。
   - 支持的 body：若干材料（Extrusion/Revolution）各自独立求值，可选 Cut/RevolutionCut
     （遵守 `material.index < cut.index` 作用范围）+ 可选 Fillet（按 `EdgeRef.solidId`
     归属到具体材料，curve 用 TANGENT_CHAIN，否则 ONE_EDGE）；
-  - Mirror/Pattern：源只支持材料特征，且 body 无 Fillet；副本按旧后端 `baseEvalOf` 口径使用
-    body 的全部切割（忽略 index 过滤），通过 `TransformSpec.Mirror/Translate` 生成，再 bake
+  - Mirror/Pattern：源可为材料、Cut/RevolutionCut 或非几何特征（Fillet 源暂不支持）；body
+    可同时有 Fillet——主材料应用圆角，镜像/阵列副本按旧后端 `baseEvalOf` 取圆角前几何并使用
+    body 的全部切割（忽略 index 过滤）；通过 `TransformSpec.Mirror/Translate` 生成，再 bake
     为各自 `Placed`；阵列偏移按方向笛卡尔积跳过零偏移；
   - Clone：只支持单个材料源（仅复制未切割/未圆角的原始材料几何）；以精确包围盒中心为
     公共中心，按 `缩放 → Z→Y→X 旋转 → 平移` 依次应用 `TransformSpec.Scale/Rotate/Translate`；
     旋转顺序匹配 JOML `rotationXYZ`（Rx·Ry·Rz）；
   - 通过 SMLibKernel 生成/布尔/圆角/bake；`GeometryOutputAdapter` 转 `Solid.Placed`；
     线框来自 `TopologyInfo.edges[].polyline`；碰撞盒暂由网格体素化生成（S4 后续替换）；
-  - 任何不支持情况（多材料/切割/圆角源 Clone、圆角+Mirror/Pattern、非材料镜像/阵列源、
-    草图缺失、精确轮廓为空、sidecar 失败）整体回退 legacy，不在同一 body 混合两套几何来源；
+  - 任何不支持情况（多材料/切割/圆角源 Clone、Fillet 源 Mirror/Pattern、指向非材料源的
+    Fillet、草图缺失、精确轮廓为空、sidecar 失败）整体回退 legacy，不在同一 body 混合两套几何来源；
   - UV 仍为 0、精确面语义/拾取/拓扑消费者接入尚未完成，因此**默认仍是 legacy**。
 - 内部开关：`GeometryRuntime.backend()` 支持系统属性
   `-Dsablestopnow.geometry.backend=smlib` 首次取用时懒加载 SMLib 后端；否则 legacy；
   打开失败回退 legacy。默认发布/实机验收前不得启用。
-- 新增 `tools/SmlibBackendCheck.java`（37 项）：真实 Solid/Sketch（2×2×2 拉伸、1×1 通切、
+- 新增 `tools/SmlibBackendCheck.java`（43 项）：真实 Solid/Sketch（2×2×2 拉伸、1×1 通切、
   顶边 0.2 圆角、多材料+index 切割作用范围、Mirror 副本、Pattern 三副本、带缩放/旋转/
-  平移的 Clone 副本）→ SMLibGeometryBackend → `Placed` 的网格体积/线框/盒/法线/UV/位置来源检查；
+  平移的 Clone 副本、Fillet+Mirror+切割源组合）→ SMLibGeometryBackend → `Placed` 的
+  网格体积/线框/盒/法线/UV/位置来源检查；
   接入 `verify-all` 的 `smlib` 块；另验证精确拓扑图注册与 `Features.ofNow` 直接命中该图。
 - 精确拓扑消费：新增 `geometry/eval/GeometryTopologyCache.java`（网格身份弱引用缓存）。
   `SmlibGeometryBackend` bake 后把 `GeometryOutputAdapter.toGraph(...)` 注册到该缓存；
   `Features.of/ofNow` 在建网格特征图之前优先命中它，未注册的 legacy 路径行为不变。
-- 实测：`SMLIB_BACKEND_CHECK=OK checks=37 failures=0`；全量 `verify-all` → `VERIFY_ALL=PASS`。
+- 实测：`SMLIB_BACKEND_CHECK=OK checks=43 failures=0`；全量 `verify-all` → `VERIFY_ALL=PASS`。
 
 验收：
 - 视觉/贴图/圆角/镜像/阵列/克隆/动画/触发点/放置/碰撞回归通过；
@@ -1681,16 +1683,19 @@ S3 第二阶段验证（2027-01-01，Java SmlibKernel）：
 - 仍缺：Linux/macOS 内嵌运行时；进程监督/重启/取消/二进制帧强化。
 
 S4 过渡第一阶段验证（2027-01-01，SmlibGeometryBackend）：
-- `tools/SmlibBackendCheck.java` 对真实 sidecar 运行 37 项检查，结果
-  `SMLIB_BACKEND_CHECK=OK checks=37 failures=0`：2×2×2 拉伸体积 8、1×1×2 通切后体积 6、
+- `tools/SmlibBackendCheck.java` 对真实 sidecar 运行 43 项检查，结果
+  `SMLIB_BACKEND_CHECK=OK checks=43 failures=0`：2×2×2 拉伸体积 8、1×1×2 通切后体积 6、
   顶边 0.2 圆角体积下降且 >5.9、多材料两两独立且 index 切割作用范围正确、Mirror 副本位于
   x=8..10、Pattern 三副本位于 x=0..2/3..5/6..8、Clone 缩放 2+绕 Z 转 90°+平移后体积 64
-  且包围盒 x=10..14/y=-3..5/z=-0.5..1.5、线框/体素碰撞盒/法线/UV 来源均来自 SMLib 路径，
-  且 `Features.ofNow` 直接返回注册的精确拓扑图（同一实例）。
+  且包围盒 x=10..14/y=-3..5/z=-0.5..1.5；Fillet+Mirror+切割源组合中主材料保留切割+圆角
+  （体积略小于 6）、镜像副本只有切割（体积 6）位于 x=8..10；
+  线框/体素碰撞盒/法线/UV 来源均来自 SMLib 路径，且 `Features.ofNow` 直接返回注册的精确
+  拓扑图（同一实例）。
 - 全量 `verify-all`：`VERIFY_ALL=PASS`（含 `SMLIB_KERNEL_CHECK=OK checks=20`、
-  `SMLIB_BACKEND_CHECK=OK checks=37`、`FULL_TYPECHECK=OK`）。
-- 支持多材料+cut+fillet+Mirror/Pattern（材料源且无 Fillet）+Clone（单材料原始几何源）；
-  多材料/切割/圆角源 Clone、圆角+镜像/阵列、缺草图、指向非材料源的圆角等整体回退 legacy。
+  `SMLIB_BACKEND_CHECK=OK checks=43`、`FULL_TYPECHECK=OK`）。
+- 支持多材料+cut+fillet+Mirror/Pattern（源可为材料/切割/非几何；body 可有 Fillet，主材料
+  应用圆角、镜像/阵列副本取圆角前几何）+Clone（单材料原始几何源）；多材料/切割/圆角源 Clone、
+  Fillet 源 Mirror/Pattern、缺草图、指向非材料源的圆角等整体回退 legacy。
   默认仍不启用 SMLib 后端。
 - 全量 `verify-all` 已重跑：`FULL_TYPECHECK=OK`、`OUTLINE_CHECK=OK 14`、`GEOMETRY_BOUNDARY=OK`、
   `PART_DATA_CHECK=OK 421`、`PARAM_CHECK=OK 23`、GUI 检查全部通过，`VERIFY_ALL=PASS`。
@@ -1743,7 +1748,7 @@ S4 过渡第一阶段验证（2027-01-01，SmlibGeometryBackend）：
   GeometryOutputAdapter、离线契约测试与 FeatureEvaluator.evaluateSelected**；**S3 已完成
   Python sidecar 候选与 Java SmlibKernel/客户端，Java→sidecar 20 项检查通过，Windows x64
   内嵌运行时 jar 也已解出并跑通同样 20 项检查；S4 过渡后端 `SmlibGeometryBackend`
-  已通过 37 项检查，默认 legacy，系统属性开关可启用，且 `Features.of/ofNow` 已能直接消费
+  已通过 43 项检查，默认 legacy，系统属性开关可启用，且 `Features.of/ofNow` 已能直接消费
   其注册的精确拓扑图**。下一步是 Linux/macOS 运行时与全平台打包、进程监督强化、S2 剩余的
   FeatureEvaluator.placeAll 与 LegacyGeometryKernel，以及 S4 的 UV/拾取/动画/碰撞消费者接入；
   仍不得在未实机验收前切换默认后端。

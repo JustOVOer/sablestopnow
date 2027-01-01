@@ -176,11 +176,9 @@ public final class SmlibGeometryBackend implements ModelGeometryBackend, AutoClo
                 }
             }
         }
-        // 镜像/阵列的源只支持材料；fillet 与非材料源组合暂不支持。
+        // 镜像/阵列的源验证：圆角源需要把圆角棱一起镜像/平移（暂不支持，回退 legacy）；
+        // 材料、切割与非几何源可以忽略/参与（镜像体按旧后端 baseEvalOf 已扣全部切割）。
         if (!mirrors.isEmpty() || !patterns.isEmpty()) {
-            if (!fillets.isEmpty()) {
-                return null;
-            }
             for (final Solid mirror : mirrors) {
                 if (!copySourcesSupported(mirror, byId)) {
                     return null;
@@ -332,11 +330,17 @@ public final class SmlibGeometryBackend implements ModelGeometryBackend, AutoClo
             }
             if (source.shape() instanceof Solid.Shape.Extrusion
                     || source.shape() instanceof Solid.Shape.Revolution
+                    || source.shape() instanceof Solid.Shape.Cut
+                    || source.shape() instanceof Solid.Shape.RevolutionCut
+                    || source.shape() instanceof Solid.Shape.Mirror
+                    || source.shape() instanceof Solid.Shape.Pattern
+                    || source.shape() instanceof Solid.Shape.Clone
                     || source.shape() instanceof Solid.Shape.Plane
                     || source.shape() instanceof Solid.Shape.TriggerPoint
                     || source.shape() instanceof Solid.Shape.Text) {
                 continue;
             }
+            // Fillet 源会把圆角棱一起镜像/平移，过渡后端暂不支持。
             return false;
         }
         return true;

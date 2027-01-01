@@ -252,6 +252,40 @@ public final class SmlibBackendCheck {
                                 && near(cb[2], -0.5, 1e-6) && near(cb[5], 1.5, 1e-6),
                         "clone rotates/scales/translates around the raw bbox center");
             }
+
+            // Fillet on the main material together with a mirror whose source list
+            // includes both the material and a cut: the mirror copy gets the cut but
+            // not the main-body fillet (legacy baseEvalOf pre-fillet semantics).
+            final UUID bodyMix = UUID.randomUUID();
+            final Sketch mixSketch = rectangleSketch(bodyMix, "mix-mat", 0, 0, 2, 2);
+            final Sketch mixCutSketch = rectangleSketch(bodyMix, "mix-cut", 0.5, 0.5, 1.5, 1.5);
+            final Solid mixMaterial = Solid.create(bodyMix, mixSketch.id(), 1,
+                    Extrude.Params.oneSided(2));
+            final Solid mixCut = Solid.createCut(bodyMix, mixCutSketch.id(), 2,
+                    Extrude.Params.oneSided(5));
+            final Solid.Shape.EdgeRef mixEdge = new Solid.Shape.EdgeRef(
+                    mixMaterial.id(), 2, 0, 2, 2, 2, 2, 1, 0, 0, 0, 0, 1);
+            final Solid mixFillet = Solid.createFillet(bodyMix, mixSketch.id(), 3, 0.2,
+                    List.of(mixEdge));
+            final Solid mixMirror = Solid.createMirror(bodyMix, mixSketch.id(), 4,
+                    5, 0, 0, 1, 0, 0, List.of(mixMaterial.id(), mixCut.id()));
+            final List<Solid.Placed> mixed = backend.placeAll(
+                    List.of(mixMaterial, mixCut, mixFillet, mixMirror),
+                    List.of(mixSketch, mixCutSketch));
+            check(mixed.size() == 2, "fillet + mirror material/cut sources maps to two Placed");
+            if (mixed.size() == 2) {
+                check(mixed.get(1).solid().id().equals(mixMirror.id()),
+                        "mirror copy keeps mirror view id with main-body fillet present");
+                check(zeroUv(mixed.get(1).mesh()), "mirror copy mesh came through Smlib backend");
+                final double mainVol = meshVolume(mixed.get(0).mesh());
+                check(mainVol < 6.0 && mainVol > 5.9,
+                        "main material keeps cut + fillet (got " + mainVol + ")");
+                check(near(meshVolume(mixed.get(1).mesh()), 6.0, 0.02),
+                        "mirror copy has the cut but not the main-body fillet");
+                final double[] xb = meshBounds(mixed.get(1).mesh());
+                check(near(xb[0], 8.0, 1e-6) && near(xb[3], 10.0, 1e-6),
+                        "fillet+mirror copy sits at x=8..10");
+            }
         } catch (final Throwable error) {
             failures++;
             System.out.println("FAIL unexpected: " + error);

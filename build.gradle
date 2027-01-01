@@ -257,6 +257,9 @@ tasks.named('jar', Jar) {
     manifest {
         attributes('Enable-Native-Access': 'ALL-UNNAMED')
     }
+    // MIT 与第三方声明必须随二进制一起分发。
+    from('LICENSE.md')
+    from('THIRD-PARTY-NOTICES.md')
 }
 
 // Example configuration to allow publishing using the maven-publish plugin

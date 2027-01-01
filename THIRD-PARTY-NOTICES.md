@@ -1,6 +1,6 @@
 # 第三方声明（Third-Party Notices）
 
-本项目（SableStopNow / **Aeronautics: Tweaks & Toolkit**）以 **MIT** 许可发布，见 `LICENSE.md`。
+本项目（SableStopNow / **Aeronautics: Tweaks & Toolkit**）的原创代码以 **MIT** 许可发布，版权归 JustOVOer，见 `LICENSE.md`。第三方作品及随包组件仍受其各自许可约束，不改由本项目许可覆盖。
 
 下面列出我们**参考或使用**过的第三方作品及其许可。凡"吸收了思路/算法"的地方，
 即使没有逐行拷贝代码，也在此留档 —— 这是 MIT 与学术惯例都要求的诚实做法，
@@ -138,7 +138,7 @@ SOFTWARE.
 
 ## 5. **csg.js** —— BSP 构造实体几何（**已打包**：Java 移植）
 
-- **用途**：切割/布尔运算（`com.ovo.sablestopnow.sketch.csg.Csg`）
+- **用途**：切割/布尔运算（`com.ovo.sablestopnow.geometry.legacy.Csg`）
 - **来源**：https://github.com/evanw/csg.js
 - **许可**：**MIT**，Copyright (c) 2011 Evan Wallace (http://madebyevan.com/)
 - **我们实际采用了什么**：把它的 `Vertex` / `Plane` / `Polygon` / `Node` 四个结构以及

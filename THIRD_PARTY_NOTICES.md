@@ -13,7 +13,7 @@ included in binary form and remain under their own licenses.
 - Source of the Windows binaries: official `manifold3d` Java binding jar
   (https://github.com/CommonWealthRobotics/manifold3d-java), version 3.5.1.
 - Notes: the native libraries are unmodified. The JNA wrapper
-  `com.ovo.sablestopnow.client.manifold.ManifoldBridge` is original MIT code.
+  `com.ovo.sablestopnow.geometry.legacy.ManifoldBridge` is original MIT code.
 
 Manifold's Windows build may include the following optional dependencies:
 

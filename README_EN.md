@@ -106,7 +106,7 @@ gradlew.bat runClient    # dev client
 
 ## License
 
-See `mod_license` in `gradle.properties`. `TEMPLATE_LICENSE.txt` is an MIT template — declare the license you intend before publishing.
+This project is released under the **MIT License**, Copyright (c) 2026 JustOVOer; see [LICENSE.md](LICENSE.md). Third-party works and bundled components remain under their own licenses; see [THIRD-PARTY-NOTICES.md](THIRD-PARTY-NOTICES.md). `TEMPLATE_LICENSE.txt` covers the NeoForge MDK template only, not this project's code.
 
 ## Known limitations
 

@@ -110,7 +110,7 @@ gradlew.bat runClient    # 开发客户端
 
 ## 许可证
 
-见 `gradle.properties` 的 `mod_license`。仓库内 `TEMPLATE_LICENSE.txt` 为 MIT 模板，发布前请按需声明。
+本项目以 **MIT** 许可发布，版权归 JustOVOer，见 [LICENSE.md](LICENSE.md)。第三方作品及随包组件仍受其各自许可约束，见 [THIRD-PARTY-NOTICES.md](THIRD-PARTY-NOTICES.md)；`TEMPLATE_LICENSE.txt` 只是 NeoForge MDK 模板的许可，不适用于本项目代码。
 
 ## 已知限制
 

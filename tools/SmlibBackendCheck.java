@@ -2,8 +2,10 @@
 // Requires the development or embedded SMLib runtime configuration used by SmlibKernel.open().
 // Usage: java -cp "<build classes>;<gson>;<joml>;<minecraft>" SmlibBackendCheck
 
+import com.ovo.sablestopnow.geometry.eval.GeometryTopologyCache;
 import com.ovo.sablestopnow.geometry.smlib.SmlibGeometryBackend;
 import com.ovo.sablestopnow.sketch.Extrude;
+import com.ovo.sablestopnow.sketch.Features;
 import com.ovo.sablestopnow.sketch.Sketch;
 import com.ovo.sablestopnow.sketch.SketchPlane;
 import com.ovo.sablestopnow.sketch.Solid;
@@ -91,6 +93,13 @@ public final class SmlibBackendCheck {
                     "topology edges mapped to wireframe");
             check(basePlaced.planeNormal() != null, "plane normal retained");
             check(near(meshVolume(baseMesh), 8.0, 1e-6), "base volume is 8");
+            final Features.Graph exactGraph = GeometryTopologyCache.get(baseMesh);
+            check(exactGraph != null, "backend registered exact topology graph");
+            final Features.Graph featuresGraph = Features.ofNow(basePlaced);
+            check(exactGraph != null && featuresGraph == exactGraph,
+                    "Features.ofNow consumes registered exact topology");
+            check(exactGraph != null && exactGraph.faces().size() == 6,
+                    "exact topology has six faces for the box");
 
             final Sketch cutSketch = rectangleSketch(body, "cut", 0.5, 0.5, 1.5, 1.5);
             final Solid cut = Solid.createCut(body, cutSketch.id(), 2,

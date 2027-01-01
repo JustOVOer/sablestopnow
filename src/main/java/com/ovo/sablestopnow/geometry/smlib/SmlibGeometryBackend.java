@@ -21,6 +21,7 @@ import com.ovo.sablestopnow.geometry.api.Vec2;
 import com.ovo.sablestopnow.geometry.api.Vec3;
 import com.ovo.sablestopnow.geometry.eval.FeatureEvaluator;
 import com.ovo.sablestopnow.geometry.eval.GeometryOutputAdapter;
+import com.ovo.sablestopnow.geometry.eval.GeometryTopologyCache;
 import com.ovo.sablestopnow.sketch.Extrude;
 import com.ovo.sablestopnow.sketch.Revolve;
 import com.ovo.sablestopnow.sketch.Sketch;
@@ -247,6 +248,9 @@ public final class SmlibGeometryBackend implements ModelGeometryBackend, AutoClo
             if (mesh.isEmpty()) {
                 return null;
             }
+            // S4: 让 Features.of/ofNow 直接消费后端精确拓扑，而不是从渲染网格重建。
+            GeometryTopologyCache.register(mesh, GeometryOutputAdapter.toGraph(
+                    material.id(), baked.topology(), baked.mesh()));
             final List<Vector3d[]> edges = edgesOf(baked.topology());
             final List<double[]> boxes = boxesOf(mesh);
             if (boxes.isEmpty()) {

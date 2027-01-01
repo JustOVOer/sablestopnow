@@ -1,6 +1,7 @@
 package com.ovo.sablestopnow.sketch;
 
 import com.ovo.sablestopnow.geometry.GeometryRuntime;
+import com.ovo.sablestopnow.geometry.eval.GeometryTopologyCache;
 import org.jetbrains.annotations.Nullable;
 import org.joml.Vector3d;
 import org.joml.Vector3dc;
@@ -570,6 +571,11 @@ public final class Features {
         if (cached != null) {
             return cached;
         }
+        final Graph exact = GeometryTopologyCache.get(placed.mesh());
+        if (exact != null) {
+            CACHE.put(new PlacedKey(placed), exact);
+            return exact;
+        }
         if (FAILED.contains(placed)) {
             return EMPTY;
         }
@@ -591,6 +597,11 @@ public final class Features {
         final Graph cached = CACHE.get(new PlacedKey(placed));
         if (cached != null) {
             return cached;
+        }
+        final Graph exact = GeometryTopologyCache.get(placed.mesh());
+        if (exact != null) {
+            CACHE.put(new PlacedKey(placed), exact);
+            return exact;
         }
         if (FAILED.contains(placed)) {
             return EMPTY;

@@ -141,6 +141,12 @@ Solids（多材料+cut+fillet、index 切割作用范围、Mirror/Pattern/Clone 
 `GeometryTopologyCache` 注册后 `Features.ofNow` 是否直接命中精确拓扑图。内部开关为
 `-Dsablestopnow.geometry.backend=smlib`；默认仍是 legacy，且不支持的特征整体回退 legacy。
 
+S5 影子对比工具 `tools/SmlibParityCheck.java`（78 项，8 个场景）在同一 `smlib` 块中运行：
+对同一套真实 Solid/Sketch 分别调用 `GeometryRuntime.legacy()` 与 `SmlibGeometryBackend`，
+比较 `Placed` 数量/顺序/view id/index/shape 类、网格体积（相对差 ≤1e-5）和网格包围盒
+（各轴 ≤1e-4）；当前结果 `SMLIB_PARITY_CHECK=OK checks=78`。这是开发/测试阶段的离线
+对比，尚未接入实机双后端影子开关或旧存档对比。
+
 ## 内嵌运行时打包（Windows x64，已实测）
 
 `tools/package-smlib-runtime.ps1` 把准备好的 embeddable Python 目录 + `sidecar.py`

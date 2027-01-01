@@ -318,6 +318,23 @@ if (Want 'smlib') {
                 Write-Host '  SMLIB_BACKEND_CHECK=FAIL (compile)'
                 $failed.Add('SmlibGeometryBackend check failed to compile')
             }
+            $smlibParityOut = $env:TEMP + '\smlibparity-gate'
+            Remove-Item -Recurse -Force $smlibParityOut -ErrorAction SilentlyContinue
+            New-Item -ItemType Directory -Force -Path $smlibParityOut | Out-Null
+            & javac -encoding UTF-8 -nowarn -cp $smlibBackendCp -d $smlibParityOut ($root + '\tools\SmlibParityCheck.java') 2>&1 |
+                Select-Object -First 20 | ForEach-Object { Write-Host ('  ' + $_) }
+            if (Test-Path ($smlibParityOut + '\SmlibParityCheck.class')) {
+                $smlibParityRun = & java "-Dsablestopnow.smlib.python=$smlibPy" "-Dsablestopnow.smlib.sidecar=$smlibSidecar" -cp ($smlibParityOut + ';' + $smlibBackendCp) SmlibParityCheck 2>&1
+                $smlibParityRun | Select-String -Pattern 'FAIL ' | ForEach-Object { Write-Host ('  ' + $_.Line) }
+                $smlibParityLine = $smlibParityRun | Select-String -Pattern 'SMLIB_PARITY_CHECK=' | Select-Object -Last 1
+                if ($smlibParityLine) { Write-Host ('  ' + $smlibParityLine.Line) }
+                if (-not $smlibParityLine -or $smlibParityLine.Line -notmatch 'SMLIB_PARITY_CHECK=OK') {
+                    $failed.Add('S5 legacy vs Smlib parity check failed')
+                }
+            } else {
+                Write-Host '  SMLIB_PARITY_CHECK=FAIL (compile)'
+                $failed.Add('SmlibParityCheck failed to compile')
+            }
         } else {
             Write-Host '  SMLIB_BACKEND_CHECK=SKIP (JOML or merged Minecraft artifact unavailable)'
         }

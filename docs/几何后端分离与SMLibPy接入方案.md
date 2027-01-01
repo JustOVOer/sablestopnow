@@ -1,6 +1,6 @@
 # 立体几何后端分离与 SMLibPy 接入方案
 
-> 状态：**2027-01-01：许可已统一为 MIT；S0 完成；S1 门面/legacy/外部调用点已落地；S2 进行中：精确 Profile2D、GeometryKernel 契约 DTO、GeometryOutputAdapter 与 FeatureEvaluator.evaluateSelected 已落地，剩余 FeatureEvaluator 的 placeAll 编排与 legacy kernel；S3 已有 Python sidecar、Java SmlibKernel/客户端与 Windows x64 内嵌运行时 jar（20 项 Java 端到端检查全过）；S4 已有过渡后端 SmlibGeometryBackend（多材料+cut+fillet+Mirror/Pattern/Clone，默认 legacy，`-Dsablestopnow.geometry.backend=smlib` 内部开关，47 项检查全过）并让 `Features.of/ofNow` 直接消费其精确拓扑图——详见 §7。**
+> 状态：**2027-01-01：许可已统一为 MIT；S0 完成；S1 门面/legacy/外部调用点已落地；S2 进行中：精确 Profile2D、GeometryKernel 契约 DTO、GeometryOutputAdapter 与 FeatureEvaluator.evaluateSelected 已落地，剩余 FeatureEvaluator 的 placeAll 编排与 legacy kernel；S3 已有 Python sidecar、Java SmlibKernel/客户端与 Windows x64 内嵌运行时 jar（20 项 Java 端到端检查全过）；S4 已有过渡后端 SmlibGeometryBackend（多材料+cut+fillet+Mirror/Pattern/Clone，默认 legacy，`-Dsablestopnow.geometry.backend=smlib` 内部开关，47 项检查全过）并让 `Features.of/ofNow` 直接消费其精确拓扑图；S5 已有 legacy-vs-Smlib 影子对比工具 SmlibParityCheck（78 项，8 个场景）——详见 §7。**
 > 日期：2027-01-01
 > 关联需求：`NextStage/original_requirements.txt` 后端第 1 条（CSG/Manifold 后端分离）。
 > 本轮结论：**可以引入 `smlibpy 0.6.2`，但不能把它当 Java 库直接塞进进程；必须经过
@@ -1551,6 +1551,17 @@ ping 延迟。合计 **55 项全部通过**。
 5. 最终确定发布打包方案（§6.6）并补 `THIRD-PARTY-NOTICES`；
 6. 更新所有相关文档。
 
+**已落地（2027-01-01，影子验证工具）**：
+- 新增 `tools/SmlibParityCheck.java`（78 项）：同一套真实 `Solid/Sketch`（box、cut、
+  cut-owned Fillet 重归属、多材料+index 切割、Mirror、Pattern、Clone、Fillet+Mirror+切割源
+  共 8 个场景）分别交给 `GeometryRuntime.legacy()` 与 `SmlibGeometryBackend`，比较
+  `Placed` 数量/顺序/view id/index/shape 类、网格体积（相对差 ≤1e-5）、网格包围盒
+  （各轴 ≤1e-4）；legacy 的 `[load]` 日志在 harness 内被静音。
+- 已接入 `verify-all` 的 `smlib` 块；结果 `SMLIB_PARITY_CHECK=OK checks=78 failures=0
+  maxVolumeRelDiff≈4.1e-7 maxBboxDiff≈1.8e-7`。
+- 这是开发/测试阶段的影子对比工具，**尚未**实机双后端影子开关或旧存档对比，S5 任务 1
+  只完成了可重复的自动对比部分。
+
 验收：
 - 用户实机通过；关闭 legacy 回退后构建/测试均通过；
 - 旧存档打开、零件编辑、配合、蓝图、动画、碰撞、重新进世界正常；
@@ -1706,6 +1717,13 @@ S4 过渡第一阶段验证（2027-01-01，SmlibGeometryBackend）：
 - 未做：FeatureEvaluator/legacy kernel 尚未实现；`GeometryOutputAdapter` 已实现
   mesh/Graph 映射，`toPlaced` 待 legacy kernel 输出接入。
 
+S5 影子对比工具验证（2027-01-01，SmlibParityCheck）：
+- 8 个场景（box / cut / cut-owned Fillet 重归属 / 多材料+index 切割 / Mirror / Pattern /
+  Clone / Fillet+Mirror+切割源）分别跑 legacy 与 Smlib 后端，结果
+  `SMLIB_PARITY_CHECK=OK checks=78 failures=0 maxVolumeRelDiff≈4.1e-7
+  maxBboxDiff≈1.8e-7`；比较了 `Placed` 数量/顺序/view id/index/shape 类、网格体积与包围盒。
+- 已接入 `verify-all`；当前仍是开发/测试阶段的离线影子对比，未做实机双后端开关或旧存档对比。
+
 ### 9.2 新增/修改的文件
 
 - 新增：`docs/几何后端分离与SMLibPy接入方案.md`（本文件）
@@ -1738,6 +1756,7 @@ S4 过渡第一阶段验证（2027-01-01，SmlibGeometryBackend）：
 - **S3 第三阶段**：`geometry/smlib/SmlibRuntimeResolver.java`、`tools/package-smlib-runtime.ps1`；`build.gradle` 支持 `sablestopnow.smlibRuntimeZip`/`smlibPlatform` 和平台 jar classifier。
 - **S4 过渡第一阶段**：`geometry/smlib/SmlibGeometryBackend.java`、`tools/SmlibBackendCheck.java`；`geometry/GeometryRuntime.java` 新增 `-Dsablestopnow.geometry.backend=smlib` 懒加载开关；`tools/verify-all.ps1` 新增 `SmlibBackendCheck`。
 - **S4 拓扑消费第一阶段**：`geometry/eval/GeometryTopologyCache.java`；`Features.of/ofNow` 优先消费后端注册的精确拓扑图；`SmlibGeometryBackend` 在 bake 后注册该图。
+- **S5 影子对比第一阶段**：`tools/SmlibParityCheck.java`；`tools/verify-all.ps1` 的 `smlib` 块新增 legacy-vs-Smlib 对比工具。
 
 ### 9.3 重要结论摘要（给未来的自己）
 

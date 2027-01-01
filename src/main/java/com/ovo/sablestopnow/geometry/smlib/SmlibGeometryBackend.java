@@ -771,7 +771,9 @@ public final class SmlibGeometryBackend implements ModelGeometryBackend, AutoClo
                     continue;
                 }
                 if (src != null && src.shape() instanceof Solid.Shape.Clone) {
-                    return false; // 克隆产物上的圆角需复制/变换棱，暂不支持
+                    // 旧后端不会把圆角作用到 Clone 产物上（clone 只复制选中的
+                    // 材料/切割/圆角特征）；这里同样跳过，不触发整体回退。
+                    continue;
                 }
                 Solid target = null;
                 if (src != null && (src.shape() instanceof Solid.Shape.Extrusion

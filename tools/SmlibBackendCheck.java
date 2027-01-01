@@ -615,6 +615,33 @@ public final class SmlibBackendCheck {
                             && uvSpanOf(torusUv, 1) > 0.05,
                     "torus UV spans tube angle and around-axis angle");
 
+            // Fillet EdgeRef targeting a Clone product: legacy ignores it; the Smlib
+            // backend should skip it instead of falling back to legacy for the whole call.
+            final UUID bodyCloneFillet = UUID.randomUUID();
+            final Sketch cfSketch = rectangleSketch(bodyCloneFillet, "clone-fillet-mat",
+                    0, 0, 2, 2);
+            final Solid cfMaterial = Solid.create(bodyCloneFillet, cfSketch.id(), 1,
+                    Extrude.Params.oneSided(2));
+            final Solid cfClone = Solid.createClone(bodyCloneFillet, cfSketch.id(), 2,
+                    5, 0, 0, 0, 0, 0, 1, List.of(cfMaterial.id()));
+            final Solid.Shape.EdgeRef cfEdge = new Solid.Shape.EdgeRef(
+                    cfClone.id(), 7, 0, 2, 7, 2, 2, 1, 0, 0, 0, 0, 1);
+            final Solid cfFillet = Solid.createFillet(bodyCloneFillet, cfSketch.id(), 3, 0.2,
+                    List.of(cfEdge));
+            final List<Solid.Placed> cfResult = backend.placeAll(
+                    List.of(cfMaterial, cfClone, cfFillet), List.of(cfSketch));
+            check(cfResult.size() == 2, "clone-product fillet still maps to two Placed");
+            if (cfResult.size() == 2) {
+                check(cfResult.get(1).solid().id().equals(cfClone.id()),
+                        "clone-product fillet keeps clone view id");
+                check(fromSmlibBackend(cfResult.get(0).mesh())
+                                && fromSmlibBackend(cfResult.get(1).mesh()),
+                        "clone-product fillet meshes stay on the Smlib path");
+                check(near(meshVolume(cfResult.get(0).mesh()), 8.0, 1e-6)
+                                && near(meshVolume(cfResult.get(1).mesh()), 8.0, 1e-6),
+                        "clone-product fillet is ignored like legacy (both volumes 8)");
+            }
+
             // Process supervision: kill the sidecar and verify the backend restarts it
             // on the next geometry call instead of staying permanently dead.
             final Object oldKernel = kernelOf(backend);

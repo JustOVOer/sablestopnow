@@ -253,6 +253,19 @@ public final class SmlibParityCheck {
             out.add(new Scenario("pattern-fillet-source",
                     List.of(mat, fillet, pattern), List.of(sk)));
         }
+        // 14. Fillet EdgeRef targeting a Clone product (legacy ignores it).
+        {
+            final UUID body = UUID.randomUUID();
+            final Sketch sk = rectangleSketch(body, "clone-fillet-mat", 0, 0, 2, 2);
+            final Solid mat = Solid.create(body, sk.id(), 1, Extrude.Params.oneSided(2));
+            final Solid clone = Solid.createClone(body, sk.id(), 2,
+                    5, 0, 0, 0, 0, 0, 1, List.of(mat.id()));
+            final Solid.Shape.EdgeRef edge = new Solid.Shape.EdgeRef(
+                    clone.id(), 7, 0, 2, 7, 2, 2, 1, 0, 0, 0, 0, 1);
+            final Solid fillet = Solid.createFillet(body, sk.id(), 3, 0.2, List.of(edge));
+            out.add(new Scenario("clone-product-fillet",
+                    List.of(mat, clone, fillet), List.of(sk)));
+        }
         return out;
     }
 

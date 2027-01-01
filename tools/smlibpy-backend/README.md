@@ -154,7 +154,7 @@ S5 影子对比工具 `tools/SmlibParityCheck.java`（146 项，13 个场景）�
 `-Dsablestopnow.geometry.backend=shadow` 已可用（legacy 渲染 + Smlib 候选比较日志）；
 但尚未实机/旧存档对比验证。
 
-## 内嵌运行时打包（Windows x64，已实测）
+## 内嵌运行时打包（Windows x64 已实测；脚本支持其他平台目录）
 
 `tools/package-smlib-runtime.ps1` 把准备好的 embeddable Python 目录 + `sidecar.py`
 压成 `runtime.zip`，再由 `build.gradle` 放进平台 jar：
@@ -170,7 +170,13 @@ cmd /c "gradlew.bat build --offline -Psablestopnow.smlibRuntimeZip=.dsh-tmp\smli
 `sablestopnow/smlib/windows-x86_64/runtime.zip`。`SmlibRuntimeResolver` 会把它解压到
 用户目录缓存后启动；不设任何 Python 系统属性时，`SmlibKernelCheck` 直接用内嵌运行时
 通过全部 20 项检查。本机 runtime.zip 为 32,288,577 字节，jar 为 36,929,995 字节。
-Linux/macOS 的嵌入式运行时/zip 仍未制作；当前脚本针对 Windows embeddable 目录。
+打包脚本已通用化：`-PythonDir` 会按 `python.exe` / `python3` / `python` 自动识别
+解释器（也可用 `-PythonExecutable` 显式指定），`-OutZip` 可指向任意平台文件名。
+对准备好的 Linux/macOS 自包含 Python 目录可用同样的命令打包，再用对应的
+`-Psablestopnow.smlibPlatform=linux-x86_64|linux-aarch64|macos-x86_64|macos-aarch64`
+构建平台 jar；`SmlibRuntimeResolver` 解压时会为非 Windows 文件补可执行位。
+**实际 Linux/macOS 运行时目录/zip 仍未制作，也未在对应系统实机验证**；Windows x64
+路径已重新跑通（zip 32,288,577 字节）。
 
 ## 与生产代码的边界
 

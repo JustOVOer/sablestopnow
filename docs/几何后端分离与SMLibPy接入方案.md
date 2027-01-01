@@ -1474,6 +1474,11 @@ ping 延迟。合计 **55 项全部通过**。
     `SmlibKernelClient.open()` 在未配置外部 Python 时自动使用内嵌运行时。
   - 实测：只用 `build/libs/...-windows-x86_64.jar` 启动 harness（不设置 Python/路径
     系统属性），内嵌运行时被解出并运行 → `SMLIB_KERNEL_CHECK=OK checks=20 failures=0`。
+- 打包脚本通用化：`tools/package-smlib-runtime.ps1` 自动识别 `python.exe` / `python3` /
+  `python`（可用 `-PythonExecutable` 显式指定），`-OutZip` 可指向任意平台；build.gradle
+  的 `-Psablestopnow.smlibPlatform` 可传 `linux-x86_64` / `linux-aarch64` /
+  `macos-x86_64` / `macos-aarch64`。Windows x64 路径已复测（zip 32,288,577 字节）；
+  **Linux/macOS 运行时目录尚未制作、未实机验证**。
 - **S3 仍待完成**：Linux/macOS 运行时与全平台打包；取消/超时强杀/优先级强化（sidecar
   进程死亡后下一次 `placeAll` 已会自动重启）；长度前缀或二进制批量帧；生产环境日志/权限策略
   与实机挂载；`EdgeSelector` 法线消歧与完整 tangent chain、拓扑圆棱 axis/start/sweep 等
@@ -1719,8 +1724,9 @@ S3 第二阶段验证（2027-01-01，Java SmlibKernel）：
   → `build/libs/aeronautics-tweaks-toolkit-1.1.1-windows-x86_64.jar`（36,929,995 字节），
   jar 内含 `sablestopnow/smlib/windows-x86_64/runtime.zip`；不设置 Python 系统属性的 Java
   端到端检查仍通过 20 项。
-- 仍缺：Linux/macOS 内嵌运行时；取消/超时强杀/优先级与二进制帧强化（sidecar 进程崩溃后
-  下一次 `placeAll` 自动重启已落地）。
+- 打包脚本已通用化（自动识别 python.exe/python3/python、OutZip/平台参数任意），Windows x64
+  已复测 zip 32,288,577 字节；仍缺：实际 Linux/macOS 内嵌运行时制作与实机验证；取消/超时
+  强杀/优先级与二进制帧强化（sidecar 进程崩溃后下一次 `placeAll` 自动重启已落地）。
 
 S4 过渡第一阶段验证（2027-01-01，SmlibGeometryBackend）：
 - `tools/SmlibBackendCheck.java` 对真实 sidecar 运行 85 项检查，结果
@@ -1791,7 +1797,7 @@ S5 影子对比工具验证（2027-01-01，SmlibParityCheck）：
 - **S2 特征语义**：`geometry/eval/FeatureEvaluator.java`（`evaluateSelected`/`selectedBounds`）；`Solid` 与 `LegacyGeometryBackend` 的对应入口改为转发。
 - **S3 第一阶段**：`tools/smlibpy-backend/sidecar.py`（生产候选 Python sidecar）、`tools/smlibpy-backend/test_sidecar.py`（8 项测试）；更新 `tools/smlibpy-backend/README.md`。
 - **S3 第二阶段**：`geometry/smlib/SmlibKernelClient.java`、`geometry/smlib/SmlibKernel.java`、`tools/SmlibKernelCheck.java`；更新 `tools/verify-all.ps1`（可选 `smlib` 端到端块）。
-- **S3 第三阶段**：`geometry/smlib/SmlibRuntimeResolver.java`、`tools/package-smlib-runtime.ps1`；`build.gradle` 支持 `sablestopnow.smlibRuntimeZip`/`smlibPlatform` 和平台 jar classifier。
+- **S3 第三阶段**：`geometry/smlib/SmlibRuntimeResolver.java`、`tools/package-smlib-runtime.ps1`；`build.gradle` 支持 `sablestopnow.smlibRuntimeZip`/`smlibPlatform` 和平台 jar classifier；打包脚本已自动识别 python.exe/python3/python 并支持任意平台 OutZip。
 - **S3 进程监督第一阶段**：`SmlibKernel.alive()`；`SmlibGeometryBackend` 在崩溃/超时/未知句柄后下一次 `placeAll` 通过 factory 重新打开 sidecar；`SmlibBackendCheck` 增加强杀重启验证。
 - **S4 过渡第一阶段**：`geometry/smlib/SmlibGeometryBackend.java`、`tools/SmlibBackendCheck.java`；`geometry/GeometryRuntime.java` 新增 `-Dsablestopnow.geometry.backend=smlib` 懒加载开关；`tools/verify-all.ps1` 新增 `SmlibBackendCheck`。
 - **S4 拓扑消费第一阶段**：`geometry/eval/GeometryTopologyCache.java`；`Features.of/ofNow` 优先消费后端注册的精确拓扑图；`SmlibGeometryBackend` 在 bake 后注册该图。

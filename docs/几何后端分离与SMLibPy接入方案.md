@@ -1,7 +1,7 @@
 # 立体几何后端分离与 SMLibPy 接入方案
 
 > 状态：**接口与可行性已调研；本轮只新增文档和测试程序，未改任何生产代码。**
-> 日期：2026-12-30
+> 日期：2027-01-01
 > 关联需求：`NextStage/original_requirements.txt` 后端第 1 条（CSG/Manifold 后端分离）。
 > 本轮结论：**可以引入 `smlibpy 0.6.2`，但不能把它当 Java 库直接塞进进程；必须经过
 > “操作级中间层 + 独立 Python sidecar + 局部标准坐标系”。** 现有的草图、特征树、
@@ -69,7 +69,7 @@ Java，后端只提供几何原语。`Solid.placeAll` 具体实现要拆，但�
   决定是否加可选块）；
 - 不实现生产级 sidecar 协议/打包，不在存档格式里写后端数据。
 
-依据：用户 2026-12-30 的指示“先确认接口、分离点和方案，并确认可以引入 smlibpy，
+依据：用户 2027-01-01 的指示“先确认接口、分离点和方案，并确认可以引入 smlibpy，
 先不动代码，不过可以写测试程序”。旧需求原文“只分离、不改逻辑”仍然约束第一阶段；
 替换 smlibpy 是第二阶段及之后的事，不得把两件事混在一个提交里。
 
@@ -1090,7 +1090,7 @@ python -m venv .dsh-tmp\smlibpy-venv
 .dsh-tmp\smlibpy-venv\Scripts\python.exe -m unittest discover -s tools\smlibpy-backend -p "test_*.py" -v
 ```
 
-本机结果（2026-12-30，最后一次全量运行；耗时随机器负载有波动）：
+本机结果（2027-01-01，最后一次全量运行；耗时随机器负载有波动）：
 
 ```text
 Ran 55 tests in 24.581s

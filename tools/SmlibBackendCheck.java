@@ -286,6 +286,33 @@ public final class SmlibBackendCheck {
                 check(near(xb[0], 8.0, 1e-6) && near(xb[3], 10.0, 1e-6),
                         "fillet+mirror copy sits at x=8..10");
             }
+
+            // Fillet EdgeRef points at the cut's id, but its endpoints lie on the
+            // material's top outer edge. Legacy remaps it to the material via the
+            // endpoint-in-box fallback; the Smlib backend must do the same.
+            final UUID bodyRemap = UUID.randomUUID();
+            final Sketch remapSketch = rectangleSketch(bodyRemap, "remap-mat", 0, 0, 2, 2);
+            final Sketch remapCutSketch = rectangleSketch(bodyRemap, "remap-cut", 0.5, 0.5, 1.5, 1.5);
+            final Solid remapMaterial = Solid.create(bodyRemap, remapSketch.id(), 1,
+                    Extrude.Params.oneSided(2));
+            final Solid remapCut = Solid.createCut(bodyRemap, remapCutSketch.id(), 2,
+                    Extrude.Params.oneSided(5));
+            final Solid.Shape.EdgeRef remapEdge = new Solid.Shape.EdgeRef(
+                    remapCut.id(), 2, 0, 2, 2, 2, 2, 1, 0, 0, 0, 0, 1);
+            final Solid remapFillet = Solid.createFillet(bodyRemap, remapSketch.id(), 3, 0.2,
+                    List.of(remapEdge));
+            final List<Solid.Placed> remapped = backend.placeAll(
+                    List.of(remapMaterial, remapCut, remapFillet),
+                    List.of(remapSketch, remapCutSketch));
+            check(remapped.size() == 1, "cut-owned fillet ref remaps to the material");
+            if (remapped.size() == 1) {
+                check(remapped.get(0).solid().id().equals(remapMaterial.id()),
+                        "remapped fillet keeps material view id");
+                check(zeroUv(remapped.get(0).mesh()), "remapped fillet mesh came through Smlib");
+                final double vol = meshVolume(remapped.get(0).mesh());
+                check(vol < 6.0 && vol > 5.9,
+                        "cut-owned fillet ref is applied to material top edge (got " + vol + ")");
+            }
         } catch (final Throwable error) {
             failures++;
             System.out.println("FAIL unexpected: " + error);

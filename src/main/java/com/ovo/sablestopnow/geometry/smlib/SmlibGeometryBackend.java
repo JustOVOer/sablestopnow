@@ -162,19 +162,14 @@ public final class SmlibGeometryBackend implements ModelGeometryBackend, AutoClo
         if (materials.isEmpty()) {
             return List.of();
         }
-        final java.util.Set<UUID> materialIds = new java.util.HashSet<>();
-        for (final Solid material : materials) {
-            materialIds.add(material.id());
-        }
-        // 过渡阶段只支持归属到某个材料的圆角；指向切割/镜像/阵列等源实体的
-        // EdgeRef 交给 legacy，避免静默丢边。
-        for (final Solid fillet : fillets) {
-            for (final Solid.Shape.EdgeRef ref
-                    : ((Solid.Shape.Fillet) fillet.shape()).edges()) {
-                if (!materialIds.contains(ref.solidId())) {
-                    return null;
-                }
-            }
+        cuts.sort(Comparator.comparingInt(Solid::index));
+        fillets.sort(Comparator.comparingInt(Solid::index));
+        // 圆角 EdgeRef 归属：材料 id 直接用；指向切割/基准面/圆角等非材料实体
+        // （或失效 id）时，按旧后端语义用端点落在哪个材料的原始包围盒里重新归属。
+        // 指向镜像/阵列/克隆的 EdgeRef 暂不支持，整体回退。
+        final Map<UUID, List<FilletJob>> filletJobs = new LinkedHashMap<>();
+        if (!remapFilletJobs(fillets, materials, byId, sketches, filletJobs)) {
+            return null;
         }
         // 镜像/阵列的源验证：圆角源需要把圆角棱一起镜像/平移（暂不支持，回退 legacy）；
         // 材料、切割与非几何源可以忽略/参与（镜像体按旧后端 baseEvalOf 已扣全部切割）。
@@ -195,11 +190,10 @@ public final class SmlibGeometryBackend implements ModelGeometryBackend, AutoClo
                 return null;
             }
         }
-        cuts.sort(Comparator.comparingInt(Solid::index));
-        fillets.sort(Comparator.comparingInt(Solid::index));
         final List<Solid.Placed> out = new ArrayList<>();
         for (final Solid material : materials) {
-            final Solid.Placed placed = evaluateMaterial(material, cuts, fillets, sketches);
+            final Solid.Placed placed = evaluateMaterial(material, cuts,
+                    filletJobs.getOrDefault(material.id(), List.of()), sketches);
             if (placed == null) {
                 return null;
             }
@@ -571,9 +565,108 @@ public final class SmlibGeometryBackend implements ModelGeometryBackend, AutoClo
         return new Solid.Placed(view, boxes, edges, mesh, planeNormal);
     }
 
+    private record FilletJob(double radius, List<Solid.Shape.EdgeRef> edges) {
+    }
+
+    private boolean remapFilletJobs(final List<Solid> fillets, final List<Solid> materials,
+                                    final Map<UUID, Solid> byId,
+                                    final Collection<Sketch> sketches,
+                                    final Map<UUID, List<FilletJob>> jobs) {
+        final Map<UUID, double[]> bounds = new LinkedHashMap<>();
+        for (final Solid fillet : fillets) {
+            final Solid.Shape.Fillet f = (Solid.Shape.Fillet) fillet.shape();
+            if (f.edges().isEmpty()) {
+                continue;
+            }
+            final Map<UUID, List<Solid.Shape.EdgeRef>> byMaterial = new LinkedHashMap<>();
+            for (final Solid.Shape.EdgeRef ref : f.edges()) {
+                final Solid src = byId.get(ref.solidId());
+                if (src != null && (src.shape() instanceof Solid.Shape.Mirror
+                        || src.shape() instanceof Solid.Shape.Pattern
+                        || src.shape() instanceof Solid.Shape.Clone)) {
+                    return false; // 镜像/阵列/克隆产物上的圆角需复制棱，暂不支持
+                }
+                Solid target = null;
+                if (src != null && (src.shape() instanceof Solid.Shape.Extrusion
+                        || src.shape() instanceof Solid.Shape.Revolution)) {
+                    target = src;
+                } else {
+                    // 指向切割/基准面/圆角或失效 id：按旧后端语义用棱起点所在材料包围盒
+                    target = materialAtEndpoint(ref, materials, sketches, bounds);
+                }
+                if (target != null) {
+                    byMaterial.computeIfAbsent(target.id(), ignored -> new ArrayList<>()).add(ref);
+                }
+                // target == null：旧后端同样会跳过这条无法归属的棱
+            }
+            for (final Map.Entry<UUID, List<Solid.Shape.EdgeRef>> entry : byMaterial.entrySet()) {
+                jobs.computeIfAbsent(entry.getKey(), ignored -> new ArrayList<>())
+                        .add(new FilletJob(f.radius(), List.copyOf(entry.getValue())));
+            }
+        }
+        return true;
+    }
+
+    @Nullable
+    private Solid materialAtEndpoint(final Solid.Shape.EdgeRef ref, final List<Solid> materials,
+                                     final Collection<Sketch> sketches,
+                                     final Map<UUID, double[]> bounds) {
+        for (final Solid material : materials) {
+            if (!bounds.containsKey(material.id())) {
+                bounds.put(material.id(), rawMaterialBounds(material, sketches));
+            }
+            final double[] b = bounds.get(material.id());
+            if (b == null) {
+                continue;
+            }
+            // 与旧后端 FilletCutter 归属回退相同的 0.05 容差与首点判断
+            if (ref.ax() > b[0] - 0.05 && ref.ax() < b[3] + 0.05
+                    && ref.ay() > b[1] - 0.05 && ref.ay() < b[4] + 0.05
+                    && ref.az() > b[2] - 0.05 && ref.az() < b[5] + 0.05) {
+                return material;
+            }
+        }
+        return null;
+    }
+
+    @Nullable
+    private double[] rawMaterialBounds(final Solid material, final Collection<Sketch> sketches) {
+        final Sketch sketch = material.resolve(sketches);
+        if (sketch == null) {
+            return null;
+        }
+        final Frame3 frame = frameOf(sketch.plane());
+        if (frame == null) {
+            return null;
+        }
+        final Profile2D profile = SketchProfiles.findExactProfile(sketch);
+        if (profile.isEmpty()) {
+            return null;
+        }
+        final BodyHandle handle = createHandle(material, profile, frame);
+        if (handle == null) {
+            return null;
+        }
+        try {
+            final MeasureInfo measure = kernel.measure(handle);
+            if (measure.bbox() == null) {
+                return null;
+            }
+            final Vec3 min = measure.bbox().min();
+            final Vec3 max = measure.bbox().max();
+            return new double[] {min.x(), min.y(), min.z(), max.x(), max.y(), max.z()};
+        } finally {
+            try {
+                kernel.release(handle);
+            } catch (final RuntimeException ignored) {
+                // Best-effort cleanup.
+            }
+        }
+    }
+
     @Nullable
     private Solid.Placed evaluateMaterial(final Solid material, final List<Solid> cuts,
-                                          final List<Solid> fillets,
+                                          final List<FilletJob> fillets,
                                           final Collection<Sketch> sketches) {
         final Sketch materialSketch = material.resolve(sketches);
         if (materialSketch == null) {
@@ -639,16 +732,12 @@ public final class SmlibGeometryBackend implements ModelGeometryBackend, AutoClo
                 handle = next;
             }
 
-            for (final Solid fillet : fillets) {
-                final Solid.Shape.Fillet f = (Solid.Shape.Fillet) fillet.shape();
-                if (f.edges().isEmpty()) {
+            for (final FilletJob job : fillets) {
+                if (job.edges().isEmpty()) {
                     continue;
                 }
-                final List<EdgeSelector> selectors = new ArrayList<>(f.edges().size());
-                for (final Solid.Shape.EdgeRef ref : f.edges()) {
-                    if (!material.id().equals(ref.solidId())) {
-                        continue; // 这条棱归属别的材料
-                    }
+                final List<EdgeSelector> selectors = new ArrayList<>(job.edges().size());
+                for (final Solid.Shape.EdgeRef ref : job.edges()) {
                     final List<Vec3> polyline = new ArrayList<>();
                     for (final double[] p : ref.curvePoints()) {
                         polyline.add(new Vec3(p[0], p[1], p[2]));
@@ -662,10 +751,7 @@ public final class SmlibGeometryBackend implements ModelGeometryBackend, AutoClo
                             ref.isCurve() ? EdgeSelector.Role.TANGENT_CHAIN
                                     : EdgeSelector.Role.ONE_EDGE));
                 }
-                if (selectors.isEmpty()) {
-                    continue;
-                }
-                final BodyHandle next = kernel.fillet(handle, selectors, f.radius());
+                final BodyHandle next = kernel.fillet(handle, selectors, job.radius());
                 owned.add(next);
                 handle = next;
             }

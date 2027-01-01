@@ -567,8 +567,11 @@ public final class Sketch {
             return 2.0 * Math.PI;
         }
         // 180°：每段弧用自己的 cw 位，不能用全局缓存（否则画一条弧，其它弧跟着翻）。
+        // 只选方向，不把角度强改成精确 ±π：圆心/端点略有偏差时，强制 π 会让
+        // 弧的终点对不上相邻线段（精确 B-rep 轮廓出现 1e-5 级的小缝，旧路径靠
+        // 焊接容差掩盖，SMLib 的 make_face 则可能拒收或让旋转轴判定失真）。
         if (Math.abs(ccw - Math.PI) <= 1.0e-2) {
-            return arc.cw() ? -Math.PI : Math.PI;
+            return arc.cw() ? ccw - 2.0 * Math.PI : ccw;
         }
         return ccw > Math.PI ? ccw - 2.0 * Math.PI : ccw;
     }

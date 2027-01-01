@@ -34,7 +34,7 @@ CPython 3.10–3.15 wheel。
 python -m venv .dsh-tmp\smlibpy-venv
 .dsh-tmp\smlibpy-venv\Scripts\python.exe -m pip install -r tools\smlibpy-backend\requirements.txt
 
-# 全部测试（当前 63 项：能力 47 + 原型桥接 8 + S3 生产 sidecar 8）
+# 全部测试（当前 68 项：能力 47 + 原型桥接 8 + S3 生产 sidecar 13）
 .dsh-tmp\smlibpy-venv\Scripts\python.exe -m unittest discover -s tools\smlibpy-backend -p "test_*.py" -v
 ```
 
@@ -57,7 +57,7 @@ python -m venv .dsh-tmp\smlibpy-venv
 | `sidecar_prototype.py` | 仅测试用的 JSON-lines stdio sidecar 原型 |
 | `test_bridge_contract.py` | 启动真实子进程验证握手、坐标换算、句柄、错误与重启语义 |
 | `sidecar.py` | S3 生产候选：JSON-lines 协议、握手、精确保留 Line/Arc/Circle/Bezier 的 Profile2D、局部标准坐标系、extrude/revolve/boolean/transform/fillet/bake/measure/release |
-| `test_sidecar.py` | S3 sidecar 契约测试（8 项）：握手、孔板大坐标、旋转、布尔/空结果、变换、圆角与 bake、精确圆弧/贝塞尔、错误/释放/stdout 隔离 |
+| `test_sidecar.py` | S3 sidecar 契约测试（13 项）：握手、孔板大坐标、旋转、布尔/空结果、变换、圆角与 bake、精确圆弧/贝塞尔、错误/释放/stdout 隔离、开放轮廓闭合、组合近极限圆角、凸凹混合圆角、闭合圆棱接缝无关、失效 EdgeRef 跳过 |
 
 ## 已确认的数据（本机、0.6.2、Python 3.14）
 
@@ -133,7 +133,7 @@ Java 侧已新增 `geometry/smlib/SmlibKernelClient.java` 与 `SmlibKernel.java`
 本地 venv、`build/classes/java/main`、Gson 与 annotations 可用时自动编译并运行它
 （20 项检查），缺失时打印 SKIP。开发路径使用外部 Python；发布路径使用下面的内嵌运行时。
 
-S4 过渡后端 `SmlibGeometryBackend` 的 harness 是 `tools/SmlibBackendCheck.java`（94 项），
+S4 过渡后端 `SmlibGeometryBackend` 的 harness 是 `tools/SmlibBackendCheck.java`（117 项），
 在同一 `smlib` 块中运行（需要 JOML 与 merged Minecraft artifact）；它把真实 Sketches/
 Solids（多材料+cut+fillet、index 切割作用范围、Mirror/Pattern/Clone 副本、Clone 选中
 材料/Cut/圆角子集、Fillet+Mirror、指向切割 id 的 Fillet 重新归属、镜像/阵列产物上的
@@ -147,6 +147,18 @@ Cone/Sphere/Torus 合成 UV）
 box 侧面 UV 非零、半径 1 圆柱 u 跨度约 2π，以及合成 Cone/Sphere/Torus 面的 6 个有限 UV
 值且两轴跨度 >0.05；尚未做实机视觉验证。内部开关为 `-Dsablestopnow.geometry.backend=smlib`；默认仍是
 legacy，且不支持的特征整体回退 legacy。
+
+**实机反馈修复第一轮（2027-01-01）**：真实存档离线回放暴露的圆角/切割问题已在
+sidecar 与 `SmlibGeometryBackend` 修复：曲线 EdgeRef 按几何采样距离匹配（忽略旧网格
+接缝，支持跨圆弧+样条链、被前序圆角截短/包含的棱与失效棱跳过并告警）；`TANGENT_CHAIN`
+用 SMLib 原生 `tangent_chain()`，`propagate=False`；多棱/凸凹混合直接一次
+`Part.fillet`；半径贴近几何极限时用 1e-4/5e-4/1e-3 相对容差重试；切割端面共面时外伸
+0.02，布尔结果按 `[target-tool, target]` 体积区间校验并拒绝静默不切/异常小体积，失败
+按 1.0005/1.002/1.005 扩张重试；旧整圈 `RevolutionCut` 轮廓贴轴的退化情形微移轴心后
+重试；`Sketch.arcSweep` 接近 180° 时保留实际端点扫角。三份本地实机存档离线回放均为
+0 次 legacy fallback（`新的世界2`、`新的世界`、`New World (1)`）；`New World (1)` 有 20+ 个
+已不存在的圆角棱被跳过并记录 warning。仍需重建平台 jar 后在实机确认 CTM/高亮与外观，
+且 UI 圆角/旋转预览等 legacy 曲面兼容路径尚未迁移。
 
 S5 影子对比工具 `tools/SmlibParityCheck.java`（157 项，14 个场景）在同一 `smlib` 块中运行：
 对同一套真实 Solid/Sketch 分别调用 `GeometryRuntime.legacy()` 与 `SmlibGeometryBackend`，

@@ -339,6 +339,108 @@ class SidecarProductionTests(unittest.TestCase):
         self.assertTrue(bezier_body["valid"])
         self.assertAlmostEqual(bezier_body["volume"], 28.8, places=6)
 
+    def test_09_open_region_wire_is_closed_geometrically(self) -> None:
+        # The exact profile layer may omit the final closing segment; a wire
+        # whose endpoints coincide must still become a valid face.
+        outer = [line((0, 0), (2, 0)), line((2, 0), (2, 1)), line((2, 1), (0, 1))]
+        body = self.server.call(
+            "extrude", profile={"regions": [{"outer": outer, "holes": []}]},
+            frame=frame(), spec={"depth_min": 0.0, "depth_max": 1.0},
+        )
+        self.assertTrue(body["valid"])
+        self.assertAlmostEqual(body["volume"], 2.0, places=6)
+
+    def test_10_combined_near_limit_fillet(self) -> None:
+        f = frame(OFFSET)
+        body = self.server.call(
+            "extrude", profile=rectangle_section(-0.5, -0.5, 0.5, 0.5), frame=f,
+            spec={"depth_min": 0.0, "depth_max": 0.2},
+        )
+
+        def w(x: float, y: float, z: float) -> list[float]:
+            return [OFFSET[0] + x, OFFSET[1] + y, OFFSET[2] + z]
+
+        segments = [
+            (w(-0.5, -0.5, 0.2), w(0.5, -0.5, 0.2)),
+            (w(-0.5, -0.5, 0.2), w(-0.5, -0.5, 0.0)),
+            (w(-0.5, -0.5, 0.0), w(0.5, -0.5, 0.0)),
+            (w(0.5, -0.5, 0.2), w(0.5, -0.5, 0.0)),
+        ]
+        selectors = [{"a": a, "b": b, "polyline": [], "face_normal1": [0, 0, 0],
+                      "face_normal2": [0, 0, 0], "role": "ONE_EDGE"} for a, b in segments]
+        # r = 0.1 is exactly half the plate thickness; SMLib correctly rejects
+        # the degenerate exact limit.  The sidecar's 1e-4 tolerance relaxes it
+        # so the old save's combined four-edge fillet still uses SMLib.
+        rounded = self.server.call("fillet", handle=body["handle"], edges=selectors,
+                                   radius=0.1)
+        self.assertTrue(rounded["valid"])
+        self.assertLess(rounded["volume"], body["volume"])
+        self.assertGreater(rounded["faces"], body["faces"])
+
+    def test_11_mixed_convex_concave_fillet_in_one_call(self) -> None:
+        points = [(-4, -4), (4, -4), (4, 0), (0, 0), (0, 4), (-4, 4)]
+        outer = [line(points[i], points[(i + 1) % len(points)])
+                 for i in range(len(points))]
+        body = self.server.call(
+            "extrude", profile={"regions": [{"outer": outer, "holes": []}]},
+            frame=frame(), spec={"depth_min": 0.0, "depth_max": 5.0},
+        )
+        selectors = [
+            {"a": [-4, -4, 0], "b": [-4, -4, 5], "polyline": [],
+             "face_normal1": [0, 0, 0], "face_normal2": [0, 0, 0],
+             "role": "ONE_EDGE"},
+            {"a": [0, 0, 0], "b": [0, 0, 5], "polyline": [],
+             "face_normal1": [0, 0, 0], "face_normal2": [0, 0, 0],
+             "role": "ONE_EDGE"},
+        ]
+        rounded = self.server.call("fillet", handle=body["handle"], edges=selectors,
+                                   radius=0.5)
+        self.assertTrue(rounded["valid"])
+        self.assertGreater(rounded["faces"], body["faces"])
+        # A convex and a concave equal-length round at the same radius remove
+        # and add the same volume, so the total stays unchanged.
+        self.assertAlmostEqual(rounded["volume"], body["volume"], places=6)
+
+    def test_12_closed_curve_selector_ignores_seam(self) -> None:
+        f = frame(OFFSET)
+        body = self.server.call(
+            "extrude", profile=plate_profile(4, 4, 1.0), frame=f,
+            spec={"depth_min": 0.0, "depth_max": 1.0},
+        )
+        seam = 0.7
+        points = [[OFFSET[0] + math.cos(seam + i * 2 * math.pi / 8),
+                   OFFSET[1] + math.sin(seam + i * 2 * math.pi / 8),
+                   OFFSET[2] + 1.0] for i in range(9)]
+        selector = {"a": points[0], "b": points[0], "polyline": points,
+                    "face_normal1": [0, 0, 0], "face_normal2": [0, 0, 0],
+                    "role": "TANGENT_CHAIN"}
+        rounded = self.server.call("fillet", handle=body["handle"], edges=[selector],
+                                   radius=0.1)
+        self.assertTrue(rounded["valid"])
+        self.assertGreater(rounded["faces"], body["faces"])
+        self.assertLess(rounded["volume"], body["volume"])
+
+    def test_13_skip_unresolved_fillet_selector(self) -> None:
+        body = self.server.call(
+            "extrude", profile=rectangle_section(0, 0, 2, 2), frame=frame(),
+            spec={"depth_min": 0.0, "depth_max": 2.0},
+        )
+        stale = {"a": [99, 99, 99], "b": [100, 100, 100], "polyline": [],
+                 "face_normal1": [0, 0, 0], "face_normal2": [0, 0, 0],
+                 "role": "ONE_EDGE"}
+        # Strict callers still get EDGE_NOT_FOUND.
+        err = self.server.call_error("fillet", handle=body["handle"], edges=[stale],
+                                     radius=0.2)
+        self.assertEqual(err["code"], "EDGE_NOT_FOUND")
+        # The Java backend opts into legacy-save tolerance: the stale selector is
+        # skipped, the original geometry is returned, and a warning is reported.
+        out = self.server.call("fillet", handle=body["handle"], edges=[stale],
+                               radius=0.2, skip_unresolved=True)
+        self.assertTrue(out["valid"])
+        self.assertAlmostEqual(out["volume"], 8.0, places=6)
+        self.assertEqual(len(out["warnings"]), 1)
+        self.assertEqual(out["warnings"][0]["code"], "EDGE_NOT_FOUND")
+
     def test_07_errors_release_and_stdout_isolation(self) -> None:
         err = self.server.call_error("measure", handle=99999)
         self.assertEqual(err["code"], "UNKNOWN_HANDLE")

@@ -11,6 +11,7 @@ import com.ovo.sablestopnow.geometry.eval.GeometryUvPolicy;
 import com.ovo.sablestopnow.geometry.smlib.SmlibGeometryBackend;
 import com.ovo.sablestopnow.sketch.Extrude;
 import com.ovo.sablestopnow.sketch.Features;
+import com.ovo.sablestopnow.sketch.Revolve;
 import com.ovo.sablestopnow.sketch.Sketch;
 import com.ovo.sablestopnow.sketch.SketchPlane;
 import com.ovo.sablestopnow.sketch.Solid;
@@ -656,6 +657,212 @@ public final class SmlibBackendCheck {
                 check(near(meshVolume(cfResult.get(0).mesh()), 8.0, 1e-6)
                                 && near(meshVolume(cfResult.get(1).mesh()), 8.0, 1e-6),
                         "clone-product fillet is ignored like legacy (both volumes 8)");
+            }
+
+            // Coplanar cut caps: a through cut whose depth range exactly equals the
+            // target depth must extend past both target faces and stay on SMLib.
+            final UUID bodyCoplanar = UUID.randomUUID();
+            final Sketch cpMatSketch = rectangleSketch(bodyCoplanar, "cp-mat", 0, 0, 2, 2);
+            final Sketch cpCutSketch = rectangleSketch(bodyCoplanar, "cp-cut", 0.5, 0.5, 1.5, 1.5);
+            final Solid cpMaterial = Solid.create(bodyCoplanar, cpMatSketch.id(), 1,
+                    Extrude.Params.oneSided(2));
+            final Solid cpCut = Solid.createCut(bodyCoplanar, cpCutSketch.id(), 2,
+                    Extrude.Params.oneSided(2));
+            final List<Solid.Placed> cpResult = backend.placeAll(
+                    List.of(cpMaterial, cpCut), List.of(cpMatSketch, cpCutSketch));
+            check(cpResult.size() == 1, "coplanar through cut maps to one Placed");
+            if (cpResult.size() == 1) {
+                final SolidMesh.Mesh cpMesh = cpResult.get(0).mesh();
+                check(fromSmlibBackend(cpMesh), "coplanar cut result came from SMLib");
+                check(near(meshVolume(cpMesh), 6.0, 0.03),
+                        "coplanar through cut removes 1x1x2 (got " + meshVolume(cpMesh) + ")");
+            }
+
+            // A cut that fully contains one small material must drop just that
+            // material; the unaffected material stays on SMLib.
+            final UUID bodySwallow = UUID.randomUUID();
+            final Sketch swMatA = rectangleSketch(bodySwallow, "sw-a", 0, 0, 1, 1);
+            final Sketch swMatB = rectangleSketch(bodySwallow, "sw-b", 5, 5, 6, 6);
+            final Sketch swCut = rectangleSketch(bodySwallow, "sw-cut", -0.5, -0.5, 1.5, 1.5);
+            final Solid swA = Solid.create(bodySwallow, swMatA.id(), 1,
+                    Extrude.Params.oneSided(1));
+            final Solid swB = Solid.create(bodySwallow, swMatB.id(), 2,
+                    Extrude.Params.oneSided(1));
+            final Solid swCutSolid = Solid.createCut(bodySwallow, swCut.id(), 3,
+                    Extrude.Params.twoSided(2, 1));
+            final List<Solid.Placed> swResult = backend.placeAll(
+                    List.of(swA, swB, swCutSolid),
+                    List.of(swMatA, swMatB, swCut));
+            check(swResult.size() == 1 && swResult.get(0).solid().id().equals(swB.id()),
+                    "fully swallowed material is dropped, the other survives");
+            if (swResult.size() == 1) {
+                check(fromSmlibBackend(swResult.get(0).mesh()),
+                        "surviving material after swallowed cut uses SMLib");
+                check(near(meshVolume(swResult.get(0).mesh()), 1.0, 1e-4),
+                        "surviving material keeps volume 1");
+            }
+
+            // A pattern copy of a material above an unrelated lower-index cut
+            // must not be deleted by that cut (exact B-rep would otherwise erase
+            // what the old box-based copy evaluation kept).
+            final UUID bodyCopyScope = UUID.randomUUID();
+            final Sketch csMatSketch = rectangleSketch(bodyCopyScope, "scope-mat",
+                    0, 0, 1, 1);
+            final Sketch csCutSketch = rectangleSketch(bodyCopyScope, "scope-cut",
+                    -0.5, -0.5, 1.5, 1.5);
+            final Solid csCut = Solid.createCut(bodyCopyScope, csCutSketch.id(), 1,
+                    Extrude.Params.twoSided(2, 1));
+            final Solid csMaterial = Solid.create(bodyCopyScope, csMatSketch.id(), 10,
+                    Extrude.Params.oneSided(1));
+            final Solid csPattern = Solid.createPattern(bodyCopyScope, csMatSketch.id(), 11,
+                    List.of(new Solid.Shape.Dir(1, 0, 0, 2, 2)),
+                    List.of(csMaterial.id()));
+            final List<Solid.Placed> csResult = backend.placeAll(
+                    List.of(csCut, csMaterial, csPattern),
+                    List.of(csMatSketch, csCutSketch));
+            check(csResult.size() == 2, "index-scoped copy keeps material and one copy");
+            if (csResult.size() == 2) {
+                check(fromSmlibBackend(csResult.get(0).mesh())
+                                && fromSmlibBackend(csResult.get(1).mesh()),
+                        "index-scoped pattern copy stays on SMLib");
+                check(near(meshVolume(csResult.get(0).mesh()), 1.0, 1e-4)
+                                && near(meshVolume(csResult.get(1).mesh()), 1.0, 1e-4),
+                        "lower-index cut does not erase the pattern copy");
+            }
+
+            // Combined convex + concave fillet in one feature, passed directly
+            // to smlibpy: equal radii on equal-length edges cancel in volume.
+            final UUID bodyMixed = UUID.randomUUID();
+            final Sketch mixedSketch = new Sketch(UUID.randomUUID(), bodyMixed, "l-shape",
+                    SketchPlane.base(SketchPlane.Base.FRONT, new Vector3d(0, 0, 0)));
+            mixedSketch.addLine(-4, -4, 4, -4);
+            mixedSketch.addLine(4, -4, 4, 0);
+            mixedSketch.addLine(4, 0, 0, 0);
+            mixedSketch.addLine(0, 0, 0, 4);
+            mixedSketch.addLine(0, 4, -4, 4);
+            mixedSketch.addLine(-4, 4, -4, -4);
+            final Solid mixedMaterial = Solid.create(bodyMixed, mixedSketch.id(), 1,
+                    Extrude.Params.oneSided(5));
+            final Solid.Shape.EdgeRef mixedConvex = new Solid.Shape.EdgeRef(
+                    mixedMaterial.id(), -4, -4, 0, -4, -4, 5, 1, 0, 0, 0, 1, 0);
+            final Solid.Shape.EdgeRef mixedConcave = new Solid.Shape.EdgeRef(
+                    mixedMaterial.id(), 0, 0, 0, 0, 0, 5, 0, 0, 0, 0, 0, 0);
+            final Solid mixedFillet = Solid.createFillet(bodyMixed, mixedSketch.id(), 2, 0.5,
+                    List.of(mixedConvex, mixedConcave));
+            final List<Solid.Placed> mixedResult = backend.placeAll(
+                    List.of(mixedMaterial, mixedFillet), List.of(mixedSketch));
+            check(mixedResult.size() == 1, "mixed convex/concave fillet maps to one Placed");
+            if (mixedResult.size() == 1) {
+                final SolidMesh.Mesh mm = mixedResult.get(0).mesh();
+                check(fromSmlibBackend(mm), "mixed convex/concave fillet stays on SMLib");
+                check(near(meshVolume(mm), 240.0, 0.2),
+                        "mixed equal-radius fillet keeps L-prism volume (got "
+                                + meshVolume(mm) + ")");
+                final Features.Graph g = GeometryTopologyCache.get(mm);
+                check(g != null && g.faces().size() > 8,
+                        "mixed fillet adds fillet faces at the corner");
+            }
+
+            // Four edges around a 0.2-thick plate with r=0.1 (exact half
+            // thickness).  This is the real old-save failure that used to take
+            // the whole body through the legacy CSG fillet fallback.
+            final UUID bodyNearLimit = UUID.randomUUID();
+            final Sketch nlSketch = rectangleSketch(bodyNearLimit, "nl-plate", 0, 0, 1, 1);
+            final Solid nlMaterial = Solid.create(bodyNearLimit, nlSketch.id(), 1,
+                    Extrude.Params.oneSided(0.2));
+            final Solid.Shape.EdgeRef[] nlEdges = {
+                    new Solid.Shape.EdgeRef(nlMaterial.id(), 0, 0, 0.2, 1, 0, 0.2, 0, 0, 0, 0, 0, 0),
+                    new Solid.Shape.EdgeRef(nlMaterial.id(), 0, 0, 0.2, 0, 0, 0, 0, 0, 0, 0, 0, 0),
+                    new Solid.Shape.EdgeRef(nlMaterial.id(), 0, 0, 0, 1, 0, 0, 0, 0, 0, 0, 0, 0),
+                    new Solid.Shape.EdgeRef(nlMaterial.id(), 1, 0, 0.2, 1, 0, 0, 0, 0, 0, 0, 0, 0),
+            };
+            final Solid nlFillet = Solid.createFillet(bodyNearLimit, nlSketch.id(), 2, 0.1,
+                    List.of(nlEdges));
+            final List<Solid.Placed> nlResult = backend.placeAll(
+                    List.of(nlMaterial, nlFillet), List.of(nlSketch));
+            check(nlResult.size() == 1, "near-limit plate fillet maps to one Placed");
+            if (nlResult.size() == 1) {
+                final SolidMesh.Mesh nm = nlResult.get(0).mesh();
+                check(fromSmlibBackend(nm), "near-limit plate fillet stays on SMLib");
+                check(meshVolume(nm) < 0.2 && meshVolume(nm) > 0.15,
+                        "near-limit plate fillet reduces volume (got "
+                                + meshVolume(nm) + ")");
+            }
+
+            // Full-circle selector stored with a seam unrelated to SMLib's
+            // circle seam: matching must use the polyline shape, not endpoints.
+            final UUID bodySeam = UUID.randomUUID();
+            final Sketch seamSketch = rectangleSketch(bodySeam, "hole-plate", 0, 0, 4, 4);
+            seamSketch.addCircle(2, 2, 1);
+            final Solid seamMaterial = Solid.create(bodySeam, seamSketch.id(), 1,
+                    Extrude.Params.oneSided(1));
+            final List<Solid.Placed> seamBase = backend.placeAll(
+                    List.of(seamMaterial), List.of(seamSketch));
+            final double seamBaseVolume = seamBase.size() == 1
+                    ? meshVolume(seamBase.get(0).mesh()) : Double.NaN;
+            final int seamBaseFaces = seamBase.size() == 1
+                    ? GeometryTopologyCache.get(seamBase.get(0).mesh()).faces().size() : -1;
+            final int seamPoints = 9;
+            final double[] seamCurve = new double[seamPoints * 3];
+            for (int i = 0; i < seamPoints; i++) {
+                final double angle = 0.7 + i * 2.0 * Math.PI / (seamPoints - 1);
+                seamCurve[i * 3] = 2.0 + Math.cos(angle);
+                seamCurve[i * 3 + 1] = 2.0 + Math.sin(angle);
+                seamCurve[i * 3 + 2] = 1.0;
+            }
+            final Solid.Shape.EdgeRef seamEdge = new Solid.Shape.EdgeRef(
+                    seamMaterial.id(), seamCurve[0], seamCurve[1], seamCurve[2],
+                    seamCurve[seamPoints * 3 - 3], seamCurve[seamPoints * 3 - 2],
+                    seamCurve[seamPoints * 3 - 1], 0, 0, 0, 0, 0, 0, seamCurve);
+            final Solid seamFillet = Solid.createFillet(bodySeam, seamSketch.id(), 2, 0.1,
+                    List.of(seamEdge));
+            final List<Solid.Placed> seamResult = backend.placeAll(
+                    List.of(seamMaterial, seamFillet), List.of(seamSketch));
+            check(seamResult.size() == 1, "seam-shifted circle fillet maps to one Placed");
+            if (seamResult.size() == 1) {
+                final SolidMesh.Mesh sm = seamResult.get(0).mesh();
+                check(fromSmlibBackend(sm), "seam-shifted circle fillet stays on SMLib");
+                check(Math.abs(meshVolume(sm) - seamBaseVolume) > 1e-4,
+                        "seam-shifted circle fillet changes volume");
+                final Features.Graph g = GeometryTopologyCache.get(sm);
+                check(g != null && g.faces().size() > seamBaseFaces,
+                        "seam-shifted circle fillet adds faces");
+            }
+
+            // Degenerate full-turn RevolutionCut from old saves: the profile
+            // touches the revolve axis (cusp at the axis), its axial ends are
+            // coplanar with the target, and its outer radius is tangent to the
+            // target's side faces.  It must still cut real volume (not silently
+            // keep the box, and not remove the whole box).
+            final UUID bodyDegenerateRev = UUID.randomUUID();
+            final Sketch drMaterialSketch = new Sketch(UUID.randomUUID(), bodyDegenerateRev,
+                    "deg-rev-mat", SketchPlane.base(SketchPlane.Base.FRONT,
+                    new Vector3d(0, 0, -2)));
+            drMaterialSketch.addLine(-1, -1, 1, -1);
+            drMaterialSketch.addLine(1, -1, 1, 1);
+            drMaterialSketch.addLine(1, 1, -1, 1);
+            drMaterialSketch.addLine(-1, 1, -1, -1);
+            final Solid drMaterial = Solid.create(bodyDegenerateRev, drMaterialSketch.id(), 1,
+                    Extrude.Params.oneSided(2));
+            final Sketch drCutSketch = new Sketch(UUID.randomUUID(), bodyDegenerateRev,
+                    "deg-rev-cut", SketchPlane.base(SketchPlane.Base.FRONT,
+                    new Vector3d(0, 0, 0)));
+            drCutSketch.addLine(-1, 1, -1, 0);
+            drCutSketch.addLine(-1, 0, 1, 0);
+            drCutSketch.addLine(1, 0, 1, 1);
+            drCutSketch.addArcPoints(0, 1, -1, 1, 1, 1, false);
+            final Solid drCut = Solid.createRevolutionCut(bodyDegenerateRev,
+                    drCutSketch.id(), 2, new Revolve.Params(-1, 0, 2, 0, 360, 1));
+            final List<Solid.Placed> drResult = backend.placeAll(
+                    List.of(drMaterial, drCut),
+                    List.of(drMaterialSketch, drCutSketch));
+            check(drResult.size() == 1, "degenerate revolution cut maps to one Placed");
+            if (drResult.size() == 1) {
+                final SolidMesh.Mesh dm = drResult.get(0).mesh();
+                check(fromSmlibBackend(dm), "degenerate revolution cut stays on SMLib");
+                check(meshVolume(dm) < 7.9 && meshVolume(dm) > 7.4,
+                        "degenerate revolution cut removes real volume but keeps the box (got "
+                                + meshVolume(dm) + ")");
             }
 
             // Process supervision: kill the sidecar and verify the backend restarts it

@@ -236,7 +236,13 @@ def _wire(curves) -> Wire:
         raise SidecarError("INVALID_PROFILE", "wire must be a non-empty curve array")
     edges = [_curve_edge(curve) for curve in curves]
     try:
-        return Wire(edges)
+        wire = Wire(edges)
+        # Exact sketch profiles may store every boundary curve but omit an
+        # explicit closing segment (the last endpoint coincides with the first).
+        # make_face() requires a closed wire, so close it geometrically here.
+        if not wire.is_closed:
+            wire = wire.close()
+        return wire
     except Exception as exc:
         raise SidecarError("INVALID_PROFILE", f"could not build wire: {exc}") from exc
 
@@ -407,25 +413,168 @@ def _edge_points(edge, count: int = 5):
     return [edge.point_at(i / (count - 1)) for i in range(count)]
 
 
+def _selector_text(selector: dict, a, b, polyline) -> str:
+    return (f"a={tuple(round(v, 6) for v in a)} b={tuple(round(v, 6) for v in b)} "
+            f"polylinePoints={len(polyline)} role={selector.get('role')}")
+
+
+def _point_polyline_distance(point, polyline) -> float:
+    best = float("inf")
+    for index in range(len(polyline) - 1):
+        a = polyline[index]
+        b = polyline[index + 1]
+        abx, aby, abz = b[0] - a[0], b[1] - a[1], b[2] - a[2]
+        length2 = abx * abx + aby * aby + abz * abz
+        if length2 <= 1.0e-24:
+            t = 0.0
+        else:
+            t = ((point[0] - a[0]) * abx + (point[1] - a[1]) * aby
+                 + (point[2] - a[2]) * abz) / length2
+            t = max(0.0, min(1.0, t))
+        dx = a[0] + abx * t - point[0]
+        dy = a[1] + aby * t - point[1]
+        dz = a[2] + abz * t - point[2]
+        distance = math.sqrt(dx * dx + dy * dy + dz * dz)
+        if distance < best:
+            best = distance
+    return best
+
+
+def _curve_match_metrics(edge, polyline, tol: float):
+    """Return (maxDistance, coverage, closedEdge, closedPolyline), or None."""
+    try:
+        start = _to_tuple(edge.start)
+        end = _to_tuple(edge.end)
+        closed_edge = bool(edge.is_closed) or math.dist(start, end) <= tol
+        closed_poly = (len(polyline) >= 3
+                       and math.dist(polyline[0], polyline[-1]) <= max(tol, 1.0e-7))
+        points = polyline[:-1] if closed_edge and closed_poly else polyline
+        count = max(33, len(points) * 3)
+        samples = [_to_tuple(p) for p in _edge_points(edge, count)]
+        if closed_edge:
+            samples.append(samples[0])
+        error = 0.0
+        for point in points:
+            distance = _point_polyline_distance(point, samples)
+            if distance > error:
+                error = distance
+        if closed_edge and closed_poly:
+            coverage = 1.0
+        else:
+            i0 = min(range(len(samples)),
+                     key=lambda i: math.dist(points[0], samples[i]))
+            i1 = min(range(len(samples)),
+                     key=lambda i: math.dist(points[-1], samples[i]))
+            coverage = abs(i1 - i0) / max(1, len(samples) - 1)
+        return error, coverage, closed_edge, closed_poly
+    except Exception:
+        return None
+
+
+def _curve_edge_error(edge, polyline, tol: float) -> float | None:
+    """Match a curved edge against the polyline stored in a legacy EdgeRef.
+
+    The old mesh builder sampled a curve starting at an arbitrary seam and
+    sometimes trimmed a small first/last tessellation step off the visible
+    run.  SMLib stores one analytic/NURBS edge whose seam, parameterisation
+    and end trims therefore need not match the saved polyline.  Match by the
+    geometric distance from the selected points to a dense sample of the
+    actual SMLib edge instead of the (for some B-splines unreliable) kernel
+    closest-point query, and accept a high-coverage sub-span.  Closed edges
+    still require essentially the complete loop.
+    """
+    metrics = _curve_match_metrics(edge, polyline, tol)
+    if metrics is None:
+        return None
+    error, coverage, closed_edge, closed_poly = metrics
+    if error > tol:
+        return None
+    # Reject tiny fragments of a much longer edge.  A legacy mesh curve maps
+    # to one SMLib edge at >= 75% coverage; if it spans several SMLib edges
+    # the caller must resolve the chain instead.
+    if closed_edge:
+        if not closed_poly and coverage < 0.98:
+            return None
+    elif coverage < 0.75:
+        return None
+    return error
+
+
 def _edge_score(edge, a, b, polyline, tol: float) -> float | None:
+    if polyline and len(polyline) >= 2 and edge.geom_type != "line":
+        # Curved selections are matched by shape, independent of the seam or
+        # sampling direction of the old mesh polyline.
+        return _curve_edge_error(edge, polyline, max(tol, 2.0e-3))
     start = _to_tuple(edge.start)
     end = _to_tuple(edge.end)
     direct = max(math.dist(start, a), math.dist(end, b))
     reverse = max(math.dist(start, b), math.dist(end, a))
     if direct > tol and reverse > tol:
         return None
-    chosen = direct <= reverse
-    if polyline and len(polyline) >= 2 and edge.geom_type != "line":
-        samples = _edge_points(edge, len(polyline))
-        ordered = polyline if chosen else list(reversed(polyline))
-        err = max(math.dist(_to_tuple(s), p) for s, p in zip(samples, ordered))
-        if err > tol:
-            return None
-        return err
     return min(direct, reverse)
 
 
-def _resolve_edge(part, selector: dict, origin, tol: float = 1.0e-4):
+def _line_overlap_score(edge, a, b, tol: float) -> float | None:
+    """Match a straight selector when a previous fillet shortened its edge.
+
+    Legacy saves can reference the pre-fillet edge endpoints even after a
+    neighbouring fillet trimmed one end.  The geometric line is still the
+    same; accept a collinear edge whose overlap with the selected segment is
+    substantial and let SMLib fillet the remaining edge.
+    """
+    try:
+        s = _to_tuple(edge.start)
+        e = _to_tuple(edge.end)
+        abx, aby, abz = b[0] - a[0], b[1] - a[1], b[2] - a[2]
+        sell = math.sqrt(abx * abx + aby * aby + abz * abz)
+        ex, ey, ez = e[0] - s[0], e[1] - s[1], e[2] - s[2]
+        elen = math.sqrt(ex * ex + ey * ey + ez * ez)
+        if sell <= 1.0e-12 or elen <= 1.0e-12:
+            return None
+        ux, uy, uz = abx / sell, aby / sell, abz / sell
+        vx, vy, vz = ex / elen, ey / elen, ez / elen
+
+        def distance_to_line(p, o, d):
+            dx, dy, dz = p[0] - o[0], p[1] - o[1], p[2] - o[2]
+            t = dx * d[0] + dy * d[1] + dz * d[2]
+            cx, cy, cz = dx - d[0] * t, dy - d[1] * t, dz - d[2] * t
+            return math.sqrt(cx * cx + cy * cy + cz * cz)
+
+        error = max(distance_to_line(s, a, (ux, uy, uz)),
+                    distance_to_line(e, a, (ux, uy, uz)),
+                    distance_to_line(a, s, (vx, vy, vz)),
+                    distance_to_line(b, s, (vx, vy, vz)))
+        if error > max(tol, 2.0e-3):
+            return None
+        ts = (s[0] - a[0]) * ux + (s[1] - a[1]) * uy + (s[2] - a[2]) * uz
+        te = (e[0] - a[0]) * ux + (e[1] - a[1]) * uy + (e[2] - a[2]) * uz
+        overlap = min(sell, max(ts, te)) - max(0.0, min(ts, te))
+        if overlap <= 1.0e-9:
+            return None
+        coverage = min(overlap / sell, overlap / elen)
+        if coverage < 0.5:
+            return None
+        return error + (1.0 - coverage)
+    except Exception:
+        return None
+
+
+def _curve_contained_score(edge, polyline, tol: float) -> float | None:
+    """Accept the reverse trim: the current SMLib edge is a sub-span of the
+    saved polyline (previous fillets consumed part of the selected curve)."""
+    try:
+        if len(polyline) < 2:
+            return None
+        samples = [_to_tuple(p) for p in _edge_points(edge, 65)]
+        error = max(_point_polyline_distance(p, polyline) for p in samples)
+        if error > max(tol, 2.0e-3):
+            return None
+        return error
+    except Exception:
+        return None
+
+
+def _resolve_edge_whole(part, selector: dict, origin, tol: float = 1.0e-4):
     if not isinstance(selector, dict):
         raise BadRequest("edge selector must be an object")
     a = _sub(_vec3(selector.get("a"), "a"), origin)
@@ -439,14 +588,81 @@ def _resolve_edge(part, selector: dict, origin, tol: float = 1.0e-4):
         score = _edge_score(edge, a, b, polyline, tol)
         if score is not None:
             candidates.append((score, edge))
+    # A legacy "curved edge" polyline may span a tangent chain of several
+    # SMLib edges (for example a hole outline made of a circular arc and a
+    # Bezier).  In that case no single edge contains the whole polyline; the
+    # selected endpoints still lie on one edge of the chain.  SMLib's own
+    # tangent_chain() below expands the selection to the complete run.
+    if not candidates and polyline and selector.get("role") == "TANGENT_CHAIN":
+        chain_tol = max(tol, 2.0e-3)
+        for edge in part.edges():
+            if edge.geom_type == "line":
+                continue
+            samples = [_to_tuple(p) for p in _edge_points(edge, 65)]
+            score = max(_point_polyline_distance(a, samples),
+                        _point_polyline_distance(b, samples))
+            if score <= chain_tol:
+                candidates.append((score, edge))
+    # Previous fillet features may have trimmed one or both ends of an edge
+    # that an older saved feature still references at its original endpoints.
+    # Fall back to a high-overlap/containment match on the current topology.
     if not candidates:
-        raise SidecarError("EDGE_NOT_FOUND", "edge selector did not match an edge")
+        trim_tol = max(tol, 2.0e-3)
+        for edge in part.edges():
+            if not polyline and edge.geom_type == "line":
+                score = _line_overlap_score(edge, a, b, trim_tol)
+            elif polyline and len(polyline) >= 2 and edge.geom_type != "line":
+                score = _curve_contained_score(edge, polyline, trim_tol)
+            else:
+                continue
+            if score is not None:
+                candidates.append((score, edge))
+    if not candidates:
+        detail = ""
+        if polyline and len(polyline) >= 2:
+            try:
+                scored = []
+                for edge in part.edges():
+                    if edge.geom_type == "line":
+                        continue
+                    metrics = _curve_match_metrics(edge, polyline, max(tol, 2.0e-3))
+                    if metrics is None:
+                        continue
+                    error, coverage, closed_edge, _ = metrics
+                    scored.append((error, edge.geom_type, closed_edge, coverage))
+                scored.sort(key=lambda item: item[0])
+                if scored:
+                    detail = "; nearest curves=" + ", ".join(
+                        f"{item[1]}(closed={item[2]},err={item[0]:.6g},cov={item[3]:.3f})"
+                        for item in scored[:3])
+            except Exception:
+                detail = ""
+        raise SidecarError("EDGE_NOT_FOUND",
+                           "edge selector did not match an edge ("
+                           + _selector_text(selector, a, b, polyline) + detail + ")")
     candidates.sort(key=lambda item: item[0])
     if len(candidates) > 1 and candidates[0][0] > candidates[1][0] - 1.0e-9:
-        # Two edges at identical endpoints can still be different face loops;
-        # the caller can disambiguate with adjacent-face normals later.
-        raise SidecarError("EDGE_AMBIGUOUS", "edge selector matched multiple edges")
+        # Two edges at identical endpoints/curves can still be different face
+        # loops; adjacent-face normals can disambiguate them later.
+        raise SidecarError("EDGE_AMBIGUOUS",
+                           "edge selector matched multiple edges ("
+                           + _selector_text(selector, a, b, polyline) + ")")
     return candidates[0][1]
+
+
+def _fillet_radius_attempts(radius: float):
+    """Yield the requested radius, then tiny tolerance relaxations.
+
+    Legacy saves often contain fillets whose radius sits exactly at a
+    geometric limit (for example r = half plate thickness).  SMLib correctly
+    rejects the mathematically degenerate exact limit, while the old CSG
+    special-case silently produced a visual round.  A relative shrink of
+    1e-4 is far below tessellation/save precision and lets the native SMLib
+    fillet build the same geometry without a legacy fallback.
+    """
+    yield radius
+    for delta in (1.0e-4, 5.0e-4, 1.0e-3):
+        yield radius * (1.0 - delta)
 
 
 def _op_fillet(payload: dict) -> dict:
@@ -458,33 +674,69 @@ def _op_fillet(payload: dict) -> dict:
         raise BadRequest("edges must be a non-empty array")
     part = body["part"]
     origin = body["origin"]
+    skip_unresolved = bool(payload.get("skip_unresolved", False))
     edges = []
+    skipped = []
     seen = set()
     for selector in selectors:
-        edge = _resolve_edge(part, selector, origin)
+        try:
+            edge = _resolve_edge_whole(part, selector, origin)
+        except SidecarError as exc:
+            if skip_unresolved and exc.code in ("EDGE_NOT_FOUND", "EDGE_AMBIGUOUS"):
+                skipped.append({"code": exc.code, "message": exc.message})
+                continue
+            raise
         if id(edge) not in seen:
             seen.add(id(edge))
             edges.append(edge)
-            if isinstance(selector, dict) and selector.get("role") == "TANGENT_CHAIN":
-                try:
-                    chain = edge.tangent_chain()
-                    for other in chain:
-                        if id(other) not in seen:
-                            seen.add(id(other))
-                            edges.append(other)
-                except Exception:
-                    pass
-    try:
-        result = part.fillet(edges, radius)
-    except (ModelingError, KernelError) as exc:
-        raise SidecarError("FILLET_FAILED", f"fillet failed: {exc}") from exc
-    except Exception as exc:
-        raise SidecarError("FILLET_FAILED", f"fillet failed: {exc}") from exc
+        if isinstance(selector, dict) and selector.get("role") == "TANGENT_CHAIN":
+            # Let SMLib itself expand a clicked curved run: the native
+            # tangent_chain() also covers neighbouring tangent-continuing
+            # edges.  Straight ONE_EDGE selections stay single edges.
+            try:
+                for other in edge.tangent_chain():
+                    if id(other) not in seen:
+                        seen.add(id(other))
+                        edges.append(other)
+            except Exception:
+                pass
+    # Legacy saves can contain a fillet referencing an edge that an earlier
+    # feature has since removed (for example a curve cut away later).  The
+    # Java backend opts into skipping such stale references so the rest of
+    # the body still evaluates on SMLib; diagnostics are returned in
+    # "warnings" and logged by the Java side.
+    if not edges:
+        summary = _summary(_store(part, origin))
+        if skipped:
+            summary["warnings"] = skipped
+        return summary
+    # All tangent propagation is now explicit through SMLib's tangent_chain();
+    # pass propagate=False so a straight edge in the same feature is not
+    # silently extended into unrelated tangent neighbours.
+    last_error = None
+    for attempt_radius in _fillet_radius_attempts(radius):
+        try:
+            result = part.fillet(edges, attempt_radius, propagate=False)
+            break
+        except (ModelingError, KernelError) as exc:
+            last_error = exc
+            # Only near-limit/numeric failures are worth a tolerance retry.
+            if "radius may be too large" not in str(exc) and "fillet failed" not in str(exc):
+                break
+        except Exception as exc:
+            raise SidecarError("FILLET_FAILED", f"fillet failed: {exc}") from exc
+    else:
+        result = None
+    if result is None:
+        raise SidecarError("FILLET_FAILED", f"fillet failed: {last_error}") from last_error
     if len(result.faces()) == 0:
         raise SidecarError("EMPTY_RESULT", "fillet result has no faces")
     if not result.is_valid():
         raise SidecarError("INVALID_RESULT", "fillet result is invalid")
-    return _summary(_store(result, origin))
+    summary = _summary(_store(result, origin))
+    if skipped:
+        summary["warnings"] = skipped
+    return summary
 
 
 def _topology(part, origin) -> dict:

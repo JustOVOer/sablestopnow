@@ -35,6 +35,7 @@ import java.util.ArrayList;
 import java.util.List;
 import java.util.Locale;
 import java.util.Map;
+import java.util.concurrent.atomic.AtomicLong;
 
 /**
  * S3：通过 {@link SmlibKernelClient} 实现 {@link GeometryKernel}。所有长度/角度
@@ -42,6 +43,9 @@ import java.util.Map;
  * {@link GeometryError}，{@link #bake} 失败时返回带错误的 {@link BakeResult}。
  */
 public final class SmlibKernel implements GeometryKernel {
+
+    private static final AtomicLong FILLET_WARNINGS = new AtomicLong();
+    private static final int MAX_FILLET_WARNING_LOGS = 20;
 
     private final SmlibKernelClient client;
     private final BackendInfo info;
@@ -118,6 +122,10 @@ public final class SmlibKernel implements GeometryKernel {
         final JsonObject result = client.request("fillet", req -> {
             req.addProperty("handle", requireHandle(target).id());
             req.addProperty("radius", radius);
+            // Old saves may reference an edge removed/replaced by an earlier
+            // feature.  The sidecar skips only those selectors and reports
+            // them as warnings; the rest of the body stays on SMLib.
+            req.addProperty("skip_unresolved", true);
             final JsonArray list = new JsonArray();
             for (final EdgeSelector edge : edges) {
                 final JsonObject item = new JsonObject();
@@ -135,7 +143,28 @@ public final class SmlibKernel implements GeometryKernel {
             }
             req.add("edges", list);
         });
+        logFilletWarnings(result);
         return handleOf(result);
+    }
+
+    private static void logFilletWarnings(final JsonObject result) {
+        if (result == null || !result.has("warnings")
+                || !result.get("warnings").isJsonArray()) {
+            return;
+        }
+        for (final JsonElement element : result.getAsJsonArray("warnings")) {
+            final long count = FILLET_WARNINGS.incrementAndGet();
+            if (count <= MAX_FILLET_WARNING_LOGS) {
+                final String message = element.isJsonObject()
+                        && element.getAsJsonObject().has("message")
+                        ? element.getAsJsonObject().get("message").getAsString()
+                        : element.toString();
+                System.err.println("[sablestopnow][smlib] skipped stale fillet edge: "
+                        + message);
+            } else if (count == MAX_FILLET_WARNING_LOGS + 1) {
+                System.err.println("[sablestopnow][smlib] additional skipped-edge warnings suppressed");
+            }
+        }
     }
 
     @Override

@@ -1,6 +1,6 @@
 # 立体几何后端分离与 SMLibPy 接入方案
 
-> 状态：**2027-01-01：许可已统一为 MIT；S0 完成；S1 门面/legacy/外部调用点已落地；S2 进行中：精确 Profile2D、GeometryKernel 契约 DTO、GeometryOutputAdapter 与 FeatureEvaluator.evaluateSelected 已落地，剩余 FeatureEvaluator 的 placeAll 编排与 legacy kernel；S3 已有 Python sidecar、Java SmlibKernel/客户端与 Windows x64 内嵌运行时 jar（20 项 Java 端到端检查全过），sidecar 进程死亡后下一次调用会自动重启，请求超时会杀死 sidecar；S4 已有过渡后端 SmlibGeometryBackend（多材料+cut+fillet+Mirror/Pattern/Clone + Java 侧 UV 第一阶段，默认 legacy，`-Dsablestopnow.geometry.backend=smlib` 内部开关，94 项检查全过）并让 `Features.of/ofNow` 直接消费其精确拓扑图；S5 已有 legacy-vs-Smlib 影子对比工具 SmlibParityCheck（157 项，14 个场景）与进程内影子开关 `-Dsablestopnow.geometry.backend=shadow`；实机验收清单见 `docs/SMLib后端实机验收清单.md`——详见 §7。**
+> 状态：**2027-01-01：许可已统一为 MIT；S0 完成；S1 门面/legacy/外部调用点已落地；S2 进行中：精确 Profile2D、GeometryKernel 契约 DTO、GeometryOutputAdapter 与 FeatureEvaluator.evaluateSelected 已落地，剩余 FeatureEvaluator 的 placeAll 编排与 legacy kernel；S3 已有 Python sidecar、Java SmlibKernel/客户端与 Windows x64 内嵌运行时 jar（20 项 Java 端到端检查全过），sidecar 进程死亡后下一次调用会自动重启，请求超时会杀死 sidecar；S4 已有过渡后端 SmlibGeometryBackend（多材料+cut+fillet+Mirror/Pattern/Clone + Java 侧 UV 第一阶段，默认 legacy，`-Dsablestopnow.geometry.backend=smlib` 内部开关，117 项检查全过）并让 `Features.of/ofNow` 直接消费其精确拓扑图；S5 已有 legacy-vs-Smlib 影子对比工具 SmlibParityCheck（157 项，14 个场景）与进程内影子开关 `-Dsablestopnow.geometry.backend=shadow`；实机验收清单见 `docs/SMLib后端实机验收清单.md`。实机反馈第一轮已修圆角/切割/退化旋转切割/精确圆弧等（3 份本地存档离线回放 0 次 legacy fallback，Python 68 项、BackendCheck 117 项、ParityCheck 157 项全过），详见 §7 末尾“S5 实机反馈修复第一轮”。**
 > 日期：2027-01-01
 > 关联需求：`NextStage/original_requirements.txt` 后端第 1 条（CSG/Manifold 后端分离）。
 > 本轮结论：**可以引入 `smlibpy 0.6.2`，但不能把它当 Java 库直接塞进进程；必须经过
@@ -8,7 +8,7 @@
 > 装配/零件、UI 都不需要重写，需要拔掉的不是“全部几何代码”，而是
 > **基础体生成 + 布尔 + 圆角 + 拓扑/网格/精确测量** 这一整块内核。
 >
-> 配套测试：`tools/smlibpy-backend/`（63 项全部通过：能力 47 + 原型桥接 8 + S3 sidecar 8，详见 §9）。
+> 配套测试：`tools/smlibpy-backend/`（68 项全部通过：能力 47 + 原型桥接 8 + S3 sidecar 13，详见 §9）。
 >
 > **发布硬约束（2027-01-01 用户确认）**：最终发布的 mod 必须是玩家下载正确版本后
 > 放进 `mods` 文件夹即可使用；**不能要求玩家自行安装 Python/Node，也不应依赖首次
@@ -1835,6 +1835,45 @@ S5 影子对比工具验证（2027-01-01，SmlibParityCheck）：
   其注册的精确拓扑图**。下一步是 Linux/macOS 运行时与全平台打包、进程监督强化、S2 剩余的
   FeatureEvaluator.placeAll 与 LegacyGeometryKernel，以及 S4 的 UV/拾取/动画/碰撞消费者接入；
   仍不得在未实机验收前切换默认后端。
+
+### S5 实机反馈修复第一轮（2027-01-01）
+
+用户以 `-Dsablestopnow.geometry.backend=smlib` 启动实机，确认 JVM 属性与游戏子进程内的
+内嵌运行时 sidecar 已生效。旧模型圆角出现大量 `FILLET_FAILED` → legacy 回退，同时反馈
+切割偶尔残留一个面、CTM 边框只在鼠标悬停后出现且高亮滞后。用三份本地实机存档
+（`新的世界2`、`新的世界`、`New World (1)`）的离线回放驱动修复：
+
+- **圆角直接走 smlibpy**：不再移植旧 CSG/Manifold 的楔块特例。`TANGENT_CHAIN` 用 SMLib
+  原生 `Edge.tangent_chain()` 展开（`propagate=False`，直线 `ONE_EDGE` 不被传播）；同一
+  特征的多棱/凸凹混合交给一次 `Part.fillet`；曲线选择器按几何采样距离匹配，不依赖旧
+  网格的接缝/采样，能匹配跨圆弧+贝塞尔链、被前序圆角截短或被包含的棱；半径恰在几何
+  极限（旧存档 0.05/0.07/0.1，如板厚一半）时按 1e-4/5e-4/1e-3 相对容差微缩重试；
+  前序特征已删除的旧 EdgeRef 由 Java 请求 `skip_unresolved=true` 跳过，由 sidecar 返回
+  warnings 并在 Java 日志中记录，而不是整 body 回退 legacy。sidecar 默认仍是严格模式
+  （不传该标志时 `EDGE_NOT_FOUND` 仍失败）。
+- **切割**：
+  - 挤出切割端面与当前目标投影边界重合（1e-4 内）时向外多伸 0.02，避免刀面与目标共面；
+  - 布尔结果按 `[target-tool, target]` 体积区间校验，拒绝 SMLib 在退化刀具上返回的
+    静默不改动或异常小体积；失败时按 1.0005/1.002/1.005 扩张刀具重试；
+  - 同草图同区间（或更长）的切割直接判定材料被完全切掉；缺草图/空精确轮廓的材料与
+    切割按旧后端语义跳过，不再触发整 body 回退；
+  - 镜像/阵列副本的切割按材料 index 作用域处理：低于材料的切割不再把副本删掉（旧
+    后端因盒近似保留的副本现在与主材料语义一致）；
+  - 旧整圈 `RevolutionCut` 中轮廓贴轴的退化情形，微移轴心（约 1e-4 相对量）生成干净
+    刀具后重试；布尔失败/无效结果不会再被当作成功。
+- **精确圆弧**：`Sketch.arcSweep` 在接近 180° 时只选择方向，不再把扫角强制为精确 ±π，
+  修复圆心/端点小偏差导致轮廓闭合差 1e-5 级、进而使整圈旋转切割轴判定失真的问题。
+- **CTM/高亮**：上述修复使三份本地实机存档离线回放均为 **0 次 legacy fallback**；SMLib
+  成功路径登记精确拓扑图（`GeometryTopologyCache`），`Features.of` 不再需要为这些模型
+  异步重建 4 秒级特征图——预期解释并消除 CTM 边框只在悬停后出现/高亮滞后，仍需要重建
+  平台 jar 后在真实客户端确认。
+- **验证**：Python 68 项（能力 47 + 桥接 8 + sidecar 13）全过；
+  `SMLIB_BACKEND_CHECK=OK checks=117`；`SMLIB_PARITY_CHECK=OK checks=157`；
+  `新的世界2`、`新的世界`、`New World (1)` 离线回放 fallback 均为 0；`New World (1)`
+  的 7a3d91b1 复杂模型有 20+ 个已不存在的旧圆角棱被跳过并记录 warning。
+- **仍未完成**：重建 Windows 平台 jar 后重开实机确认 CTM/高亮；UI 圆角/旋转预览与
+  `filletQuadrant/filletPreviewTriangles/revolveContours` 仍在 legacy 兼容方法，后续需
+  继续用 smlibpy 替换；Linux/macOS 运行时与 USD BRep notices 仍未做。
 
 ---
 

@@ -1,11 +1,15 @@
 package com.ovo.sablestopnow.geometry.smlib;
 
 import com.ovo.sablestopnow.geometry.GeometryRuntime;
+import com.ovo.sablestopnow.geometry.api.Arc2;
 import com.ovo.sablestopnow.geometry.api.BackendInfo;
 import com.ovo.sablestopnow.geometry.api.BakeResult;
 import com.ovo.sablestopnow.geometry.api.BakeSpec;
+import com.ovo.sablestopnow.geometry.api.Bezier2;
 import com.ovo.sablestopnow.geometry.api.BodyHandle;
 import com.ovo.sablestopnow.geometry.api.BooleanOp;
+import com.ovo.sablestopnow.geometry.api.Circle2;
+import com.ovo.sablestopnow.geometry.api.Curve2D;
 import com.ovo.sablestopnow.geometry.api.EdgeSelector;
 import com.ovo.sablestopnow.geometry.api.ExtrudeSpec;
 import com.ovo.sablestopnow.geometry.api.FilletPreviewSpec;
@@ -13,9 +17,11 @@ import com.ovo.sablestopnow.geometry.api.Frame3;
 import com.ovo.sablestopnow.geometry.api.GeometryError;
 import com.ovo.sablestopnow.geometry.api.GeometryKernel;
 import com.ovo.sablestopnow.geometry.api.GeometryKernelException;
+import com.ovo.sablestopnow.geometry.api.Line2;
 import com.ovo.sablestopnow.geometry.api.MeasureInfo;
 import com.ovo.sablestopnow.geometry.api.ModelGeometryBackend;
 import com.ovo.sablestopnow.geometry.api.Profile2D;
+import com.ovo.sablestopnow.geometry.api.Region2D;
 import com.ovo.sablestopnow.geometry.api.RevolveSpec;
 import com.ovo.sablestopnow.geometry.api.TessellationSpec;
 import com.ovo.sablestopnow.geometry.api.TopologyInfo;
@@ -45,6 +51,7 @@ import java.util.Comparator;
 import java.util.LinkedHashMap;
 import java.util.List;
 import java.util.Map;
+import java.util.Optional;
 import java.util.UUID;
 import java.util.concurrent.atomic.AtomicLong;
 import java.util.function.Predicate;
@@ -266,12 +273,12 @@ public final class SmlibGeometryBackend implements ModelGeometryBackend, AutoClo
         }
         final List<Solid.Placed> out = new ArrayList<>();
         for (final Solid material : materials) {
-            final Solid.Placed placed = evaluateMaterial(material, cuts,
+            final Optional<Solid.Placed> placed = evaluateMaterial(material, cuts,
                     filletJobs.getOrDefault(material.id(), List.of()), sketches);
             if (placed == null) {
                 return null;
             }
-            out.add(placed);
+            placed.ifPresent(out::add);
         }
         // 镜像：源使用"拉伸+切割之后、圆角之前"的几何；每个源单独输出。
         for (final Solid mirror : mirrors) {
@@ -526,15 +533,15 @@ public final class SmlibGeometryBackend implements ModelGeometryBackend, AutoClo
         try {
             final Sketch materialSketch = material.resolve(sketches);
             if (materialSketch == null) {
-                return null;
+                return List.of();
             }
             final Frame3 frame = frameOf(materialSketch.plane());
             if (frame == null) {
-                return null;
+                return List.of();
             }
             final Profile2D materialProfile = SketchProfiles.findExactProfile(materialSketch);
             if (materialProfile.isEmpty()) {
-                return null;
+                return List.of();
             }
             BodyHandle base = createHandle(material, materialProfile, frame);
             if (base == null) {
@@ -542,27 +549,46 @@ public final class SmlibGeometryBackend implements ModelGeometryBackend, AutoClo
             }
             owned.add(base);
             for (final Solid cut : cuts) {
+                if (material.index() >= cut.index()) {
+                    // A copy of a material must not be cut by a cut feature
+                    // below that material in the tree.  The old backend's
+                    // optimistic box subtraction sometimes left the copy
+                    // behind anyway; an exact B-rep boolean would delete it.
+                    // Applying the same index scope as the main material keeps
+                    // the copy and the source semantically identical.
+                    continue;
+                }
+                if (cutFullyCoversMaterial(material, cut)) {
+                    return List.of();
+                }
                 final Sketch cutSketch = cut.resolve(sketches);
                 if (cutSketch == null) {
-                    return null;
+                    continue; // 旧后端对缺草图的切割也是跳过
                 }
                 final Frame3 cutFrame = frameOf(cutSketch.plane());
                 if (cutFrame == null) {
-                    return null;
+                    continue;
                 }
                 final Profile2D cutProfile = SketchProfiles.findExactProfile(cutSketch);
                 if (cutProfile.isEmpty()) {
-                    return null;
+                    continue;
                 }
-                final BodyHandle tool = createHandle(cut, cutProfile, cutFrame);
+                final BodyHandle tool = createCutTool(cut, cutProfile, cutFrame, base);
                 if (tool == null) {
                     return null;
                 }
                 owned.add(tool);
-                final BodyHandle next = kernel.booleanOp(BooleanOp.DIFFERENCE, base,
-                        List.of(tool));
-                owned.add(next);
-                base = next;
+                try {
+                    final BodyHandle next = booleanCut(cut, cutProfile, cutFrame, base, tool,
+                            owned);
+                    owned.add(next);
+                    base = next;
+                } catch (final GeometryKernelException error) {
+                    if (error.error().code() == GeometryError.Code.EMPTY_RESULT) {
+                        return List.of();
+                    }
+                    throw error;
+                }
             }
             final Vector3d planeNormal = materialSketch.plane() == null
                     ? null : materialSketch.plane().normal();
@@ -604,6 +630,355 @@ public final class SmlibGeometryBackend implements ModelGeometryBackend, AutoClo
                 } catch (final RuntimeException ignored) {
                     // Best-effort cleanup; fallback handles sidecar failures.
                 }
+            }
+        }
+    }
+
+    /**
+     * 创建切割工具。轴对齐/共面的刀口会让精确 B-rep 布尔看到“刀面与体面重合”；
+     * 当刀的某一端正好落在当前目标的投影边界上时，把该端多伸出去 0.02，
+     * 让它像真实刀具一样穿过表面，而不是与表面齐平。
+     *
+     * <p>只在端面与目标边界重合（1e-4 内）时外伸；盲切/仍停在目标内部的端面
+     * 保持原深度，不会把盲孔切穿。
+     */
+    private BodyHandle createCutTool(final Solid cut, final Profile2D profile,
+                                     final Frame3 frame, final BodyHandle target) {
+        if (cut.shape() instanceof final Solid.Shape.Cut extruded) {
+            final double[] range = extendCutRange(extruded.params().depthRange(), frame, target);
+            return kernel.extrude(profile, frame, new ExtrudeSpec(range[0], range[1]));
+        }
+        if (cut.shape() instanceof final Solid.Shape.RevolutionCut revolved) {
+            return kernel.revolve(profile, frame, revolveSpec(revolved.params()));
+        }
+        return null;
+    }
+
+    private double[] extendCutRange(final double[] range, final Frame3 frame,
+                                    final BodyHandle target) {
+        try {
+            final MeasureInfo measure = kernel.measure(target);
+            if (measure == null || measure.bbox() == null) {
+                return range;
+            }
+            final Vec3 min = measure.bbox().min();
+            final Vec3 max = measure.bbox().max();
+            final Vec3 n = frame.n();
+            final double length = Math.sqrt(n.x() * n.x() + n.y() * n.y() + n.z() * n.z());
+            if (!(length > 1.0e-12)) {
+                return range;
+            }
+            final double nx = n.x() / length;
+            final double ny = n.y() / length;
+            final double nz = n.z() / length;
+            final Vec3 origin = frame.origin();
+            double tmin = Double.MAX_VALUE;
+            double tmax = -Double.MAX_VALUE;
+            for (int i = 0; i < 8; i++) {
+                final double x = (i & 1) == 0 ? min.x() : max.x();
+                final double y = (i & 2) == 0 ? min.y() : max.y();
+                final double z = (i & 4) == 0 ? min.z() : max.z();
+                final double t = (x - origin.x()) * nx + (y - origin.y()) * ny
+                        + (z - origin.z()) * nz;
+                tmin = Math.min(tmin, t);
+                tmax = Math.max(tmax, t);
+            }
+            double lo = range[0];
+            double hi = range[1];
+            final double tolerance = 1.0e-4;
+            final double margin = 0.02;
+            if (Math.abs(lo - tmin) <= tolerance && lo <= tmax + tolerance) {
+                lo = Math.min(lo, tmin - margin);
+            }
+            if (Math.abs(hi - tmax) <= tolerance && hi >= tmin - tolerance) {
+                hi = Math.max(hi, tmax + margin);
+            }
+            if (lo < hi) {
+                return new double[] {lo, hi};
+            }
+        } catch (final RuntimeException ignored) {
+            // Measurement is only an optimization; an exact-range cut may still work.
+        }
+        return range;
+    }
+
+    /**
+     * 同草图同区间（或更长）的切割体覆盖整个材料时，精确布尔本应返回空；
+     * 但刀面与材料所有侧面完全共面时 SMLib 会报 BOOLEAN_FAILED。这里在
+     * 调用内核前直接判定“材料被完全切掉”，与旧后端留下的可见结果不同：
+     * 旧后端因盒近似偶尔会留下不可见/半截材料（save 中见过 boxes=0 但仍渲染）。
+     */
+    private static boolean cutFullyCoversMaterial(final Solid material, final Solid cut) {
+        if (!material.sketchId().equals(cut.sketchId())) {
+            return false;
+        }
+        if (material.shape() instanceof final Solid.Shape.Extrusion extrusion
+                && cut.shape() instanceof final Solid.Shape.Cut cutter) {
+            final double[] m = extrusion.params().depthRange();
+            final double[] c = cutter.params().depthRange();
+            return c[0] <= m[0] + 1.0e-6 && c[1] >= m[1] - 1.0e-6;
+        }
+        if (material.shape() instanceof final Solid.Shape.Revolution revolution
+                && cut.shape() instanceof final Solid.Shape.RevolutionCut cutter) {
+            return revolution.params().equals(cutter.params());
+        }
+        return false;
+    }
+
+    private static boolean isBooleanRetryCode(final GeometryError.Code code) {
+        return code == GeometryError.Code.BOOLEAN_FAILED
+                || code == GeometryError.Code.INVALID_RESULT;
+    }
+
+    private static double volumeTolerance(final double targetVolume, final double toolVolume) {
+        return Math.max(1.0e-7, (Math.abs(targetVolume) + Math.abs(toolVolume)) * 1.0e-8);
+    }
+
+    private static GeometryKernelException invalidBooleanVolume(final String detail) {
+        return new GeometryKernelException(new GeometryError(
+                GeometryError.Code.INVALID_RESULT, "boolean",
+                "difference result volume is impossible (" + detail + ")"));
+    }
+
+    /** 差值运算的结果体积只能在 [target-tool, target] 之间。 */
+    private boolean booleanVolumeValid(final double targetVolume, final double toolVolume,
+                                       final BodyHandle result, final boolean allowNoop) {
+        final MeasureInfo measure = kernel.measure(result);
+        if (measure == null) {
+            return false;
+        }
+        final double resultVolume = measure.volume();
+        if (!Double.isFinite(resultVolume) || resultVolume < 0.0) {
+            return false;
+        }
+        final double tolerance = volumeTolerance(targetVolume, toolVolume);
+        if (resultVolume > targetVolume + tolerance) {
+            return false;
+        }
+        if (resultVolume < targetVolume - toolVolume - tolerance) {
+            return false;
+        }
+        return allowNoop || resultVolume < targetVolume
+                - Math.max(1.0e-9, Math.abs(targetVolume) * 1.0e-9);
+    }
+
+    /**
+     * 相切的旧切割刀面（例如圆弧刀具刚好擦到材料面）会让精确布尔拒绝。
+     * 首次失败后用刀具体包围盒中心等比放大极小的相对量重试，足以打断相切/
+     * 共面接触而不改变可见尺寸；每次结果都用体积上下界校验，避免 SMLib 在
+     * 退化刀具上返回“原样不动”或异常小体积时被当成成功。
+     */
+    private BodyHandle booleanDifference(final BodyHandle target, final BodyHandle tool,
+                                         final List<BodyHandle> owned) {
+        final MeasureInfo targetMeasure = kernel.measure(target);
+        final MeasureInfo toolMeasure = kernel.measure(tool);
+        if (targetMeasure == null || toolMeasure == null) {
+            return kernel.booleanOp(BooleanOp.DIFFERENCE, target, List.of(tool));
+        }
+        final double targetVolume = targetMeasure.volume();
+        final double toolVolume = toolMeasure.volume();
+        final double tolerance = volumeTolerance(targetVolume, toolVolume);
+        GeometryKernelException last = null;
+        try {
+            final BodyHandle first = kernel.booleanOp(BooleanOp.DIFFERENCE, target,
+                    List.of(tool));
+            if (booleanVolumeValid(targetVolume, toolVolume, first, true)) {
+                return first;
+            }
+            owned.add(first);
+            last = invalidBooleanVolume("first attempt");
+        } catch (final GeometryKernelException error) {
+            if (error.error().code() == GeometryError.Code.EMPTY_RESULT
+                    && toolVolume >= targetVolume - tolerance) {
+                throw error; // genuinely removed the whole material
+            }
+            if (isBooleanRetryCode(error.error().code())
+                    || error.error().code() == GeometryError.Code.EMPTY_RESULT) {
+                last = isBooleanRetryCode(error.error().code()) ? error
+                        : invalidBooleanVolume("empty result from an undersized tool");
+            } else {
+                throw error;
+            }
+        }
+        final MeasureInfo measure = toolMeasure;
+        if (measure.bbox() == null) {
+            throw last == null ? invalidBooleanVolume("no tool bbox") : last;
+        }
+        final Vec3 min = measure.bbox().min();
+        final Vec3 max = measure.bbox().max();
+        final Vec3 center = new Vec3((min.x() + max.x()) * 0.5,
+                (min.y() + max.y()) * 0.5, (min.z() + max.z()) * 0.5);
+        for (final double factor : new double[] {1.0005, 1.002, 1.005}) {
+            final BodyHandle expanded = kernel.transform(tool,
+                    new TransformSpec.Scale(center, factor));
+            owned.add(expanded);
+            final double expandedVolume = toolVolume * factor * factor * factor;
+            try {
+                final BodyHandle result = kernel.booleanOp(BooleanOp.DIFFERENCE, target,
+                        List.of(expanded));
+                if (booleanVolumeValid(targetVolume, expandedVolume, result, false)) {
+                    return result;
+                }
+                owned.add(result);
+                last = invalidBooleanVolume("expanded attempt " + factor);
+            } catch (final GeometryKernelException error) {
+                if (error.error().code() == GeometryError.Code.EMPTY_RESULT
+                        && expandedVolume >= targetVolume
+                        - volumeTolerance(targetVolume, expandedVolume)) {
+                    throw error;
+                }
+                if (isBooleanRetryCode(error.error().code())
+                        || error.error().code() == GeometryError.Code.EMPTY_RESULT) {
+                    last = isBooleanRetryCode(error.error().code()) ? error
+                            : invalidBooleanVolume("expanded empty result");
+                } else {
+                    throw error;
+                }
+            }
+        }
+        throw last == null ? invalidBooleanVolume("no valid attempt") : last;
+    }
+
+    /** 旋转切割：贴轴退化轮廓优先用微移轴心的干净刀具，再走布尔容错重试。 */
+    private BodyHandle booleanCut(final Solid cut, final Profile2D profile, final Frame3 frame,
+                                  final BodyHandle target, final BodyHandle tool,
+                                  final List<BodyHandle> owned) {
+        if (cut.shape() instanceof final Solid.Shape.RevolutionCut revolved
+                && profileTouchesAxis(profile, revolved.params())) {
+            final BodyHandle shifted = shiftedRevolutionTool(profile, frame, revolved.params());
+            if (shifted != null) {
+                owned.add(shifted);
+                try {
+                    return booleanDifference(target, shifted, owned);
+                } catch (final GeometryKernelException error) {
+                    if (!isBooleanRetryCode(error.error().code())) {
+                        throw error;
+                    }
+                }
+            }
+        }
+        try {
+            return booleanDifference(target, tool, owned);
+        } catch (final GeometryKernelException error) {
+            if (!(cut.shape() instanceof final Solid.Shape.RevolutionCut revolved)
+                    || !isBooleanRetryCode(error.error().code())) {
+                throw error;
+            }
+            final BodyHandle shifted = shiftedRevolutionTool(profile, frame, revolved.params());
+            if (shifted == null) {
+                throw error;
+            }
+            owned.add(shifted);
+            return booleanDifference(target, shifted, owned);
+        }
+    }
+
+    private static boolean profileTouchesAxis(final Profile2D profile,
+                                              final Revolve.Params params) {
+        final double dirLength = Math.hypot(params.dirU(), params.dirV());
+        if (!(dirLength > 1.0e-12)) {
+            return false;
+        }
+        final double perpU = -params.dirV() / dirLength;
+        final double perpV = params.dirU() / dirLength;
+        final List<double[]> points = new ArrayList<>();
+        for (final Region2D region : profile.regions()) {
+            sampleCurves(region.outer(), points);
+            for (final List<Curve2D> hole : region.holes()) {
+                sampleCurves(hole, points);
+            }
+        }
+        double minDistance = Double.MAX_VALUE;
+        double maxRadius = 0.0;
+        for (final double[] point : points) {
+            final double du = point[0] - params.axisU();
+            final double dv = point[1] - params.axisV();
+            final double distance = Math.abs(du * perpU + dv * perpV);
+            minDistance = Math.min(minDistance, distance);
+            maxRadius = Math.max(maxRadius, Math.hypot(du, dv));
+        }
+        if (points.isEmpty()) {
+            return false;
+        }
+        return minDistance <= Math.max(1.0e-4, maxRadius * 1.0e-4);
+    }
+
+    /**
+     * 旧存档里有些整圈旋转切割的轮廓刚好贴着旋转轴（甚至轮廓自身在轴上形成
+     * 尖点）。SMLib 能建出 revolve 体，但随后布尔会因相切/退化而失败或悄悄
+     * 不切。把旋转轴沿“远离轮廓主体”的法向挪 1e-4 左右再试：轮毂处多出
+     * 极小的孔，实体不再自接触，布尔即可按真实几何切除。
+     */
+    @Nullable
+    private BodyHandle shiftedRevolutionTool(final Profile2D profile, final Frame3 frame,
+                                             final Revolve.Params params) {
+        final double dirLength = Math.hypot(params.dirU(), params.dirV());
+        if (!(dirLength > 1.0e-12)) {
+            return null;
+        }
+        final double perpU = -params.dirV() / dirLength;
+        final double perpV = params.dirU() / dirLength;
+        double signedSum = 0.0;
+        int count = 0;
+        double maxRadius = 0.0;
+        final List<double[]> points = new ArrayList<>();
+        for (final Region2D region : profile.regions()) {
+            sampleCurves(region.outer(), points);
+            for (final List<Curve2D> hole : region.holes()) {
+                sampleCurves(hole, points);
+            }
+        }
+        for (final double[] point : points) {
+            final double du = point[0] - params.axisU();
+            final double dv = point[1] - params.axisV();
+            final double signed = du * perpU + dv * perpV;
+            final double radius = Math.hypot(du, dv);
+            signedSum += signed;
+            maxRadius = Math.max(maxRadius, radius);
+            count++;
+        }
+        if (count == 0 || Math.abs(signedSum) < 1.0e-12) {
+            return null;
+        }
+        final double epsilon = Math.max(1.0e-5, Math.min(1.0e-3, maxRadius * 1.0e-3));
+        final double side = signedSum > 0.0 ? -1.0 : 1.0;
+        final double axisU = params.axisU() + side * epsilon * perpU;
+        final double axisV = params.axisV() + side * epsilon * perpV;
+        return kernel.revolve(profile, frame, new RevolveSpec(new Vec2(axisU, axisV),
+                new Vec2(params.dirU(), params.dirV()), params.signedRadians()));
+    }
+
+    private static void sampleCurves(final List<Curve2D> curves, final List<double[]> out) {
+        for (final Curve2D curve : curves) {
+            if (curve instanceof final Line2 line) {
+                out.add(new double[] {line.a().x(), line.a().y()});
+                out.add(new double[] {line.b().x(), line.b().y()});
+            } else if (curve instanceof final Circle2 circle) {
+                out.add(new double[] {circle.center().x(), circle.center().y()});
+                out.add(new double[] {circle.center().x() + circle.radius(),
+                        circle.center().y()});
+                out.add(new double[] {circle.center().x() - circle.radius(),
+                        circle.center().y()});
+                out.add(new double[] {circle.center().x(),
+                        circle.center().y() + circle.radius()});
+                out.add(new double[] {circle.center().x(),
+                        circle.center().y() - circle.radius()});
+            } else if (curve instanceof final Arc2 arc) {
+                final double mid = arc.startAngleRad() + arc.sweepAngleRad() * 0.5;
+                out.add(new double[] {arc.center().x() + arc.radius()
+                        * Math.cos(arc.startAngleRad()),
+                        arc.center().y() + arc.radius() * Math.sin(arc.startAngleRad())});
+                out.add(new double[] {arc.center().x() + arc.radius() * Math.cos(mid),
+                        arc.center().y() + arc.radius() * Math.sin(mid)});
+                out.add(new double[] {arc.center().x() + arc.radius()
+                        * Math.cos(arc.startAngleRad() + arc.sweepAngleRad()),
+                        arc.center().y() + arc.radius()
+                                * Math.sin(arc.startAngleRad() + arc.sweepAngleRad())});
+            } else if (curve instanceof final Bezier2 bezier) {
+                out.add(new double[] {bezier.p0().x(), bezier.p0().y()});
+                out.add(new double[] {bezier.c1().x(), bezier.c1().y()});
+                out.add(new double[] {bezier.c2().x(), bezier.c2().y()});
+                out.add(new double[] {bezier.p3().x(), bezier.p3().y()});
             }
         }
     }
@@ -873,20 +1248,23 @@ public final class SmlibGeometryBackend implements ModelGeometryBackend, AutoClo
     }
 
     @Nullable
-    private Solid.Placed evaluateMaterial(final Solid material, final List<Solid> cuts,
-                                          final List<FilletJob> fillets,
-                                          final Collection<Sketch> sketches) {
+    private Optional<Solid.Placed> evaluateMaterial(final Solid material, final List<Solid> cuts,
+                                                    final List<FilletJob> fillets,
+                                                    final Collection<Sketch> sketches) {
         final Sketch materialSketch = material.resolve(sketches);
         if (materialSketch == null) {
-            return null;
+            // Legacy saves can contain a material whose sketch was deleted.
+            // Such a material produces no geometry; skip it instead of
+            // dragging the whole body through the legacy backend.
+            return Optional.empty();
         }
         final Frame3 frame = frameOf(materialSketch.plane());
         if (frame == null) {
-            return null;
+            return Optional.empty();
         }
         final Profile2D materialProfile = SketchProfiles.findExactProfile(materialSketch);
         if (materialProfile.isEmpty()) {
-            return null;
+            return Optional.empty();
         }
         final List<BodyHandle> owned = new ArrayList<>();
         try {
@@ -909,35 +1287,42 @@ public final class SmlibGeometryBackend implements ModelGeometryBackend, AutoClo
                 if (material.index() >= cut.index()) {
                     continue; // 切割只作用于树中位于它上方的材料
                 }
+                if (cutFullyCoversMaterial(material, cut)) {
+                    return Optional.empty();
+                }
                 final Sketch cutSketch = cut.resolve(sketches);
                 if (cutSketch == null) {
-                    return null;
+                    continue; // 旧后端对缺草图的切割也是跳过
                 }
                 final Frame3 cutFrame = frameOf(cutSketch.plane());
                 if (cutFrame == null) {
-                    return null;
+                    continue;
                 }
                 final Profile2D cutProfile = SketchProfiles.findExactProfile(cutSketch);
                 if (cutProfile.isEmpty()) {
-                    return null;
+                    continue;
                 }
-                final BodyHandle tool = switch (cut.shape()) {
-                    case final Solid.Shape.Cut c -> {
-                        final double[] range = c.params().depthRange();
-                        yield kernel.extrude(cutProfile, cutFrame,
-                                new ExtrudeSpec(range[0], range[1]));
-                    }
-                    case final Solid.Shape.RevolutionCut rc ->
-                            kernel.revolve(cutProfile, cutFrame, revolveSpec(rc.params()));
-                    default -> null;
-                };
+                final BodyHandle tool = createCutTool(cut, cutProfile, cutFrame, handle);
                 if (tool == null) {
                     return null;
                 }
                 owned.add(tool);
-                final BodyHandle next = kernel.booleanOp(BooleanOp.DIFFERENCE, handle, List.of(tool));
-                owned.add(next);
-                handle = next;
+                try {
+                    final BodyHandle next = booleanCut(cut, cutProfile, cutFrame, handle, tool,
+                            owned);
+                    owned.add(next);
+                    handle = next;
+                } catch (final GeometryKernelException error) {
+                    if (error.error().code() == GeometryError.Code.EMPTY_RESULT) {
+                        // The cutter removed the whole material (for example a
+                        // small feature fully covered by a later pocket).
+                        // Legacy evaluation simply drops that material; it is
+                        // not an unsupported feature and must not trigger a
+                        // whole-body legacy fallback.
+                        return Optional.empty();
+                    }
+                    throw error;
+                }
             }
 
             for (final FilletJob job : fillets) {
@@ -968,7 +1353,8 @@ public final class SmlibGeometryBackend implements ModelGeometryBackend, AutoClo
                     ? null : materialSketch.plane().normal();
             final Vector3d planeOrigin = materialSketch.plane() == null
                     ? null : materialSketch.plane().origin();
-            return bakePlaced(material, handle, planeOrigin, planeNormal);
+            final Solid.Placed placed = bakePlaced(material, handle, planeOrigin, planeNormal);
+            return placed == null ? null : Optional.of(placed);
         } finally {
             for (final BodyHandle handle : owned) {
                 try {

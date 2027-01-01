@@ -136,14 +136,20 @@ shadow 模式在 `System.err` 输出：
 ## 5. 已知限制（验收时请注意）
 
 - 默认后端仍是 legacy；SMLib 只在显式 `-Dsablestopnow.geometry.backend=smlib` 时启用。
-- 业务层不支持的情况会整体回退 legacy：
-  - 草图缺失
-  - 精确轮廓为空
-  - sidecar 启动/运行失败
+- 2027-01-01 实机反馈第一轮修复后，本地三份存档离线回放均 0 次 legacy fallback：
+  圆角直接走 SMLib（组合多棱、凸凹混合、曲线链、近极限半径微缩重试），切割对共面
+  刀面/退化旋转切割/整圈贴轴轮廓做了容错，精确圆弧扫角保留端点。仍以实际游戏日志
+  为准。
+- 旧存档中若某条圆角 EdgeRef 指向前序切割/圆角已经删除的棱，新后端会跳过该棱并打印
+  `[sablestopnow][smlib] skipped stale fillet edge: ...`，不会让整个 body 回退；请留意
+  模型是否有圆角确实缺失。
 - 指向 Clone 产物的 Fillet EdgeRef 按旧后端语义忽略。
+- 缺草图/空精确轮廓的材料或切割按旧语义跳过，不再整体回退；sidecar 启动/运行失败仍会
+  整体回退 legacy。
 - UV 尚未实机视觉验证；B 样条 / 自由曲面仍用三平面兜底。
+- UI 的圆角预览/象限探测/旋转预览仍走 legacy 兼容方法（求值与导入/创建已走 SMLib）；
+  曲面外观及预览仍需实机确认。
 - Linux / macOS 运行时 zip 尚未制作与实机验证。
-- 旧存档的完整影子对比尚未进行；本清单就是实机验收入口。
 
 ## 6. 反馈格式
 
@@ -170,3 +176,18 @@ shadow 模式在 `System.err` 输出：
   - `SmlibBackendCheck`：`OK checks=94`
   - `SmlibParityCheck`：`OK checks=157`
 - 以上验证只说明离线/无外部 Python 路径可运行；**仍需要真实游戏内验收**。
+
+## 8. 实机反馈修复第一轮离线验证（2027-01-01，尚未重建平台 jar）
+
+- 用户实机（`-Dsablestopnow.geometry.backend=smlib`）确认 JVM 系统属性与游戏子进程内嵌
+  sidecar 生效；旧模型圆角大量触发 `[sablestopnow][smlib] fallback legacy: FILLET_FAILED`，
+  随后日志抑制；反馈切割偶有残留面、CTM 边框只在悬停后出现且高亮滞后。
+- 修复后离线回放本地存档：
+  - `新的世界2`：0 次 fallback
+  - `新的世界`：0 次 fallback
+  - `New World (1)`：0 次 fallback；复杂模型 `7a3d91b1` 有 20+ 个已失效圆角棱被跳过并
+    打印 `skipped stale fillet edge` warning
+- 测试：Python 68 项（能力 47 + 桥接 8 + sidecar 13）全过；`SmlibBackendCheck` 117 项；
+  `SmlibParityCheck` 157 项；均使用外部 venv sidecar 与实机存档数据。
+- **待办**：`build/libs/...windows-x86_64.jar` 仍是修复前构建；需用新运行时代码重新
+  打包并在真实客户端确认圆角、切割、CTM 边框/高亮、UV 与预览。

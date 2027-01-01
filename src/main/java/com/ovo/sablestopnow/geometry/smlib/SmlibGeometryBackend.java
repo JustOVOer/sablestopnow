@@ -17,6 +17,7 @@ import com.ovo.sablestopnow.geometry.api.Profile2D;
 import com.ovo.sablestopnow.geometry.api.RevolveSpec;
 import com.ovo.sablestopnow.geometry.api.TessellationSpec;
 import com.ovo.sablestopnow.geometry.api.TopologyInfo;
+import com.ovo.sablestopnow.geometry.api.TransformSpec;
 import com.ovo.sablestopnow.geometry.api.Vec2;
 import com.ovo.sablestopnow.geometry.api.Vec3;
 import com.ovo.sablestopnow.geometry.eval.FeatureEvaluator;
@@ -117,7 +118,8 @@ public final class SmlibGeometryBackend implements ModelGeometryBackend, AutoClo
     /**
      * 支持范围：若干材料（Extrusion/Revolution）各自独立求值，可选 Cut/RevolutionCut
      *（只切 index 更小的材料）与 Fillet（按 EdgeRef.solidId 归属到具体材料）；
-     * Mirror/Pattern/Clone 与其他几何特征触发整体回退。
+     * Mirror/Pattern 只在其源为材料且 body 无 Fillet 时支持（复制拉伸+切割后的几何，
+     * 与旧后端的 baseEvalOf 一致）；Clone、圆角+镜像/阵列组合等整体回退 legacy。
      */
     @Nullable
     private List<Solid.Placed> evaluateBody(final List<Solid> bodySolids,
@@ -125,7 +127,11 @@ public final class SmlibGeometryBackend implements ModelGeometryBackend, AutoClo
         final List<Solid> materials = new ArrayList<>();
         final List<Solid> cuts = new ArrayList<>();
         final List<Solid> fillets = new ArrayList<>();
+        final List<Solid> mirrors = new ArrayList<>();
+        final List<Solid> patterns = new ArrayList<>();
+        final Map<UUID, Solid> byId = new LinkedHashMap<>();
         for (final Solid solid : bodySolids) {
+            byId.put(solid.id(), solid);
             if (solid.shape() instanceof Solid.Shape.Extrusion
                     || solid.shape() instanceof Solid.Shape.Revolution) {
                 materials.add(solid);
@@ -134,12 +140,16 @@ public final class SmlibGeometryBackend implements ModelGeometryBackend, AutoClo
                 cuts.add(solid);
             } else if (solid.shape() instanceof Solid.Shape.Fillet) {
                 fillets.add(solid);
+            } else if (solid.shape() instanceof Solid.Shape.Mirror) {
+                mirrors.add(solid);
+            } else if (solid.shape() instanceof Solid.Shape.Pattern) {
+                patterns.add(solid);
             } else if (solid.shape() instanceof Solid.Shape.Plane
                     || solid.shape() instanceof Solid.Shape.TriggerPoint
                     || solid.shape() instanceof Solid.Shape.Text) {
                 // 非材料/非几何特征：旧 placeAll 也不为其生成 Placed。
             } else {
-                // Mirror / Pattern / Clone 以及未来类型先回退。
+                // Clone 以及未来类型先回退。
                 return null;
             }
         }
@@ -160,6 +170,22 @@ public final class SmlibGeometryBackend implements ModelGeometryBackend, AutoClo
                 }
             }
         }
+        // 镜像/阵列的源只支持材料；fillet 与非材料源组合暂不支持。
+        if (!mirrors.isEmpty() || !patterns.isEmpty()) {
+            if (!fillets.isEmpty()) {
+                return null;
+            }
+            for (final Solid mirror : mirrors) {
+                if (!copySourcesSupported(mirror, byId)) {
+                    return null;
+                }
+            }
+            for (final Solid pattern : patterns) {
+                if (!copySourcesSupported(pattern, byId)) {
+                    return null;
+                }
+            }
+        }
         cuts.sort(Comparator.comparingInt(Solid::index));
         fillets.sort(Comparator.comparingInt(Solid::index));
         final List<Solid.Placed> out = new ArrayList<>();
@@ -170,7 +196,234 @@ public final class SmlibGeometryBackend implements ModelGeometryBackend, AutoClo
             }
             out.add(placed);
         }
+        // 镜像：源使用"拉伸+切割之后、圆角之前"的几何；每个源单独输出。
+        for (final Solid mirror : mirrors) {
+            final Solid.Shape.Mirror m = (Solid.Shape.Mirror) mirror.shape();
+            double[] point = {m.ox(), m.oy(), m.oz()};
+            double[] normal = {m.nx(), m.ny(), m.nz()};
+            if (m.followsPlane()) {
+                final Solid planeSolid = byId.get(m.planeSolidId());
+                if (planeSolid != null
+                        && planeSolid.shape() instanceof final Solid.Shape.Plane plane) {
+                    point = plane.offsetOrigin();
+                    normal = new double[] {plane.nx(), plane.ny(), plane.nz()};
+                }
+            }
+            final TransformSpec spec = new TransformSpec.Mirror(
+                    new Vec3(point[0], point[1], point[2]),
+                    new Vec3(normal[0], normal[1], normal[2]));
+            for (final UUID sourceId : m.sources()) {
+                final Solid source = byId.get(sourceId);
+                if (source == null) {
+                    return null;
+                }
+                if (!(source.shape() instanceof Solid.Shape.Extrusion
+                        || source.shape() instanceof Solid.Shape.Revolution)) {
+                    continue; // 非几何源已在 copySourcesSupported 中验证
+                }
+                final List<Solid.Placed> copies = evaluateCopies(source, cuts, sketches, mirror,
+                        List.of(spec));
+                if (copies == null) {
+                    return null;
+                }
+                out.addAll(copies);
+            }
+        }
+        // 阵列：每个非零偏移输出一份；偏移是方向的笛卡尔积。
+        for (final Solid pattern : patterns) {
+            final Solid.Shape.Pattern pt = (Solid.Shape.Pattern) pattern.shape();
+            final List<TransformSpec> transforms = new ArrayList<>();
+            for (final Vec3 offset : patternOffsets(pt.dirs())) {
+                transforms.add(new TransformSpec.Translate(offset));
+            }
+            if (transforms.isEmpty()) {
+                continue;
+            }
+            for (final UUID sourceId : pt.sources()) {
+                final Solid source = byId.get(sourceId);
+                if (source == null) {
+                    return null;
+                }
+                if (!(source.shape() instanceof Solid.Shape.Extrusion
+                        || source.shape() instanceof Solid.Shape.Revolution)) {
+                    continue;
+                }
+                final List<Solid.Placed> copies = evaluateCopies(source, cuts, sketches, pattern,
+                        transforms);
+                if (copies == null) {
+                    return null;
+                }
+                out.addAll(copies);
+            }
+        }
         return out;
+    }
+
+    private static boolean copySourcesSupported(final Solid feature,
+                                                final Map<UUID, Solid> byId) {
+        final List<UUID> sources = feature.shape() instanceof final Solid.Shape.Mirror mirror
+                ? mirror.sources()
+                : feature.shape() instanceof final Solid.Shape.Pattern pattern
+                        ? pattern.sources() : List.of();
+        for (final UUID sourceId : sources) {
+            final Solid source = byId.get(sourceId);
+            if (source == null) {
+                return false;
+            }
+            if (source.shape() instanceof Solid.Shape.Extrusion
+                    || source.shape() instanceof Solid.Shape.Revolution
+                    || source.shape() instanceof Solid.Shape.Plane
+                    || source.shape() instanceof Solid.Shape.TriggerPoint
+                    || source.shape() instanceof Solid.Shape.Text) {
+                continue;
+            }
+            return false;
+        }
+        return true;
+    }
+
+    private static List<Vec3> patternOffsets(final List<Solid.Shape.Dir> dirs) {
+        final List<double[]> offsets = new ArrayList<>();
+        offsets.add(new double[] {0, 0, 0});
+        for (final Solid.Shape.Dir dir : dirs) {
+            final List<double[]> next = new ArrayList<>();
+            for (final double[] base : offsets) {
+                for (int i = 0; i < dir.count(); i++) {
+                    final double t = dir.spacing() * i;
+                    next.add(new double[] {base[0] + dir.dx() * t, base[1] + dir.dy() * t,
+                            base[2] + dir.dz() * t});
+                }
+            }
+            offsets.clear();
+            offsets.addAll(next);
+        }
+        final List<Vec3> out = new ArrayList<>();
+        for (final double[] offset : offsets) {
+            if (Math.abs(offset[0]) + Math.abs(offset[1]) + Math.abs(offset[2]) < 1.0e-9) {
+                continue; // 原位置由材料自己输出
+            }
+            out.add(new Vec3(offset[0], offset[1], offset[2]));
+        }
+        return out;
+    }
+
+    /**
+     * 镜像/阵列副本：按旧后端 {@code baseEvalOf} 的口径使用 body 的**全部切割**，
+     * 再逐副本变换、bake、适配为 Placed。
+     */
+    @Nullable
+    private List<Solid.Placed> evaluateCopies(final Solid material, final List<Solid> cuts,
+                                              final Collection<Sketch> sketches,
+                                              final Solid feature,
+                                              final List<TransformSpec> transforms) {
+        final List<BodyHandle> owned = new ArrayList<>();
+        try {
+            final Sketch materialSketch = material.resolve(sketches);
+            if (materialSketch == null) {
+                return null;
+            }
+            final Frame3 frame = frameOf(materialSketch.plane());
+            if (frame == null) {
+                return null;
+            }
+            final Profile2D materialProfile = SketchProfiles.findExactProfile(materialSketch);
+            if (materialProfile.isEmpty()) {
+                return null;
+            }
+            BodyHandle base = createHandle(material, materialProfile, frame);
+            if (base == null) {
+                return null;
+            }
+            owned.add(base);
+            for (final Solid cut : cuts) {
+                final Sketch cutSketch = cut.resolve(sketches);
+                if (cutSketch == null) {
+                    return null;
+                }
+                final Frame3 cutFrame = frameOf(cutSketch.plane());
+                if (cutFrame == null) {
+                    return null;
+                }
+                final Profile2D cutProfile = SketchProfiles.findExactProfile(cutSketch);
+                if (cutProfile.isEmpty()) {
+                    return null;
+                }
+                final BodyHandle tool = createHandle(cut, cutProfile, cutFrame);
+                if (tool == null) {
+                    return null;
+                }
+                owned.add(tool);
+                final BodyHandle next = kernel.booleanOp(BooleanOp.DIFFERENCE, base,
+                        List.of(tool));
+                owned.add(next);
+                base = next;
+            }
+            final Vector3d planeNormal = materialSketch.plane() == null
+                    ? null : materialSketch.plane().normal();
+            final List<Solid.Placed> out = new ArrayList<>();
+            for (final TransformSpec transform : transforms) {
+                final BodyHandle copy = kernel.transform(base, transform);
+                owned.add(copy);
+                final Solid view = new Solid(feature.id(), feature.body(), material.sketchId(),
+                        feature.index(), material.shape(), material.appearance());
+                final Solid.Placed placed = bakePlaced(view, copy, planeNormal);
+                if (placed == null) {
+                    return null;
+                }
+                out.add(placed);
+            }
+            return out;
+        } finally {
+            for (final BodyHandle handle : owned) {
+                try {
+                    kernel.release(handle);
+                } catch (final RuntimeException ignored) {
+                    // Best-effort cleanup; fallback handles sidecar failures.
+                }
+            }
+        }
+    }
+
+    @Nullable
+    private BodyHandle createHandle(final Solid feature, final Profile2D profile,
+                                    final Frame3 frame) {
+        if (feature.shape() instanceof final Solid.Shape.Extrusion extrusion) {
+            final double[] range = extrusion.params().depthRange();
+            return kernel.extrude(profile, frame, new ExtrudeSpec(range[0], range[1]));
+        }
+        if (feature.shape() instanceof final Solid.Shape.Revolution revolution) {
+            return kernel.revolve(profile, frame, revolveSpec(revolution.params()));
+        }
+        if (feature.shape() instanceof final Solid.Shape.Cut cut) {
+            final double[] range = cut.params().depthRange();
+            return kernel.extrude(profile, frame, new ExtrudeSpec(range[0], range[1]));
+        }
+        if (feature.shape() instanceof final Solid.Shape.RevolutionCut cut) {
+            return kernel.revolve(profile, frame, revolveSpec(cut.params()));
+        }
+        return null;
+    }
+
+    @Nullable
+    private Solid.Placed bakePlaced(final Solid view, final BodyHandle handle,
+                                    @Nullable final Vector3d planeNormal) {
+        final BakeResult baked = kernel.bake(handle,
+                new BakeSpec(TessellationSpec.render(), true, true, null));
+        if (!baked.ok() || baked.mesh() == null || baked.topology() == null) {
+            return null;
+        }
+        final SolidMesh.Mesh mesh = GeometryOutputAdapter.toMesh(baked.mesh());
+        if (mesh.isEmpty()) {
+            return null;
+        }
+        GeometryTopologyCache.register(mesh, GeometryOutputAdapter.toGraph(
+                view.id(), baked.topology(), baked.mesh()));
+        final List<Vector3d[]> edges = edgesOf(baked.topology());
+        final List<double[]> boxes = boxesOf(mesh);
+        if (boxes.isEmpty()) {
+            return null;
+        }
+        return new Solid.Placed(view, boxes, edges, mesh, planeNormal);
     }
 
     @Nullable

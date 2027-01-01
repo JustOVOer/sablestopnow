@@ -59,6 +59,25 @@ public final class SmlibBackendCheck {
         return Math.abs(a - b) <= tol;
     }
 
+    private static double[] meshBounds(final SolidMesh.Mesh mesh) {
+        double minX = Double.MAX_VALUE;
+        double minY = Double.MAX_VALUE;
+        double minZ = Double.MAX_VALUE;
+        double maxX = -Double.MAX_VALUE;
+        double maxY = -Double.MAX_VALUE;
+        double maxZ = -Double.MAX_VALUE;
+        for (final SolidMesh.Vertex v : mesh.vertices()) {
+            final Vector3d p = v.position();
+            minX = Math.min(minX, p.x);
+            minY = Math.min(minY, p.y);
+            minZ = Math.min(minZ, p.z);
+            maxX = Math.max(maxX, p.x);
+            maxY = Math.max(maxY, p.y);
+            maxZ = Math.max(maxZ, p.z);
+        }
+        return new double[] {minX, minY, minZ, maxX, maxY, maxZ};
+    }
+
     private static boolean zeroUv(final SolidMesh.Mesh mesh) {
         for (final SolidMesh.Vertex vertex : mesh.vertices()) {
             if (vertex.u() != 0.0 || vertex.v() != 0.0) {
@@ -159,6 +178,56 @@ public final class SmlibBackendCheck {
                         "cut above material A applies to A");
                 check(near(meshVolume(multi.get(1).mesh()), 8.0, 0.02),
                         "cut below material B does not apply to B");
+            }
+
+            // Mirror of a material source: one copy at x=8..10.
+            final UUID bodyMirror = UUID.randomUUID();
+            final Sketch mirrorSketch = rectangleSketch(bodyMirror, "mirror-src", 0, 0, 2, 2);
+            final Solid mirrorSource = Solid.create(bodyMirror, mirrorSketch.id(), 1,
+                    Extrude.Params.oneSided(2));
+            final Solid mirror = Solid.createMirror(bodyMirror, mirrorSketch.id(), 2,
+                    5, 0, 0, 1, 0, 0, List.of(mirrorSource.id()));
+            final List<Solid.Placed> mirrored = backend.placeAll(
+                    List.of(mirrorSource, mirror), List.of(mirrorSketch));
+            check(mirrored.size() == 2, "mirror of material maps to two Placed entries");
+            if (mirrored.size() == 2) {
+                check(mirrored.get(0).solid().id().equals(mirrorSource.id())
+                                && mirrored.get(1).solid().id().equals(mirror.id()),
+                        "mirror output uses source view and mirror id");
+                check(zeroUv(mirrored.get(1).mesh()), "mirror mesh came through Smlib backend");
+                check(near(meshVolume(mirrored.get(1).mesh()), 8.0, 1e-6),
+                        "mirror copy keeps volume 8");
+                final double[] mb = meshBounds(mirrored.get(1).mesh());
+                check(near(mb[0], 8.0, 1e-6) && near(mb[3], 10.0, 1e-6),
+                        "mirror copy sits at x=8..10");
+            }
+
+            // Pattern with one direction: original + copies at x=3..5 and x=6..8.
+            final UUID bodyPattern = UUID.randomUUID();
+            final Sketch patternSketch = rectangleSketch(bodyPattern, "pattern-src", 0, 0, 2, 2);
+            final Solid patternSource = Solid.create(bodyPattern, patternSketch.id(), 1,
+                    Extrude.Params.oneSided(2));
+            final Solid pattern = Solid.createPattern(bodyPattern, patternSketch.id(), 2,
+                    List.of(new Solid.Shape.Dir(1, 0, 0, 3, 3)),
+                    List.of(patternSource.id()));
+            final List<Solid.Placed> patterned = backend.placeAll(
+                    List.of(patternSource, pattern), List.of(patternSketch));
+            check(patterned.size() == 3, "pattern of material maps to three Placed entries");
+            if (patterned.size() == 3) {
+                check(patterned.get(0).solid().id().equals(patternSource.id())
+                                && patterned.get(1).solid().id().equals(pattern.id())
+                                && patterned.get(2).solid().id().equals(pattern.id()),
+                        "pattern copies use the pattern view id");
+                check(zeroUv(patterned.get(1).mesh()) && zeroUv(patterned.get(2).mesh()),
+                        "pattern meshes came through Smlib backend");
+                final double[] pb1 = meshBounds(patterned.get(1).mesh());
+                final double[] pb2 = meshBounds(patterned.get(2).mesh());
+                check(near(pb1[0], 3.0, 1e-6) && near(pb1[3], 5.0, 1e-6)
+                                && near(pb2[0], 6.0, 1e-6) && near(pb2[3], 8.0, 1e-6),
+                        "pattern copies sit at x=3..5 and x=6..8");
+                check(near(meshVolume(patterned.get(1).mesh()), 8.0, 1e-6)
+                                && near(meshVolume(patterned.get(2).mesh()), 8.0, 1e-6),
+                        "pattern copies keep volume 8");
             }
         } catch (final Throwable error) {
             failures++;

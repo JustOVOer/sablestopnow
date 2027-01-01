@@ -14,14 +14,18 @@ import com.ovo.sablestopnow.geometry.api.Line2;
 import com.ovo.sablestopnow.geometry.api.MeasureInfo;
 import com.ovo.sablestopnow.geometry.api.Profile2D;
 import com.ovo.sablestopnow.geometry.api.Region2D;
+import com.ovo.sablestopnow.geometry.api.TessellatedMesh;
 import com.ovo.sablestopnow.geometry.api.TessellationSpec;
 import com.ovo.sablestopnow.geometry.api.TopologyInfo;
 import com.ovo.sablestopnow.geometry.api.TransformSpec;
 import com.ovo.sablestopnow.geometry.api.Vec2;
 import com.ovo.sablestopnow.geometry.api.Vec3;
+import com.ovo.sablestopnow.geometry.eval.GeometryOutputAdapter;
+import com.ovo.sablestopnow.sketch.Features;
 import com.ovo.sablestopnow.sketch.Sketch;
 import com.ovo.sablestopnow.sketch.SketchPlane;
 import com.ovo.sablestopnow.sketch.SketchProfiles;
+import com.ovo.sablestopnow.sketch.SolidMesh;
 import org.joml.Vector3d;
 
 import java.util.List;
@@ -259,6 +263,46 @@ public final class GeometryContractCheck {
                 && measure.solidCount() == 1, "measure fields");
     }
 
+    /** Kernel mesh/topology DTOs must map to the existing render mesh and Features graph. */
+    private static void outputAdapterContract() {
+        final TessellatedMesh mesh = new TessellatedMesh(
+                new double[] {0, 0, 0, 1, 0, 0, 0, 1, 0},
+                new int[] {0, 1, 2},
+                new double[] {0, 0, 1, 0, 0, 1, 0, 0, 1},
+                new int[] {5},
+                List.of(new TessellatedMesh.FaceRange(5, 0, 1)));
+        final SolidMesh.Mesh solid = GeometryOutputAdapter.toMesh(mesh);
+        check(solid.vertices().size() == 3 && solid.indices().length == 3,
+                "adapter expands one triangle to three indexed vertices");
+        check(solid.vertices().get(0).normal().z() == 1.0,
+                "adapter preserves per-corner normals");
+
+        final TopologyInfo topology = new TopologyInfo(
+                List.of(new TopologyInfo.FaceInfo(5, TopologyInfo.FaceKind.PLANE, 0.5,
+                        new Vec3(1.0 / 3.0, 1.0 / 3.0, 0), true,
+                        new TopologyInfo.PlaneRef(new Vec3(0, 0, 0), new Vec3(0, 0, 1)),
+                        null, null, null, null, List.of(1), List.of())),
+                List.of(new TopologyInfo.EdgeInfo(1, TopologyInfo.EdgeKind.LINE,
+                        new Vec3(0, 0, 0), new Vec3(1, 0, 0), 1.0, false, null,
+                        TopologyInfo.Convexity.CONVEX, List.of(5), List.of())),
+                List.of(new TopologyInfo.VertexInfo(1, new Vec3(0, 0, 0))));
+        final java.util.UUID id = java.util.UUID.randomUUID();
+        final Features.Graph graph = GeometryOutputAdapter.toGraph(id, topology, mesh);
+        check(graph.faces().size() == 1 && graph.faces().get(0).id() == 5
+                && graph.faces().get(0).kind() == Features.Kind.PLANAR,
+                "adapter graph face id/kind");
+        check(graph.faces().get(0).triangles().size() == 1
+                && graph.faces().get(0).normal().z() == 1.0,
+                "adapter graph keeps per-face triangles and plane normal");
+        check(graph.faces().get(0).segments().size() == 1
+                && graph.edges().size() == 1 && graph.vertices().size() == 1,
+                "adapter graph boundary edges/vertices");
+        check(GeometryOutputAdapter.toGraph(id, null, null).faces().isEmpty(),
+                "adapter returns empty graph without topology");
+        check(GeometryOutputAdapter.toMesh(null).isEmpty(),
+                "adapter returns empty mesh for null");
+    }
+
     public static void main(final String[] args) {
         circleWithHole();
         mixedCurveLoop();
@@ -266,6 +310,7 @@ public final class GeometryContractCheck {
         openChainDropped();
         constructionIgnored();
         kernelContract();
+        outputAdapterContract();
         System.out.println("GEOMETRY_CONTRACT_CHECK=" + (failures == 0 ? "OK" : "FAIL")
                 + " checks=" + checks + " failures=" + failures);
         if (failures > 0) {

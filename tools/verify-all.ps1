@@ -385,6 +385,7 @@ if (-not (Test-Path $solverSrc) -or -not (Test-Path $harnessSrc)) {
             ($geomDir + '\api\GeometryKernel.java'),
             ($geomDir + '\api\GeometryKernelException.java'),
             ($geomDir + '\legacy\LegacyGeometryBackend.java'),
+            ($geomDir + '\eval\GeometryOutputAdapter.java'),
             ($geomDir + '\legacy\Csg.java'),
             ($geomDir + '\legacy\CsgMesh.java'),
             ($geomDir + '\legacy\FilletCutter.java'),
